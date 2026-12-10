@@ -135,6 +135,8 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   mi.cone_corridor = in_cones ? (geo.has_value() || (cone_prior_ && ahead > 0)) : (geo && !geo->single_row);
   mi.cone_path_ok = avoid_ok_; mi.cone_exit = cone_exit_;
   mi.branch_exit = branch_exit;
+  { double fx = kInf; for (auto& q : pts) if (q.x > 0 && std::abs(q.y) <= avoid_.fp.half + .03) fx = std::min(fx, q.x);   // 주차: 차폭 띠 전방 최근접
+    mi.front_obstacle_x = std::isfinite(fx) ? fx : kNaN; }
   if (new_lane) { mi.stop_line_x = in.lane->stop_line_x; mi.stop_line_odo = in.lane->odo; mi.new_fork_frame = true; mi.fork_x = in.lane->fork_x; }
   mi.lane_blocked = blocked; mi.avoid_path_ok = avoid_ok_; mi.avoid_done = avoid_done_;
   mi.branch_route_ok = last_lane_ && (last_lane_->has_left || last_lane_->has_right);

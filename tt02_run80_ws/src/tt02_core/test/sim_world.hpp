@@ -11,7 +11,7 @@
 
 namespace sim {
 using namespace tt02;
-struct Box { double cx, cy, lx, ly; };
+struct Box { double cx, cy, lx, ly; bool cone = false; };   // cone: 카메라에 'cone' 으로 검출
 struct Road {
   Polyline c; std::vector<double> s, h; std::vector<double> lanes{.52, 0., -.52}; double edge = .78;
   void build(const std::vector<std::pair<double, double>>& segs, Pose2 p0 = {-3, 0, 0}) {   // (길이, 곡률)
@@ -33,7 +33,7 @@ struct Options {
   double inner_hide_s0 = 1e9, inner_hide_s1 = -1;        // 이 station 구간에서 차선 경계 관측 가림 (코너 blind)
   double crosswalk_s = -1;                               // 정지선 위치 (중심선 station)
   double coast_brake = .9, coast_neutral = .5;
-  double t_max = 40, s_end = 1e9; bool verbose = false; double y0 = 0;
+  double t_max = 40, s_end = 1e9; bool verbose = false; double y0 = 0; bool cone_cam = true;   // false: 카메라 cone 검출 누락
   std::vector<Box> boxes; double popup_t = -1; Box popup{};   // 갑자기 나타나는 장애물
 };
 struct Metrics {
@@ -109,7 +109,9 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     // 표지판 (장애물, 횡단보도 지면표시)
     if (t >= next_sign) {
       next_sign += .1; SignFrame sf; sf.stamp = t; sf.seq = ++sseq;
-      for (auto& b : boxes) { Vec2 q = pose.to_local({b.cx - b.lx / 2, b.cy}); if (q.x > .45 && q.x < 1.8 && std::abs(q.y) < .9) sf.dets.push_back({"obstacle", .8, q.x, q.y, t}); }
+      for (auto& b : boxes) {
+        if (b.cone) { if (!o.cone_cam) continue; Vec2 q = pose.to_local({b.cx, b.cy}); if (q.x > .30 && q.x < 2.5 && std::abs(q.y) < 1.0) sf.dets.push_back({"cone", .8, q.x, q.y, t}); continue; }
+        Vec2 q = pose.to_local({b.cx - b.lx / 2, b.cy}); if (q.x > .45 && q.x < 1.8 && std::abs(q.y) < .9) sf.dets.push_back({"obstacle", .8, q.x, q.y, t}); }
       if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s + .25, 0)); if (q.x > 0 && q.x <= 1.25 && std::abs(q.y) < .35) sf.dets.push_back({"crosswalk", .9, q.x, q.y, t}); }
       core.on_signs(sf);
     }

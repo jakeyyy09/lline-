@@ -49,6 +49,27 @@ int main(int argc, char** argv) {
     char e[96]; std::snprintf(e, sizeof e, "end_d=%.3f yaw=%.1fdeg aligned=%d", pe.lateral, m.end.yaw * 180 / kPi, aligned);
     report(a.n, ok, m, e);
   }
+  // --- C2. 라바콘 통로 (두 줄, 차로 중심에서 횡이동된 통로 / 곡선 통로)
+  struct CS { const char* n; double shift, bend; };
+  for (auto& cs : std::vector<CS>{{"cones_straight_shift", -.15, 0.}, {"cones_curved", 0., .06}}) {
+    if (!want(cs.n)) continue;
+    Road r; r.build({{18, 0}}); Options o = vo; o.s_end = 14; o.t_max = 50;
+    for (int i = 0; i < 9; ++i) { double x = 4.0 + .45 * i, c = cs.shift + cs.bend * std::min(i, 8 - i);
+      o.boxes.push_back({x, c + .30, .08, .08, true}); o.boxes.push_back({x, c - .30, .08, .08, true}); }
+    bool entered = false, exited = false; int max_passed = 0; double wmin = kInf, wmax = 0;
+    auto m = run(r, base(), o, [&](double, const PlanTelemetry& p, const ControlTelemetry&, const Pose2&) {
+      if (p.path_mode == "CONES") entered = true;
+      if (entered && p.path_mode == "LANE") exited = true;
+      max_passed = std::max(max_passed, p.cone_passed); if (std::isfinite(p.cone_width)) { wmin = std::min(wmin, p.cone_width); wmax = std::max(wmax, p.cone_width); } });
+    char e[128]; std::snprintf(e, sizeof e, "entered=%d exited=%d passed=%d width=%.2f~%.2f", entered, exited, max_passed, wmin, wmax);
+    report(cs.n, m.reached && !m.collided && !m.offroad && entered && exited, m, e);
+  }
+  if (want("cones_camera_miss")) {   // 카메라가 콘을 못 봄 -> 라바콘 진입 없음, 안전 정지 (충돌 없음)
+    Road r; r.build({{18, 0}}); Options o = vo; o.s_end = 14; o.t_max = 30; o.cone_cam = false;
+    for (int i = 0; i < 9; ++i) { o.boxes.push_back({4.0 + .45 * i, .15, .08, .08, true}); o.boxes.push_back({4.0 + .45 * i, -.45, .08, .08, true}); }   // 차로 중심 쪽 콘이 차로 점유
+    bool entered = false; auto m = run(r, base(), o, [&](double, const PlanTelemetry& p, const ControlTelemetry&, const Pose2&) { if (p.path_mode == "CONES") entered = true; });
+    report("cones_camera_miss", !m.collided && !entered && (m.reached || m.stopped_t > 0), m, entered ? "entered=1" : "entered=0 (기준: 미진입, 무충돌)");
+  }
   // --- D. 횡단보도 정지 (DriveCore 경유)
   if (want("crosswalk")) {
     Road r; r.build({{20, 0}}); Options o = vo; o.crosswalk_s = 9.0; o.s_end = 16; o.t_max = 45;

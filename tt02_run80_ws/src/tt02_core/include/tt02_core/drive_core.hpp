@@ -12,6 +12,7 @@
 #include "tt02_core/pose_history.hpp"
 #include "tt02_core/safety.hpp"
 #include "tt02_core/speed_control.hpp"
+#include "tt02_core/cone.hpp"
 #include "tt02_core/speed_planner.hpp"
 
 namespace tt02 {
@@ -29,9 +30,11 @@ struct MotionState { double stamp = kNaN; Pose2 pose; double odo = 0, speed = 0,
 struct DriveConfig {
   MissionConfig mission; SafetyConfig safety; AvoidConfig avoid;
   SpeedPI speed;                      // 속도 PI 이득 (Run78A speed_controller 값 기본)
+  ConeConfig cone;                    // 라바콘 인식 (Run78A obstacle_gap cone_* 값)
   double lane_width = .52, lane_hold_m = .45, lane_hold_s = 1.2, lane_max_age = .50;
   double path_lat_accel = .09, path_decel = .60, cap_delay = .15, k_rate_max = 2.5;
   double blocked_ahead = 1.6, blocked_half = .20;
+  double obstacle_stop_gap = .15;     // [Run80][가정] 차로 점유물(회피 미확정) 앞 앞범퍼 정지 여유 [m]
   int steer_center_us = 1730;
 };
 
@@ -48,6 +51,7 @@ struct PlanTelemetry {
   double t = 0, ms = 0; std::string path_mode, speed_mode, stop_mode, reason, info, cap_source, corner_status, avoid_reason;
   const char* source = "none"; double v_cap = 0; int corner_dir = 0; bool lane_blocked = false, path_ok = false, new_lane = false;
   double stop_odo = kNaN; uint32_t lane_seq = 0, path_seq = 0;
+  int cone_n = 0, cone_passed = 0; double cone_width = kNaN;   // 라바콘: 확정 콘 수(전방), 통과 수, 통로폭
 };
 struct ControlTelemetry {
   double t = 0, v_target = 0, v_allow = 0, speed = 0, k_cmd = 0, stop_rem = kNaN, scan_age = kNaN, pose_age = kNaN, s_free = 0;
@@ -78,6 +82,9 @@ class DriveCore {
   MissionSequencer mission_; CornerTracker corner_; CorridorPlanner avoid_;
   std::optional<LaneFrame> last_lane_; Polyline lane_good_world_; double lane_good_t_ = -1e18, lane_good_odo_ = 0; std::optional<ArcModel> lane_arc_;
   Polyline avoid_world_; bool avoid_ok_ = true, avoid_done_ = false; uint32_t path_seq_ = 0;
+  ConeTracker cones_; double cone_scan_stamp_ = kNaN; std::vector<std::pair<double, Vec2>> cone_auth_;
+  std::optional<std::pair<Pose2, double>> cone_prior_;   // 통로 중앙선 (world 점+방향, 폭)
+  PathRequest last_path_ = PathRequest::None; int cone_passed0_ = 0; double cone_clear_odo_ = kNaN; bool cone_exit_ = false;
   // 공유 출력 (plan -> steer/control)
   mutable std::mutex out_mu_; ActivePath active_; MissionPlan plan_; double plan_stamp_ = kNaN;
   // 제어 상태 (control 스레드 전용)

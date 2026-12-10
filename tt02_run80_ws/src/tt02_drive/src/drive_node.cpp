@@ -94,6 +94,10 @@ class DriveNode : public rclcpp::Node {
     m.cone_trigger_x = d("cone_trigger_x", m.cone_trigger_x); m.cone_trigger_y = d("cone_trigger_y", m.cone_trigger_y); m.cone_search_max_m = d("cone_search_max_m", m.cone_search_max_m);
     m.cone_retry_m = d("cone_retry_m", m.cone_retry_m); m.cone_stuck_s = d("cone_stuck_s", m.cone_stuck_s); m.branch_cooldown_m = d("branch_cooldown_m", m.branch_cooldown_m);
     m.rear_x = d("rear_x", m.rear_x);
+    c.obstacle_stop_gap = d("obstacle_stop_gap", c.obstacle_stop_gap);
+    ConeConfig& k = c.cone;   // Run78A obstacle_gap cone_* 값
+    k.w_min = d("cone_w_min", k.w_min); k.w_max = d("cone_w_max", k.w_max); k.min_pts = declare_parameter<int>("cone_min_pts", k.min_pts);
+    k.link = d("cluster_link", k.link); k.clear_m = d("cone_clear_m", k.clear_m); k.auth_conf = d("cone_auth_conf", k.auth_conf);
     if (s.max_scan_age > .30 + 1e-9) throw std::runtime_error("safety_max_scan_age > 0.30 s 금지 (안전 기준 완화 금지)");
     return c;
   }
@@ -128,7 +132,7 @@ class DriveNode : public rclcpp::Node {
     tt02_msgs::msg::DriveState s; s.header.stamp = rclcpp::Time(int64_t(t * 1e9)); s.path_mode = p.path_mode; s.speed_mode = p.speed_mode; s.stop_mode = p.stop_mode;
     s.reason = p.reason; s.info = p.info; s.cap_source = p.cap_source; s.path_source = p.source; s.corner_status = p.corner_status; s.avoid_reason = p.avoid_reason;
     s.v_cap = float(p.v_cap); s.plan_ms = float(p.ms); s.corner_dir = int8_t(p.corner_dir); s.lane_blocked = p.lane_blocked; s.path_ok = p.path_ok; s.started = core_->started();
-    s.stop_odo = p.stop_odo; s.lane_seq = p.lane_seq; s.path_seq = p.path_seq; s.odo = last_odo_.load();
+    s.stop_odo = p.stop_odo; s.lane_seq = p.lane_seq; s.path_seq = p.path_seq; s.cone_n = p.cone_n; s.cone_passed = p.cone_passed; s.cone_width = float(p.cone_width); s.odo = last_odo_.load();
     pub_state_->publish(std::move(s));
   }
   void steer() {

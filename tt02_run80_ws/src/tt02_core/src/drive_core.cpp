@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "tt02_core/drive_core.hpp"
 #include <chrono>
 
@@ -9,6 +10,7 @@ const char* to_string(PathSource s) {
 }
 
 DriveCore::DriveCore(const DriveConfig& c) : c_(c), mission_(c.mission) {
+  cones_.cfg = c.cone;
   sup_.cfg = c.safety; avoid_.cfg = c.avoid; pi_ = c.speed;
   speed_plan_.creep = c.mission.v_creep; speed_plan_.coast = c.mission.stop_coast_m; speed_plan_.decel = c.mission.stop_profile_decel;
   corner_.width = c.lane_width;
@@ -80,13 +82,49 @@ PlanTelemetry DriveCore::plan_tick(double now) {
     blocked = CorridorPlanner::lane_blocked(road, pts, lane_d, c_.blocked_ahead, c_.blocked_half);
   }
   tel.lane_blocked = blocked;
+  bool new_signs = in.signs && in.signs->seq != in_.sign_seq_used;
+  if (new_signs) { std::lock_guard<std::mutex> l(in_mu_); in_.sign_seq_used = in.signs->seq; }
+  // 2b) 라바콘: 카메라 cone 지면점(촬영 시각 자세로 world 고정) + 스캔 군집 추적 -> 통로 기하
+  const ConeConfig& cc = c_.cone;
+  if (new_signs) for (auto& d : in.signs->dets) {
+    PoseSample ps;
+    if (d.cls == "cone" && d.conf >= cc.auth_conf && std::isfinite(d.x) && std::isfinite(d.y) && hist_.at(in.signs->stamp, ps) && ps.valid)
+      cone_auth_.push_back({in.signs->stamp, ps.pose.to_world({d.x, d.y})});
+  }
+  cone_auth_.erase(std::remove_if(cone_auth_.begin(), cone_auth_.end(), [&](auto& a) { return now - a.first > cc.auth_age; }), cone_auth_.end());
+  if (in.scan && in.scan->pose_ok && in.scan->stamp != cone_scan_stamp_) {
+    cone_scan_stamp_ = in.scan->stamp; std::vector<Vec2> aw; for (auto& a : cone_auth_) aw.push_back(a.second);
+    cones_.update(cluster_scan(in.scan->pts, cc.link, 1), in.scan->pose, aw, P, c_.mission.rear_x);
+  }
+  bool in_cones = last_path_ == PathRequest::Cones;
+  if (!in_cones) { cone_prior_.reset(); cone_exit_ = false; }
+  std::optional<ConeGeometry> prior_l;
+  if (cone_prior_) { const Pose2& w = cone_prior_->first; Vec2 q = P.to_local({w.x, w.y}); double h = wrap(w.yaw - P.yaw);
+    prior_l = ConeGeometry{h, -q.x * std::sin(h) + q.y * std::cos(h), cone_prior_->second, false}; }
+  Polyline cones_l = cones_.confirmed_local(P);
+  std::optional<ConeGeometry> geo = cone_geometry(cones_l, in_cones, prior_l ? &*prior_l : nullptr);
+  if (geo) { double nx = -std::sin(geo->heading), ny = std::cos(geo->heading); Vec2 w = P.to_world({geo->mid * nx, geo->mid * ny});
+    cone_prior_ = std::make_pair(Pose2{w.x, w.y, wrap(P.yaw + geo->heading)}, geo->width); tel.cone_width = geo->width; }
+  int ahead = 0; for (auto& q : cones_l) if (q.x > -.05 && q.x < 2.3) ++ahead;
+  tel.cone_n = ahead; tel.cone_passed = cones_.passed();
+  if (in_cones) {   // 완료: 진입 후 1개 이상 통과 + 전방 확정 콘 없음이 cone_clear_m 지속 + 차선 관측 있음
+    if (cones_.passed() > cone_passed0_ && ahead == 0) { if (!std::isfinite(cone_clear_odo_)) cone_clear_odo_ = m.odo; }
+    else cone_clear_odo_ = kNaN;
+    cone_exit_ = std::isfinite(cone_clear_odo_) && m.odo - cone_clear_odo_ >= cc.clear_m && road.center.size() > 1;
+  }
   // 3) 미션
   MissionInput mi; mi.t = now; mi.odo = m.odo; mi.speed = m.speed;
-  if (in.signs && in.signs->seq != in_.sign_seq_used) { { std::lock_guard<std::mutex> l(in_mu_); in_.sign_seq_used = in.signs->seq; } mi.new_det_frame = true; mi.dets = in.signs->dets; }
+  if (new_signs) { mi.new_det_frame = true; mi.dets = in.signs->dets; }
+  // 진입 후: 이번 적합 실패여도 직전 통로(world 고정)가 있고 전방 확정 콘이 남아 있으면 통로 유지 (마지막 한 쌍 구간)
+  mi.cone_corridor = in_cones ? (geo.has_value() || (cone_prior_ && ahead > 0)) : (geo && !geo->single_row);
+  mi.cone_path_ok = avoid_ok_; mi.cone_exit = cone_exit_;
   if (new_lane) { mi.stop_line_x = in.lane->stop_line_x; mi.stop_line_odo = in.lane->odo; mi.new_fork_frame = true; mi.fork_x = in.lane->fork_x; }
   mi.lane_blocked = blocked; mi.avoid_path_ok = avoid_ok_; mi.avoid_done = avoid_done_;
   mi.branch_route_ok = last_lane_ && (last_lane_->has_left || last_lane_->has_right);
   MissionPlan plan; { std::lock_guard<std::mutex> l(out_mu_); plan = mission_.update(mi); }
+  if (plan.path == PathRequest::Cones && last_path_ != PathRequest::Cones) {   // 라바콘 진입: 이전 회피 경로 폐기, 통과 수 기준점
+    avoid_world_.clear(); avoid_ok_ = true; cone_passed0_ = cones_.passed(); cone_clear_odo_ = kNaN; }
+  last_path_ = plan.path;
   avoid_done_ = false;
   // 4) 경로 생성 (요청별)
   ActivePath cur; { std::lock_guard<std::mutex> l(out_mu_); cur = active_; }
@@ -103,14 +141,24 @@ PlanTelemetry DriveCore::plan_tick(double now) {
       Projection pv = project(road.center, {0, 0});
       for (auto& q : to_local(P, avoid_world_)) { Projection pr = project(road.center, q); prev_sd.push_back({pr.station - pv.station, pr.lateral}); }
     }
-    AvoidPlan ap = avoid_.plan(road, pts, m.k_applied, std::max(m.speed, .2), prev_sd); tel.avoid_reason = ap.reason;
+    const RoadFrame* rf = &road; RoadFrame cone_road;
+    if (plan.path == PathRequest::Cones && cone_prior_) {   // 라바콘: 두 콘 줄 = 주행 경계, 통로 중앙 = 기준선
+      const Pose2& w = cone_prior_->first; Pose2 L{0, 0, 0}; Vec2 q = P.to_local({w.x, w.y}); L.x = q.x; L.y = q.y; L.yaw = wrap(w.yaw - P.yaw);
+      for (double u = -.6; u <= 2.8; u += .05) cone_road.center.push_back(L.to_world({u, 0}));
+      cone_road.lanes = {0.}; cone_road.lane_width = cone_prior_->second; cone_road.d_left = cone_prior_->second / 2; cone_road.d_right = -cone_prior_->second / 2;
+      rf = &cone_road;
+      prev_sd.clear();
+      if (avoid_world_.size() > 3) { Projection pv = project(cone_road.center, {0, 0});
+        for (auto& q2 : to_local(P, avoid_world_)) { Projection pr = project(cone_road.center, q2); prev_sd.push_back({pr.station - pv.station, pr.lateral}); } }
+    }
+    AvoidPlan ap = avoid_.plan(*rf, pts, m.k_applied, std::max(m.speed, .2), prev_sd); tel.avoid_reason = ap.reason;
     if (ap.ok) { avoid_world_ = to_world(P, ap.path); cand = make(avoid_world_, plan.path == PathRequest::Avoid ? PathSource::Avoid : PathSource::Cones); avoid_ok_ = true; }
     else {   // 기존 회피 경로를 최신 스캔으로 재검증 -> 유효하면 유지, 아니면 경로 없음 (정지)
       std::string why; double mc;
-      avoid_ok_ = avoid_world_.size() > 5 && avoid_.verify(road, to_local(P, avoid_world_), pts, m.k_applied, std::max(m.speed, .2), 1.0, &mc, &why);
+      avoid_ok_ = avoid_world_.size() > 5 && avoid_.verify(*rf, to_local(P, avoid_world_), pts, m.k_applied, std::max(m.speed, .2), 1.0, &mc, &why);
     }
-    // 회피 종료: 자차 차로 전방 비어 있음 + 차로 중심/평행 정렬
-    if (road.center.size() > 1) {
+    // 회피 종료: 자차 차로 전방 비어 있음 + 차로 중심/평행 정렬 (라바콘은 cone_exit 로 별도 판정)
+    if (plan.path == PathRequest::Avoid && road.center.size() > 1) {
       Projection pv = project(road.center, {0, 0});
       bool free = !CorridorPlanner::lane_blocked(road, pts, lane_d, 1.4, c_.blocked_half);
       if (free && std::abs(pv.lateral - lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) { avoid_done_ = true; avoid_world_.clear(); }
@@ -177,7 +225,14 @@ int DriveCore::control_tick(double now, ControlTelemetry* tel) {
   double path_cap = 9;
   if (!parking && a.world.size() >= 5) { Reference ref; if (ref.build(to_local(m.pose, a.world))) path_cap = path_speed_cap(ref, m.k_applied, std::max(p.v_cap, .05), c_.path_lat_accel, c_.path_decel, c_.cap_delay, c_.k_rate_max); }
   if (a.arc) path_cap = std::min(p.v_cap, std::sqrt(c_.path_lat_accel * a.arc->radius) + .0);   // 원호: 횡가속 상한
-  SpeedPlanOut so = speed_plan_.update(p, m.odo, path_cap, sr.v_allow, sr.brake);
+  // 확정 경로 rollout 상 충돌거리(s_free)가 있으면 정지선과 같은 연속 감속 프로파일로 그 앞에 정지 (안전검사기 급정지 이전 단계)
+  MissionPlan ps = p;
+  if (!parking && !ps.stop.active && !ps.hold_brake && sr.sensors_ok && sr.path_ok && std::isfinite(sr.s_free)) {
+    ps.stop.active = true; ps.stop.hold = false; ps.stop.source = "obstacle";
+    ps.stop.stop_odo = m.odo + sr.s_free - std::max(0., c_.obstacle_stop_gap - c_.safety.margin);
+    ps.stop.approach_cap = std::min(std::max(p.v_cap, 0.), c_.mission.stop_approach_v);
+  }
+  SpeedPlanOut so = speed_plan_.update(ps, m.odo, path_cap, sr.v_allow, sr.brake);
   if (parking && p.v_cap < 0) so.target = p.v_cap;   // 주차 후진 단계
   int us = pi_.update(so.target, std::max(0., m.speed), dt, so.brake);
   if (tel) { tel->t = now; tel->v_target = so.target; tel->v_allow = sr.v_allow; tel->speed = m.speed; tel->stop_rem = so.stop_rem; tel->scan_age = sr.scan_age;

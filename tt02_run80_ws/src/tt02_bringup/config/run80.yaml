@@ -135,6 +135,13 @@ tt02_drive:
     obstacle_mem_s: 2.0
     obstacle_mem_m: 1.0
     obstacle_retry_s: 1.0
+    cone_w_min: 0.02             # [실측] 라이다 높이에서 라바콘 폭 범위
+    cone_w_max: 0.25
+    cone_min_pts: 2
+    cluster_link: 0.06
+    cone_clear_m: 0.5            # 마지막 콘 통과 후 새 콘 없이 이 거리 -> 라바콘 완료
+    cone_auth_conf: 0.50         # 카메라 cone 신뢰도 이상만 신규 콘 트랙 승인 (원본 authorized_cones52)
+    obstacle_stop_gap: 0.15      # [Run80][가정] 경로상 점유물 앞 정지 여유 (앞범퍼 기준) [m]
     parking_trigger_x: 0.6
     parking_steps_flat: [0.0]     # [실측] 주차칸 치수 확인 후 작성 (3의 배수가 아니면 주차 동작 없음 = 정지)
 

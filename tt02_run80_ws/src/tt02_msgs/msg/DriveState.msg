@@ -19,5 +19,8 @@ bool started
 float64 stop_odo
 uint32 lane_seq
 uint32 path_seq
+int32 cone_n            # 전방 확정 라바콘 수
+int32 cone_passed       # 통과한 라바콘 수
+float32 cone_width      # 라바콘 통로폭 [m] (NaN = 없음)
 float32[] path_x        # 확정 경로 (현재 차량좌표, 0.1 m 간격 축약)
 float32[] path_y

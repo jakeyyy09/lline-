@@ -1,0 +1,53 @@
+// Run80 통과공간(free-corridor) 회피 계획기 — Run78A lattice(local58, 차로 목표 고정 후보 65개) 대체.
+// 도로 중심선 기준 (s,d) 좌표에서 점유(LiDAR+카메라 점)를 차체 footprint 로 팽창 ->
+// 횡위치 격자 동적계획(상태 = 횡위치 d, 기울기 dd/ds)으로 곡률·기울기 한계 안에서 최소비용 경로 선택.
+// - 차로 경계가 아닌 실제 빈 공간을 통과 (두 장애물 사이 틈 포함), 여러 장애물 동시 고려
+// - 종단 2구간 기울기 0 강제 -> 회피 후 도로와 평행 정렬
+// - 이전 경로 횡위치에 비용 -> 불필요한 재생성/진동 방지
+// - 최종 경로는 실제 추종 법칙 rollout + footprint 점유 검사로 검증, 실패 시 경로 없음(정지)
+#pragma once
+#include <string>
+#include <vector>
+#include "tt02_core/tracking.hpp"
+
+namespace tt02 {
+struct RoadFrame {                 // 계획 시점 차량좌표
+  Polyline center;                 // 기준 차로 중심선 (차량 뒤 ~ 앞 2.5 m 이상)
+  std::vector<double> lanes;       // 차로 중심 횡위치 (center 기준, +좌)
+  double d_left = .26, d_right = -.26;   // 주행 가능 경계 (차선 도색 위치)
+  double lane_width = .52;
+};
+
+struct AvoidConfig {
+  double horizon = 2.6, ds = .20, dd = .015;
+  double max_slope = .50;          // |dd/ds| (≈26.6°)
+  int max_dslope_cells = 2;        // 구간당 기울기 변화 (곡률 ≤ 2*dd/ds^2 = 0.75 1/m)
+  double half = .09, front = .31, rear = .08, margin = .05;
+  double edge_margin = .02;        // 차체 측면 ~ 도로 경계선 여유
+  double soft = .12;               // 추가 여유(비용)
+  double w_lane = 4, w_stay = .6, w_soft = 60, w_prev = 3, w_slope = .4, w_curv = .8, w_end = 10;
+  double tail = .40;               // 종단 직선 연장
+};
+
+struct AvoidPlan {
+  bool ok = false; std::string reason;
+  Polyline path;                   // 계획 시점 차량좌표
+  std::vector<double> s, d;        // 도로좌표 결정점
+  double cost = 0, min_clear = 0;
+  int lane = 0;                    // 종단 차로 index (lanes 기준)
+};
+
+class CorridorPlanner {
+ public:
+  AvoidConfig cfg; Footprint fp; SteerModel sm;
+  // pts: 장애물 점(계획 시점 차량좌표). prev_d: 이전 계획을 현재 도로좌표로 옮긴 (s,d) (없으면 빈 벡터)
+  AvoidPlan plan(const RoadFrame& road, const Polyline& pts, double k0, double speed,
+                 const std::vector<Vec2>& prev_sd) const;
+  // 현재 차로 전방 점유 여부 (회피 필요 판단)
+  static bool lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead, double half_w,
+                           double* s_first = nullptr);
+  // 경로 검증: 실제 추종 rollout + 점유 + 도로 경계
+  bool verify(const RoadFrame& road, const Polyline& path, const Polyline& pts, double k0, double speed, double dist,
+              double* min_clear, std::string* why) const;
+};
+}  // namespace tt02

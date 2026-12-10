@@ -1,0 +1,19 @@
+# test_drive: DriveCore 폐루프 통합 (합성 시뮬레이션, x86 컨테이너). 실차·Jetson 검증 아님.
+# 종방향 모델: Run78A 로그 근사(가정). 횡단보도 시나리오는 coast_m 0.03 일치 가정 모델.
+lane_straight              PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=0.35 p95=0.46 max=0.92 t=19.3 mode=LANE 
+corner_left                PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.086 max=0.091 brakes=0 plan_ms p50=0.48 p95=0.81 max=9.59 t=21.5 mode=LANE arc_ticks=121 hold_ticks=0 (기준: 이탈 없음, 횡오차 max<0.17 m)
+corner_left_inner_hidden   PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.086 max=0.091 brakes=0 plan_ms p50=0.47 p95=1.28 max=11.71 t=21.5 mode=LANE arc_ticks=122 hold_ticks=0 (기준: 이탈 없음, 횡오차 max<0.17 m)
+corner_right               PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.086 max=0.091 brakes=0 plan_ms p50=0.66 p95=1.21 max=9.36 t=21.5 mode=LANE arc_ticks=121 hold_ticks=0 (기준: 이탈 없음, 횡오차 max<0.17 m)
+corner_right_inner_hidden  PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.086 max=0.091 brakes=0 plan_ms p50=0.45 p95=0.78 max=15.33 t=21.5 mode=LANE arc_ticks=122 hold_ticks=0 (기준: 이탈 없음, 횡오차 max<0.17 m)
+s_curve                    PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.094 max=0.103 brakes=0 plan_ms p50=0.47 p95=0.82 max=13.15 t=28.6 mode=LANE 
+avoid_single               PASS | reached=1 collided=0 offroad=0 min_clear=0.110 lat_err p95=0.205 max=0.260 brakes=0 plan_ms p50=0.41 p95=5.61 max=11.84 t=26.9 mode=LANE end_d=0.519 yaw=-0.1deg aligned=1
+avoid_run78a_like          PASS | reached=1 collided=0 offroad=0 min_clear=0.159 lat_err p95=0.208 max=0.259 brakes=0 plan_ms p50=0.45 p95=8.51 max=10.18 t=27.7 mode=LANE end_d=0.521 yaw=-0.1deg aligned=1
+avoid_staggered            PASS | reached=1 collided=0 offroad=0 min_clear=0.100 lat_err p95=0.228 max=0.260 brakes=0 plan_ms p50=4.48 p95=9.97 max=15.68 t=30.8 mode=LANE end_d=-0.014 yaw=0.5deg aligned=1
+avoid_all_blocked          PASS | reached=0 collided=0 offroad=0 min_clear=0.950 lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=1.51 p95=1.61 max=4.08 t=45.0 mode=OBSTACLE end_d=0.000 yaw=0.0deg aligned=1
+crosswalk                  PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=1 plan_ms p50=0.36 p95=0.59 max=0.94 t=32.1 mode=LANE bumper_gap=0.054 m (목표 0.05) stops=1
+fault_scan_drop            PASS | reached=0 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=1 plan_ms p50=0.36 p95=0.52 max=1.44 t=30.0 mode=LANE stopped_t=4.96 last_safety=scan_expired
+fault_motion_drop          PASS | reached=0 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=1 plan_ms p50=0.35 p95=0.43 max=0.54 t=30.0 mode=LANE stopped_t=4.86 last_safety=pose_invalid
+fault_lane_gap_0.4s        PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=0.35 p95=0.40 max=0.47 t=24.2 mode=LANE stopped_t=-1.00 last_safety=clear
+fault_lane_lost_3s         PASS | reached=0 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=0.34 p95=0.44 max=0.66 t=30.0 mode=LANE stopped_t=5.38 last_safety=no_path
+fault_popup_obstacle       PASS | reached=0 collided=0 offroad=0 min_clear=0.201 lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=0.68 p95=0.93 max=1.52 t=30.0 mode=OBSTACLE stopped_t=4.98 last_safety=no_path
+fails=0

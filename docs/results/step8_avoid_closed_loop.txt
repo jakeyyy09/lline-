@@ -1,0 +1,17 @@
+# test_avoid (합성 폐루프: 직선 3차로, LiDAR 광선추적, 실제 추종/조향응답/속도PI/안전검사)
+# 실행 환경: x86 컨테이너 (Jetson 아님) -> plan_ms 는 참고값
+single_center        plan_ms p50 3.52 p95 5.38 max 5.57 | 계획간 횡변화 p50 0.005 p95 0.023 max 0.040 m
+single_center        PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.112 end=(6.00,0.529,-0.5deg) replans=177 brakes=0 no_path_ticks=0 max|k|=0.55
+single_offset_right  plan_ms p50 3.61 p95 5.41 max 6.99 | 계획간 횡변화 p50 0.002 p95 0.018 max 0.030 m
+single_offset_right  PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.067 end=(6.01,-0.004,0.1deg) replans=198 brakes=0 no_path_ticks=0 max|k|=0.42
+run78a_like          plan_ms p50 3.79 p95 6.29 max 17.55 | 계획간 횡변화 p50 0.004 p95 0.019 max 0.041 m
+run78a_like          PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.145 end=(7.01,0.528,-0.5deg) replans=226 brakes=0 no_path_ticks=0 max|k|=0.32
+run78a_fail_state    plan_ms p50 4.33 p95 5.52 max 8.44 | 계획간 횡변화 p50 0.001 p95 0.015 max 0.031 m
+run78a_fail_state    PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.090 end=(4.01,-0.523,0.2deg) replans=144 brakes=0 no_path_ticks=0 max|k|=0.31
+staggered_3          plan_ms p50 3.48 p95 4.46 max 6.67 | 계획간 횡변화 p50 0.005 p95 0.019 max 0.270 m
+staggered_3          PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.099 end=(9.01,-0.014,0.5deg) replans=350 brakes=0 no_path_ticks=0 max|k|=0.70
+all_lanes_blocked    plan_ms p50 0.19 p95 0.21 max 1.67 | 계획간 횡변화 p50 0.000 p95 0.000 max 0.000 m
+all_lanes_blocked    PASS | passed=0 collided=0 aligned=0 stopped_safe=1 min_clear=0.947 end=(1.67,0.000,0.0deg) replans=0 brakes=0 no_path_ticks=1104 max|k|=0.00
+narrow_gaps_only     plan_ms p50 0.17 p95 0.19 max 0.39 | 계획간 횡변화 p50 0.000 p95 0.000 max 0.000 m
+narrow_gaps_only     PASS | passed=0 collided=0 aligned=0 stopped_safe=1 min_clear=0.947 end=(1.67,0.000,0.0deg) replans=0 brakes=0 no_path_ticks=1104 max|k|=0.00
+fails=0

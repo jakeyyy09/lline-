@@ -1,0 +1,24 @@
+# test_corner (합성)
+rc=0.60 dir=+1 occlude=0 lock_s=-1.440(arcL 0.942) inner_radius_err=0.030 blind_frames=0 blind_ok=1 exit_after=-0.342 wrong=0 -> PASS
+rc=0.60 dir=+1 occlude=1 lock_s=-1.440(arcL 0.942) inner_radius_err=0.030 blind_frames=14 blind_ok=1 exit_after=-0.342 wrong=0 -> PASS
+rc=0.60 dir=-1 occlude=0 lock_s=-1.440(arcL 0.942) inner_radius_err=0.030 blind_frames=0 blind_ok=1 exit_after=-0.342 wrong=0 -> PASS
+rc=0.60 dir=-1 occlude=1 lock_s=-1.440(arcL 0.942) inner_radius_err=0.030 blind_frames=14 blind_ok=1 exit_after=-0.342 wrong=0 -> PASS
+rc=0.90 dir=+1 occlude=0 lock_s=-1.180(arcL 1.414) inner_radius_err=0.001 blind_frames=0 blind_ok=1 exit_after=-0.534 wrong=0 -> PASS
+rc=0.90 dir=+1 occlude=1 lock_s=-1.180(arcL 1.414) inner_radius_err=0.001 blind_frames=21 blind_ok=1 exit_after=-0.534 wrong=0 -> PASS
+rc=0.90 dir=-1 occlude=0 lock_s=-1.180(arcL 1.414) inner_radius_err=0.001 blind_frames=0 blind_ok=1 exit_after=-0.534 wrong=0 -> PASS
+rc=0.90 dir=-1 occlude=1 lock_s=-1.180(arcL 1.414) inner_radius_err=0.001 blind_frames=21 blind_ok=1 exit_after=-0.534 wrong=0 -> PASS
+rc=1.20 dir=+1 occlude=0 lock_s=-0.880(arcL 1.885) inner_radius_err=0.030 blind_frames=0 blind_ok=1 exit_after=-0.805 wrong=0 -> PASS
+rc=1.20 dir=+1 occlude=1 lock_s=-0.880(arcL 1.885) inner_radius_err=0.030 blind_frames=28 blind_ok=1 exit_after=-0.805 wrong=0 -> PASS
+rc=1.20 dir=-1 occlude=0 lock_s=-0.880(arcL 1.885) inner_radius_err=0.030 blind_frames=0 blind_ok=1 exit_after=-0.805 wrong=0 -> PASS
+rc=1.20 dir=-1 occlude=1 lock_s=-0.880(arcL 1.885) inner_radius_err=0.030 blind_frames=28 blind_ok=1 exit_after=-0.805 wrong=0 -> PASS
+rc=1.50 dir=+1 occlude=0 lock_s=-0.620(arcL 2.356) inner_radius_err=0.050 blind_frames=0 blind_ok=1 exit_after=-0.296 wrong=0 -> PASS
+rc=1.50 dir=+1 occlude=1 lock_s=-0.620(arcL 2.356) inner_radius_err=0.050 blind_frames=35 blind_ok=1 exit_after=-1.036 wrong=0 -> PASS
+rc=1.50 dir=-1 occlude=0 lock_s=-0.620(arcL 2.356) inner_radius_err=0.050 blind_frames=0 blind_ok=1 exit_after=-0.296 wrong=0 -> PASS
+rc=1.50 dir=-1 occlude=1 lock_s=-0.620(arcL 2.356) inner_radius_err=0.050 blind_frames=35 blind_ok=1 exit_after=-1.036 wrong=0 -> PASS
+straight: PASS
+fails=0
+
+# test_crosswalk (합성 폐루프)
+plant=로그 근사(제동 0.9, 중립 0.5): n=200 범퍼-정지선 간격 mean 0.0716 min 0.0595 p50 0.0716 max 0.0841 m | 다중제동 0 | 정지전 재가속 0 | 미정지 0
+plant=coast_m(0.03) 일치 가정: n=200 범퍼-정지선 간격 mean 0.0507 min 0.0391 p50 0.0511 max 0.0690 m | 다중제동 0 | 정지전 재가속 0 | 미정지 0
+PASS

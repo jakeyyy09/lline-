@@ -64,7 +64,8 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   if (new_lane) {
     { std::lock_guard<std::mutex> l(in_mu_); in_.lane_seq_used = in.lane->seq; }
     const LaneFrame& f = *in.lane; last_lane_ = f; tel.lane_seq = f.seq; tel.new_lane = true;
-    CornerOutput co = corner_.update(f.has_left ? &f.left : nullptr, f.has_right ? &f.right : nullptr, f.center, f.pose, f.odo, f.stamp);
+    CornerOutput co = corner_.update(f.has_left ? &f.left : nullptr, f.has_right ? &f.right : nullptr, f.center, f.pose, f.odo, f.stamp,
+                                     f.left_yellow != 0, f.right_yellow != 0);
     tel.corner_status = co.status; tel.corner_dir = co.direction;
     if (co.use_arc && corner_.arc_allowed(P, m.odo, now)) { arc_cand = co.arc_world; lane_cand = co.arc_world.moved(P).sample(-.05, co.arc_world.radius * co.arc_world.angle + .6, .025); lane_cand = to_world(P, *lane_cand); }
     else if (co.reference_valid) lane_cand = to_world(f.pose, co.reference);

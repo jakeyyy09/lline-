@@ -34,8 +34,9 @@ class CornerTracker {
  public:
   double width = .52, offset = .25;
   // left/right: 노란(또는 미확인) 경계선 (촬영 시점 차량좌표). center: 추출기 중앙 경로.
+  // left_inner_ok/right_inner_ok: 안쪽선 후보 자격 (흰 점선 확정이면 false). 출구 판정은 모든 경계선 사용.
   CornerOutput update(const Polyline* left, const Polyline* right, const Polyline& center, const Pose2& frame_pose,
-                      double odo, double t);
+                      double odo, double t, bool left_inner_ok = true, bool right_inner_ok = true);
   // 현재 자세에서 원호 유지 가능 여부 (blind 예산)
   bool arc_allowed(const Pose2& pose, double odo, double t) const;
   void reset();

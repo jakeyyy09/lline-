@@ -18,7 +18,8 @@ namespace tt02 {
 struct LaneFrame {                    // 인식 1프레임 (촬영 시각 차량좌표)
   double stamp = kNaN; Pose2 pose; double odo = 0; bool pose_ok = false; uint32_t seq = 0;
   Polyline center;                    // 추출기 경로
-  bool has_left = false, has_right = false; Polyline left, right;   // 차로 경계(지그재그는 원형상)
+  bool has_left = false, has_right = false; Polyline left, right;   // 차로 경계 (추출기 xy)
+  int left_yellow = -1, right_yellow = -1;   // 1 노랑, 0 아님(흰 점선), -1 미상. 코너 안쪽선 후보는 0 이 아닌 선만 (원본 left31/right31 규칙)
   std::vector<ObservedLine> observed; // 관측 차선 전체 ('Y' 노란 실선 / 'D' 흰 점선)
   double stop_line_x = kNaN, fork_x = kNaN;
 };

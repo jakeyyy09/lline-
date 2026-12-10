@@ -317,9 +317,11 @@ bool CornerTracker::arc_allowed(const Pose2& pose, double odo, double t) const {
   return true;
 }
 
-CornerOutput CornerTracker::update(const Polyline* left, const Polyline* right, const Polyline& center, const Pose2& fp,
-                                   double odo, double t) {
+CornerOutput CornerTracker::update(const Polyline* left_all, const Polyline* right_all, const Polyline& center, const Pose2& fp,
+                                   double odo, double t, bool left_inner_ok, bool right_inner_ok) {
   CornerOutput out;
+  const Polyline* left = left_inner_ok ? left_all : nullptr;
+  const Polyline* right = right_inner_ok ? right_all : nullptr;
   int observed = inside_turn69(left, right);
   const Polyline* new_inner = observed > 0 ? left : observed < 0 ? right : nullptr;
   Polyline new_q = new_inner ? inner_reference(*new_inner, observed) : Polyline{};
@@ -342,12 +344,12 @@ CornerOutput CornerTracker::update(const Polyline* left, const Polyline* right, 
     if (arc_world_) { ArcModel a = arc_world_->moved(fp); double s, e, dd; arc_project(a, {0, 0}, s, e, dd); if (status_ == "live" || status_ == "locked") last_s_ = s; }
   } else if (d && arc_world_) last_frame_ = t;
   // 출구: 정렬된 두 경계선 2프레임 (또는 원호 없이 단순 직선 복귀)
-  Polyline pc = (left && right) ? pair_center(*left, *right, width) : Polyline{};
+  Polyline pc = (left_all && right_all) ? pair_center(*left_all, *right_all, width) : Polyline{};
   Polyline cen = (!pc.empty() && usable_path(pc, .5, 6)) ? smooth58(pc) : smooth58(center);
   bool pair = !pc.empty();
   bool exit_ok = false;
   if (d && arc_world_) {
-    exit_ok = exit_pair(left, right, cen, fp, t);
+    exit_ok = exit_pair(left_all, right_all, cen, fp, t);
   } else if (d && !arc_world_ && !direction && pair && path_is_straight(cen, 12.) && raw_valid && path_is_straight(q, 15.)) exit_ok = true;
   if (exit_ok) { reset(); d = 0; raw_valid = false; out.reason = "exit"; }
   bool accepts_live = !arc_world_ || status_ == "locked" || status_ == "live" || status_ == "exit";

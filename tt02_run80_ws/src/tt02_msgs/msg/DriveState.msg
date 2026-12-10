@@ -1,0 +1,23 @@
+# tt02_drive 계획 주기(20 Hz) 상태
+std_msgs/Header header
+float64 odo
+string path_mode
+string speed_mode
+string stop_mode
+string reason
+string info
+string cap_source
+string path_source
+string corner_status
+string avoid_reason
+float32 v_cap
+float32 plan_ms
+int8 corner_dir
+bool lane_blocked
+bool path_ok
+bool started
+float64 stop_odo
+uint32 lane_seq
+uint32 path_seq
+float32[] path_x        # 확정 경로 (현재 차량좌표, 0.1 m 간격 축약)
+float32[] path_y

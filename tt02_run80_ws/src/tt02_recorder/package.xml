@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>tt02_recorder</name>
+  <version>0.80.0</version>
+  <description>Run80 asynchronous recorder (separated from real-time path)</description>
+  <maintainer email="team@example.com">tt02 team</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>tt02_msgs</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

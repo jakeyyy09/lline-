@@ -1,0 +1,162 @@
+// Run80 tt02_drive: DriveCore(ROS 비의존, 폐루프 시험과 동일 코드)를 ROS2 에 연결.
+// 콜백 그룹: 입력(재진입) / 계획 20 Hz / 조향 30 Hz / 제어 50 Hz 를 분리 -> 계획 지연이 안전·속도 제어를 막지 않음.
+// 출발(start)과 시스템 실행을 분리: /run80/start 서비스 전에는 스로틀 중립(1500)·조향 중앙만 발행.
+#include <atomic>
+#include <chrono>
+#include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/laser_scan.hpp"
+#include "std_msgs/msg/float64_multi_array.hpp"
+#include "std_msgs/msg/int32.hpp"
+#include "std_srvs/srv/trigger.hpp"
+#include "tt02_core/drive_core.hpp"
+#include "tt02_core/scan.hpp"
+#include "tt02_msgs/msg/control_state.hpp"
+#include "tt02_msgs/msg/drive_state.hpp"
+#include "tt02_msgs/msg/lane_observation.hpp"
+#include "tt02_msgs/msg/sign_detections.hpp"
+
+using namespace tt02;
+using namespace std::chrono_literals;
+
+static double stamp_s(const builtin_interfaces::msg::Time& t) { return t.sec + t.nanosec * 1e-9; }
+static Polyline poly(const tt02_msgs::msg::LineXY& l) { Polyline p; size_t n = std::min(l.x.size(), l.y.size()); p.reserve(n); for (size_t i = 0; i < n; ++i) p.push_back({l.x[i], l.y[i]}); return p; }
+
+class DriveNode : public rclcpp::Node {
+ public:
+  DriveNode() : Node("tt02_drive") {
+    DriveConfig c = load_config();
+    core_ = std::make_unique<DriveCore>(c);
+    steer_center_ = c.steer_center_us;
+    lidar_.lx = declare_parameter<double>("lidar_x", 0.17); lidar_.ly = declare_parameter<double>("lidar_y", 0.0);
+    lidar_.angle_offset = declare_parameter<double>("angle_offset_deg", 180.0) * kPi / 180.;
+    lidar_.inverted = declare_parameter<bool>("lidar_inverted", false);
+    lidar_.self_tol = declare_parameter<double>("self_tol", 0.02);
+    lidar_.self_boxes = declare_parameter<std::vector<double>>("self_boxes", std::vector<double>{});
+    fp_.front = declare_parameter<double>("front_m", 0.31); fp_.rear = declare_parameter<double>("rear_m", 0.08); fp_.half = declare_parameter<double>("half_width", 0.09);
+    cg_in_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    cg_plan_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    cg_steer_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    cg_ctrl_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    rclcpp::SubscriptionOptions so; so.callback_group = cg_in_;
+    sub_motion_ = create_subscription<std_msgs::msg::Float64MultiArray>("/vehicle/motion71", rclcpp::QoS(50), [this](std_msgs::msg::Float64MultiArray::ConstSharedPtr m) { on_motion(*m); }, so);
+    sub_scan_ = create_subscription<sensor_msgs::msg::LaserScan>("/scan", rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::LaserScan::ConstSharedPtr m) { on_scan(*m); }, so);
+    sub_lane_ = create_subscription<tt02_msgs::msg::LaneObservation>("/run80/lane", rclcpp::QoS(5), [this](tt02_msgs::msg::LaneObservation::ConstSharedPtr m) { on_lane(*m); }, so);
+    sub_sign_ = create_subscription<tt02_msgs::msg::SignDetections>("/run80/signs", rclcpp::QoS(5), [this](tt02_msgs::msg::SignDetections::ConstSharedPtr m) { on_signs(*m); }, so);
+    pub_steer_ = create_publisher<std_msgs::msg::Int32>("/cmd/steer_us", rclcpp::QoS(5));
+    pub_thr_ = create_publisher<std_msgs::msg::Int32>("/cmd/throttle_us", rclcpp::QoS(5));
+    pub_state_ = create_publisher<tt02_msgs::msg::DriveState>("/run80/drive_state", rclcpp::QoS(20));
+    pub_ctrl_ = create_publisher<tt02_msgs::msg::ControlState>("/run80/control_state", rclcpp::QoS(50));
+    srv_start_ = create_service<std_srvs::srv::Trigger>("/run80/start", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>, std::shared_ptr<std_srvs::srv::Trigger::Response> r) {
+      r->success = core_->start(); r->message = r->success ? "started" : "already started"; RCLCPP_WARN(get_logger(), "START requested: %s", r->message.c_str()); });
+    srv_stop_ = create_service<std_srvs::srv::Trigger>("/run80/stop", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>, std::shared_ptr<std_srvs::srv::Trigger::Response> r) {
+      core_->stop("stop_service"); r->success = true; r->message = "stopping (DONE, hold)"; RCLCPP_WARN(get_logger(), "STOP requested"); });
+    tm_plan_ = create_wall_timer(50ms, [this] { plan(); }, cg_plan_);
+    tm_steer_ = create_wall_timer(std::chrono::microseconds(int64_t(1e6 / kSteerRate)), [this] { steer(); }, cg_steer_);
+    tm_ctrl_ = create_wall_timer(20ms, [this] { control(); }, cg_ctrl_);
+    RCLCPP_INFO(get_logger(), "tt02_drive ready (waiting for /run80/start). plan 20 Hz, steer %.0f Hz, control 50 Hz", kSteerRate);
+  }
+
+ private:
+  double now_s() { return get_clock()->now().nanoseconds() * 1e-9; }
+  DriveConfig load_config() {
+    DriveConfig c; MissionConfig& m = c.mission;
+    auto d = [this](const char* n, double v) { return declare_parameter<double>(n, v); };
+    m.start_state = declare_parameter<std::string>("start_state", "WAIT_START");
+    m.v_cruise = d("v_cruise", m.v_cruise); m.v_obstacle = d("v_obstacle", m.v_obstacle); m.v_cone = d("v_cone", m.v_cone); m.v_branch = d("v_branch", m.v_branch);
+    m.v_creep = d("v_creep", m.v_creep); m.v_block = d("v_block", m.v_block); m.slow_ratio = d("slow_ratio", m.slow_ratio); m.slow_ramp_s = d("slow_ramp_s", m.slow_ramp_s);
+    m.slow_cooldown_m = d("slow_cooldown_m", m.slow_cooldown_m); m.min_conf = d("min_conf", m.min_conf);
+    m.confirm_frames = declare_parameter<int>("confirm_frames", m.confirm_frames); m.confirm_window = declare_parameter<int>("confirm_window", m.confirm_window);
+    m.cue_trigger_x = d("cue_trigger_x", m.cue_trigger_x); m.crosswalk_trigger_x = d("crosswalk_trigger_x", m.crosswalk_trigger_x); m.slow_ground_trigger_x = d("slow_ground_trigger_x", m.slow_ground_trigger_x);
+    m.crosswalk_max_y = d("crosswalk_max_y", m.crosswalk_max_y); m.front_x = d("front_x", m.front_x); m.stop_ref_x = d("stop_ref_x", m.stop_ref_x);
+    m.crosswalk_margin = d("crosswalk_margin", m.crosswalk_margin); m.stop_margin = d("stop_margin", m.stop_margin); m.stop_approach_v = d("stop_approach_v", m.stop_approach_v);
+    m.stop_profile_decel = d("stop_profile_decel", m.stop_profile_decel); m.stop_coast_m = d("stop_coast_m", m.stop_coast_m); m.stop_line_smooth = d("stop_line_smooth", m.stop_line_smooth);
+    m.stop_line_fwd_m = d("stop_line_fwd_m", m.stop_line_fwd_m); m.stop_line_relock_m = d("stop_line_relock_m", m.stop_line_relock_m); m.stop_line_relock_tol = d("stop_line_relock_tol", m.stop_line_relock_tol);
+    m.stop_line_relock_n = declare_parameter<int>("stop_line_relock_n", m.stop_line_relock_n); m.stop_arm_max_m = d("stop_arm_max_m", m.stop_arm_max_m);
+    m.stop_cooldown_m = d("stop_cooldown_m", m.stop_cooldown_m); m.crosswalk_wait_s = d("crosswalk_wait_s", m.crosswalk_wait_s); m.light_check_s = d("light_check_s", m.light_check_s);
+    m.branch_fallback_default = declare_parameter<bool>("branch_fallback_default", m.branch_fallback_default);
+    m.branch_default = declare_parameter<std::string>("branch_default", "A")[0]; m.branch_a_left = declare_parameter<std::string>("branch_a_side", "left") == "left";
+    m.obstacle_min_conf = d("obstacle_min_conf", m.obstacle_min_conf); m.parking_trigger_x = d("parking_trigger_x", m.parking_trigger_x);
+    auto steps = declare_parameter<std::vector<double>>("parking_steps_flat", std::vector<double>{});   // [steer_us, speed, dist] * N
+    for (size_t i = 0; i + 2 < steps.size(); i += 3) m.parking_steps.push_back({steps[i], steps[i + 1], steps[i + 2]});
+    SafetyConfig& s = c.safety;
+    s.max_scan_age = d("safety_max_scan_age", s.max_scan_age); s.max_pose_age = d("safety_max_pose_age", s.max_pose_age); s.margin = d("safety_margin", s.margin);
+    s.decel = d("safety_decel", s.decel); s.latency = d("safety_latency", s.latency); s.planner_timeout = d("planner_timeout", s.planner_timeout);
+    c.lane_width = d("lane_width_m", c.lane_width); c.lane_hold_m = d("lane_hold_m", c.lane_hold_m); c.lane_hold_s = d("lane_hold_s", c.lane_hold_s);
+    c.path_lat_accel = d("path_lat_accel", c.path_lat_accel); c.path_decel = d("path_decel", c.path_decel); c.k_rate_max = d("k_rate_max", c.k_rate_max);
+    c.steer_center_us = declare_parameter<int>("steer_center_us", c.steer_center_us);
+    SpeedPI& v = c.speed;   // Run78A speed_controller 값 (실측 근거 [실측] 표기 항목은 실차 재확인 필요)
+    v.neutral = declare_parameter<int>("neutral_us", v.neutral); v.ff_offset = declare_parameter<int>("ff_offset_us", v.ff_offset);
+    v.max_us = declare_parameter<int>("throttle_max_us", v.max_us); v.brake_us = declare_parameter<int>("brake_us", v.brake_us);
+    v.reverse_us = declare_parameter<int>("reverse_us", v.reverse_us); v.double_tap = declare_parameter<bool>("reverse_double_tap", v.double_tap);
+    v.ff_gain = d("ff_gain_us_per_mps", v.ff_gain); v.kp = d("kp", v.kp); v.ki = d("ki", v.ki); v.i_limit = d("i_limit_us", v.i_limit);
+    v.brake_time = d("brake_time_s", v.brake_time); v.stall_timeout = d("stall_timeout_s", v.stall_timeout); v.accel = d("accel_mps2", v.accel);
+    m.obstacle_mem_s = d("obstacle_mem_s", m.obstacle_mem_s); m.obstacle_mem_m = d("obstacle_mem_m", m.obstacle_mem_m); m.obstacle_retry_s = d("obstacle_retry_s", m.obstacle_retry_s);
+    m.cone_trigger_x = d("cone_trigger_x", m.cone_trigger_x); m.cone_trigger_y = d("cone_trigger_y", m.cone_trigger_y); m.cone_search_max_m = d("cone_search_max_m", m.cone_search_max_m);
+    m.cone_retry_m = d("cone_retry_m", m.cone_retry_m); m.cone_stuck_s = d("cone_stuck_s", m.cone_stuck_s); m.branch_cooldown_m = d("branch_cooldown_m", m.branch_cooldown_m);
+    m.rear_x = d("rear_x", m.rear_x);
+    if (s.max_scan_age > .30 + 1e-9) throw std::runtime_error("safety_max_scan_age > 0.30 s 금지 (안전 기준 완화 금지)");
+    return c;
+  }
+  void on_motion(const std_msgs::msg::Float64MultiArray& m) {
+    if (m.data.size() < 11 || m.data[0] != 71.) return;
+    MotionState s; s.stamp = m.data[1]; s.odo = m.data[3]; s.pose = {m.data[4], m.data[5], m.data[6]}; s.k_applied = m.data[7]; s.speed = m.data[8]; s.ok = m.data[9] > .5;
+    core_->on_motion(s); last_odo_ = s.odo;
+    PoseSample p; p.t = s.stamp; p.odo = s.odo; p.pose = s.pose; p.k = s.k_applied; p.speed = s.speed; p.valid = s.ok; hist_.push(p);
+  }
+  void on_scan(const sensor_msgs::msg::LaserScan& m) {
+    ScanFrame f; f.stamp = stamp_s(m.header.stamp);
+    PoseSample p; f.pose_ok = hist_.at(f.stamp, p) && p.valid;   // 스캔 시각 자세 (보간만, 외삽 금지)
+    if (f.pose_ok) { f.pose = p.pose; f.odo = p.odo; }
+    convert_scan(lidar_, fp_, m.ranges.data(), int(m.ranges.size()), m.angle_min, m.angle_increment, f);
+    core_->on_scan(f);
+  }
+  void on_lane(const tt02_msgs::msg::LaneObservation& m) {
+    LaneFrame f; f.stamp = stamp_s(m.header.stamp); f.seq = m.seq; f.pose_ok = m.pose_ok; f.odo = m.odo; f.pose = {m.pose_x, m.pose_y, m.pose_yaw};
+    f.center = poly(m.center); f.has_left = m.has_left; f.has_right = m.has_right; f.left = poly(m.left); f.right = poly(m.right);
+    f.left_yellow = m.left_yellow; f.right_yellow = m.right_yellow;
+    for (auto& o : m.observed) f.observed.push_back({o.kind == 1 ? 'Y' : 'D', poly(o)});
+    f.stop_line_x = m.stop_line_x; f.fork_x = m.fork_x;
+    core_->on_lane(f);
+  }
+  void on_signs(const tt02_msgs::msg::SignDetections& m) {
+    SignFrame f; f.stamp = stamp_s(m.header.stamp); f.seq = m.seq;
+    for (auto& d : m.dets) f.dets.push_back({d.cls, d.conf, d.x, d.y, f.stamp});
+    core_->on_signs(f);
+  }
+  void plan() {
+    double t = now_s(); PlanTelemetry p = core_->plan_tick(t);
+    tt02_msgs::msg::DriveState s; s.header.stamp = rclcpp::Time(int64_t(t * 1e9)); s.path_mode = p.path_mode; s.speed_mode = p.speed_mode; s.stop_mode = p.stop_mode;
+    s.reason = p.reason; s.info = p.info; s.cap_source = p.cap_source; s.path_source = p.source; s.corner_status = p.corner_status; s.avoid_reason = p.avoid_reason;
+    s.v_cap = float(p.v_cap); s.plan_ms = float(p.ms); s.corner_dir = int8_t(p.corner_dir); s.lane_blocked = p.lane_blocked; s.path_ok = p.path_ok; s.started = core_->started();
+    s.stop_odo = p.stop_odo; s.lane_seq = p.lane_seq; s.path_seq = p.path_seq; s.odo = last_odo_.load();
+    pub_state_->publish(std::move(s));
+  }
+  void steer() {
+    int us = core_->steer_tick(now_s(), nullptr);
+    std_msgs::msg::Int32 m; m.data = us; pub_steer_->publish(m); last_steer_ = us;
+  }
+  void control() {
+    auto t0 = std::chrono::steady_clock::now(); double t = now_s(); ControlTelemetry ct;
+    int us = core_->control_tick(t, &ct);
+    std_msgs::msg::Int32 m; m.data = us; pub_thr_->publish(m);
+    tt02_msgs::msg::ControlState c; c.header.stamp = rclcpp::Time(int64_t(t * 1e9)); c.v_target = float(ct.v_target); c.v_allow = float(ct.v_allow); c.speed = float(ct.speed);
+    c.k_cmd = float(ct.k_cmd); c.stop_rem = float(ct.stop_rem); c.scan_age = float(ct.scan_age); c.pose_age = float(ct.pose_age); c.s_free = float(ct.s_free);
+    c.throttle_us = us; c.steer_us = last_steer_; c.brake = ct.brake; c.speed_source = ct.speed_source; c.safety_reason = ct.safety_reason;
+    c.control_ms = float(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    pub_ctrl_->publish(std::move(c));
+  }
+  std::unique_ptr<DriveCore> core_; PoseHistory hist_; LidarConfig lidar_; Footprint fp_; int steer_center_ = 1730; std::atomic<int> last_steer_{1730}; std::atomic<double> last_odo_{0.};
+  rclcpp::CallbackGroup::SharedPtr cg_in_, cg_plan_, cg_steer_, cg_ctrl_;
+  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr sub_motion_; rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr sub_scan_;
+  rclcpp::Subscription<tt02_msgs::msg::LaneObservation>::SharedPtr sub_lane_; rclcpp::Subscription<tt02_msgs::msg::SignDetections>::SharedPtr sub_sign_;
+  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr pub_steer_, pub_thr_; rclcpp::Publisher<tt02_msgs::msg::DriveState>::SharedPtr pub_state_;
+  rclcpp::Publisher<tt02_msgs::msg::ControlState>::SharedPtr pub_ctrl_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr srv_start_, srv_stop_; rclcpp::TimerBase::SharedPtr tm_plan_, tm_steer_, tm_ctrl_;
+};
+
+int main(int argc, char** argv) {
+  rclcpp::init(argc, argv); int rc = 0;
+  try { auto n = std::make_shared<DriveNode>(); rclcpp::executors::MultiThreadedExecutor ex(rclcpp::ExecutorOptions(), 4); ex.add_node(n); ex.spin(); }
+  catch (const std::exception& e) { RCLCPP_FATAL(rclcpp::get_logger("tt02_drive"), "%s", e.what()); rc = 1; }
+  rclcpp::shutdown(); return rc;
+}

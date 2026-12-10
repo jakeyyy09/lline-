@@ -28,6 +28,7 @@ struct MotionState { double stamp = kNaN; Pose2 pose; double odo = 0, speed = 0,
 
 struct DriveConfig {
   MissionConfig mission; SafetyConfig safety; AvoidConfig avoid;
+  SpeedPI speed;                      // 속도 PI 이득 (Run78A speed_controller 값 기본)
   double lane_width = .52, lane_hold_m = .45, lane_hold_s = 1.2, lane_max_age = .50;
   double path_lat_accel = .09, path_decel = .60, cap_delay = .15, k_rate_max = 2.5;
   double blocked_ahead = 1.6, blocked_half = .20;

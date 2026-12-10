@@ -9,7 +9,7 @@ const char* to_string(PathSource s) {
 }
 
 DriveCore::DriveCore(const DriveConfig& c) : c_(c), mission_(c.mission) {
-  sup_.cfg = c.safety; avoid_.cfg = c.avoid;
+  sup_.cfg = c.safety; avoid_.cfg = c.avoid; pi_ = c.speed;
   speed_plan_.creep = c.mission.v_creep; speed_plan_.coast = c.mission.stop_coast_m; speed_plan_.decel = c.mission.stop_profile_decel;
   corner_.width = c.lane_width;
 }

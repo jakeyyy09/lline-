@@ -8,10 +8,10 @@
 |---|---|---|---|
 | 1 | 소스·실행구조 분석 | 완료 | docs/ANALYSIS_Run78A.md §1 |
 | 2 | 수정 전 성능·실패원인 | 완료(기록 기반) | docs/ANALYSIS_Run78A.md §2~6 |
-| 3 | 아키텍처 설계·코드 수정 | 진행 중 | docs/ARCHITECTURE_Run80.md, tt02_run80_ws/ |
+| 3 | 아키텍처 설계·코드 수정 | 진행 중 (tt02_core: common, vehicle, tracking, speed_control, pose_history, scan, safety) | docs/ARCHITECTURE_Run80.md, tt02_run80_ws/ |
 | 4 | C++ 컴파일·단위테스트 | 미착수 | |
 | 5 | 회귀 테스트 | 미착수 | |
-| 6 | Run78A 실패 로그 재현 | 미착수 | |
+| 6 | Run78A 실패 로그 재현 | 안전검사 재현 완료(19→18 허가/1 정지) | ANALYSIS §8 |
 | 7 | 횡단보도 접근·정지 | 미착수 | |
 | 8 | 장애물 폐루프 시뮬레이션 | 미착수 | |
 | 9 | 방향 정렬·경로 연속성 | 미착수 | |
@@ -28,3 +28,4 @@
 ## 작업 로그
 
 - (1) 분석 도구 4종 작성, Run78A 로그 분석 완료.
+- (2) tt02_core 1차 작성, SafetySupervisor 기록 재현 완료. 자기차체 점군 가설 기각·정정.

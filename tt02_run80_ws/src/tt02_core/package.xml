@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>tt02_core</name>
+  <version>80.0.0</version>
+  <description>TT-02 Run80 ROS-independent realtime algorithms (lane, safety, missions, planning, control)</description>
+  <maintainer email="team@example.com">tt02 team</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>libopencv-dev</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

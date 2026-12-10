@@ -54,7 +54,8 @@ inline double body_clear(const Pose2& p, const Box& b) {
 inline bool ray_box(Vec2 o, Vec2 d, const Box& b, double& t) {
   double tx0 = (b.cx - b.lx / 2 - o.x) / d.x, tx1 = (b.cx + b.lx / 2 - o.x) / d.x, ty0 = (b.cy - b.ly / 2 - o.y) / d.y, ty1 = (b.cy + b.ly / 2 - o.y) / d.y;
   double tmin = std::max(std::min(tx0, tx1), std::min(ty0, ty1)), tmax = std::min(std::max(tx0, tx1), std::max(ty0, ty1));
-  if (tmax < 0 || tmin > tmax) return false; t = tmin > 0 ? tmin : tmax; return true;
+  if (tmax < 0 || tmin > tmax) return false;
+  t = tmin > 0 ? tmin : tmax; return true;
 }
 
 inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::function<void(double, const PlanTelemetry&, const ControlTelemetry&, const Pose2&)> hook = nullptr) {
@@ -113,10 +114,12 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
       core.on_signs(sf);
     }
     if (t >= next_plan) { next_plan += .05; pt = core.plan_tick(t); M.plan_ms.push_back(pt.ms); M.last_mode = pt.path_mode;
-      if (!std::strcmp(pt.source, "arc")) ++M.arc_ticks; if (!std::strcmp(pt.source, "hold")) ++M.hold_ticks; }
+      if (!std::strcmp(pt.source, "arc")) ++M.arc_ticks;
+      if (!std::strcmp(pt.source, "hold")) ++M.hold_ticks; }
     if (t >= next_steer) { next_steer += 1. / 30; steer_us = core.steer_tick(t); k = sm.curvature(steer_us); }
     int us = core.control_tick(t, &ct);
-    if (ct.brake && !prev_brake) ++M.brakes; prev_brake = ct.brake;
+    if (ct.brake && !prev_brake) ++M.brakes;
+    prev_brake = ct.brake;
     double o0 = car.odo; car.step(us, .02); double v = (car.odo - o0) / .02;
     kinematic_step(pose, k, v, .02);
     for (auto& b : boxes) { double c = body_clear(pose, b); M.min_clear = std::min(M.min_clear, c); if (c <= 0) M.collided = true; }
@@ -127,7 +130,8 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     if (hook) hook(t, pt, ct, pose);
     if (o.verbose && it % 10 == 0) std::printf("t=%.2f s=%.2f d=%.3f v=%.2f k=%.2f %s/%s/%s src=%s cap=%.2f(%s) vt=%.2f(%s) safe=%s %.2f\n", t, pr.station, pr.lateral, car.v, k, pt.path_mode.c_str(), pt.speed_mode.c_str(), pt.stop_mode.c_str(), pt.source, pt.v_cap, pt.cap_source.c_str(), ct.v_target, ct.speed_source, ct.safety_reason.c_str(), ct.v_allow);
     M.last_safety = ct.safety_reason;
-    if (car.v < .005 && M.stopped_t < 0 && t > 1) M.stopped_t = t; if (car.v > .02) M.stopped_t = -1;
+    if (car.v < .005 && M.stopped_t < 0 && t > 1) M.stopped_t = t;
+    if (car.v > .02) M.stopped_t = -1;
     if (M.collided || M.offroad) break;
     if (pr.station >= o.s_end) { M.reached = true; break; }
     M.t_end = t;

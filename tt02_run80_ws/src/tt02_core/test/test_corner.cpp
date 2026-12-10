@@ -44,7 +44,8 @@ static int run(double rc, int dir, bool occlude, int& fails) {
   bool ok = locked && !wrong && exited && (!occlude || (blind_frames > 0 && blind_ok));
   std::printf("rc=%.2f dir=%+d occlude=%d lock_s=%.3f(arcL %.3f) inner_radius_err=%.3f blind_frames=%d blind_ok=%d exit_after=%.3f wrong=%d -> %s\n",
               rc, dir, occlude, lock_s, L, rad_err, blind_frames, blind_ok, exit_s, wrong, ok ? "PASS" : "FAIL");
-  if (!ok) ++fails; return ok;
+  if (!ok) ++fails;
+  return ok;
 }
 int main() {
   int fails = 0;

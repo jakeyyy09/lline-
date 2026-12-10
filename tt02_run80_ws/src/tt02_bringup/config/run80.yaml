@@ -125,6 +125,8 @@ tt02_drive:
     branch_default: A
     branch_a_side: left
     branch_cooldown_m: 3.0
+    branch_min_m: 0.6            # [Run80][가정] 갈림길 종료: 진입 후 최소 거리 + 정상 차로쌍 3프레임
+    branch_max_m: 8.0            # [Run80][가정] 갈림길 종료 최대 거리 (미종료로 이후 미션이 막히는 연쇄 실패 방지)
     branch_fallback_default: true   # [Run80] A/B 표지판 누락 시 V 확인되면 기본 방향
     cone_trigger_x: 1.20
     cone_trigger_y: 0.70

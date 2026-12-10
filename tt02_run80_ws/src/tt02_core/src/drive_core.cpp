@@ -112,18 +112,36 @@ PlanTelemetry DriveCore::plan_tick(double now) {
     else cone_clear_odo_ = kNaN;
     cone_exit_ = std::isfinite(cone_clear_odo_) && m.odo - cone_clear_odo_ >= cc.clear_m && road.center.size() > 1;
   }
+  // 2c) 갈림길 종료 판정: 진입 후 branch_min_m 이상 + 정상 차로쌍(간격 = 차로폭 ±0.08 m) 3프레임, 또는 branch_max_m 초과
+  bool branch_exit = false;
+  if (last_path_ == PathRequest::Branch) {
+    if (new_lane) {
+      const LaneFrame& f = *in.lane; bool pair = false;
+      if (f.has_left && f.has_right) {
+        auto med_y = [](const Polyline& l) { std::vector<double> v; for (auto& q : l) if (q.x > .45 && q.x < 1.1) v.push_back(q.y);
+          if (v.size() < 3) return kNaN;
+          std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; };
+        double w = med_y(f.left) - med_y(f.right); pair = std::isfinite(w) && std::abs(w - c_.lane_width) <= .08;
+      }
+      branch_pair_n_ = pair ? branch_pair_n_ + 1 : 0;
+    }
+    double gone = m.odo - branch_odo0_;
+    branch_exit = (gone >= c_.branch_min_m && branch_pair_n_ >= 3) || gone >= c_.branch_max_m;
+  }
   // 3) 미션
   MissionInput mi; mi.t = now; mi.odo = m.odo; mi.speed = m.speed;
   if (new_signs) { mi.new_det_frame = true; mi.dets = in.signs->dets; }
   // 진입 후: 이번 적합 실패여도 직전 통로(world 고정)가 있고 전방 확정 콘이 남아 있으면 통로 유지 (마지막 한 쌍 구간)
   mi.cone_corridor = in_cones ? (geo.has_value() || (cone_prior_ && ahead > 0)) : (geo && !geo->single_row);
   mi.cone_path_ok = avoid_ok_; mi.cone_exit = cone_exit_;
+  mi.branch_exit = branch_exit;
   if (new_lane) { mi.stop_line_x = in.lane->stop_line_x; mi.stop_line_odo = in.lane->odo; mi.new_fork_frame = true; mi.fork_x = in.lane->fork_x; }
   mi.lane_blocked = blocked; mi.avoid_path_ok = avoid_ok_; mi.avoid_done = avoid_done_;
   mi.branch_route_ok = last_lane_ && (last_lane_->has_left || last_lane_->has_right);
   MissionPlan plan; { std::lock_guard<std::mutex> l(out_mu_); plan = mission_.update(mi); }
   if (plan.path == PathRequest::Cones && last_path_ != PathRequest::Cones) {   // 라바콘 진입: 이전 회피 경로 폐기, 통과 수 기준점
     avoid_world_.clear(); avoid_ok_ = true; cone_passed0_ = cones_.passed(); cone_clear_odo_ = kNaN; }
+  if (plan.path == PathRequest::Branch && last_path_ != PathRequest::Branch) { branch_odo0_ = m.odo; branch_pair_n_ = 0; }
   last_path_ = plan.path;
   avoid_done_ = false;
   // 4) 경로 생성 (요청별)

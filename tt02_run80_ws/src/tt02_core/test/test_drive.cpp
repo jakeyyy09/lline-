@@ -70,6 +70,17 @@ int main(int argc, char** argv) {
     bool entered = false; auto m = run(r, base(), o, [&](double, const PlanTelemetry& p, const ControlTelemetry&, const Pose2&) { if (p.path_mode == "CONES") entered = true; });
     report("cones_camera_miss", !m.collided && !entered && (m.reached || m.stopped_t > 0), m, entered ? "entered=1" : "entered=0 (기준: 미진입, 무충돌)");
   }
+  // --- C3. 갈림길 진입·종료 후 장애물 미션 연쇄 동작 (상태머신 흐름; 실제 갈림 형상은 모사하지 않음)
+  if (want("branch_then_obstacle")) {
+    Road r; r.build({{22, 0}}); Options o = vo; o.fork_s = 6.0; o.s_end = 19; o.t_max = 60; o.boxes = {{13.0, 0, .15, .15}};
+    bool committed = false, exited = false, avoided = false;
+    auto m = run(r, base(), o, [&](double, const PlanTelemetry& p, const ControlTelemetry&, const Pose2&) {
+      if (p.path_mode == "BRANCH:committed") committed = true;
+      if (committed && p.path_mode == "LANE") exited = true;
+      if (exited && p.path_mode == "OBSTACLE") avoided = true; });
+    char e[96]; std::snprintf(e, sizeof e, "committed=%d exited=%d obstacle_mission=%d", committed, exited, avoided);
+    report("branch_then_obstacle", committed && exited && avoided && m.reached && !m.collided, m, e);
+  }
   // --- D. 횡단보도 정지 (DriveCore 경유)
   if (want("crosswalk")) {
     Road r; r.build({{20, 0}}); Options o = vo; o.crosswalk_s = 9.0; o.s_end = 16; o.t_max = 45;

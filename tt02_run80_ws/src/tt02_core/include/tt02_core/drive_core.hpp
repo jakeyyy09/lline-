@@ -34,6 +34,7 @@ struct DriveConfig {
   double lane_width = .52, lane_hold_m = .45, lane_hold_s = 1.2, lane_max_age = .50;
   double path_lat_accel = .09, path_decel = .60, cap_delay = .15, k_rate_max = 2.5;
   double blocked_ahead = 1.6, blocked_half = .20;
+  double branch_min_m = .6, branch_max_m = 8.0;   // [Run80][가정] 갈림길 종료: 진입 후 최소 거리 + 정상 차로쌍 3프레임 / 최대 거리
   double obstacle_stop_gap = .15;     // [Run80][가정] 차로 점유물(회피 미확정) 앞 앞범퍼 정지 여유 [m]
   int steer_center_us = 1730;
 };
@@ -84,6 +85,7 @@ class DriveCore {
   Polyline avoid_world_; bool avoid_ok_ = true, avoid_done_ = false; uint32_t path_seq_ = 0;
   ConeTracker cones_; double cone_scan_stamp_ = kNaN; std::vector<std::pair<double, Vec2>> cone_auth_;
   std::optional<std::pair<Pose2, double>> cone_prior_;   // 통로 중앙선 (world 점+방향, 폭)
+  double branch_odo0_ = 0; int branch_pair_n_ = 0;
   PathRequest last_path_ = PathRequest::None; int cone_passed0_ = 0; double cone_clear_odo_ = kNaN; bool cone_exit_ = false;
   // 공유 출력 (plan -> steer/control)
   mutable std::mutex out_mu_; ActivePath active_; MissionPlan plan_; double plan_stamp_ = kNaN;

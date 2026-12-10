@@ -32,6 +32,7 @@ struct Options {
   double lane_drop_t0 = 1e9, lane_drop_t1 = -1;          // 차선 인식 공백 구간
   double inner_hide_s0 = 1e9, inner_hide_s1 = -1;        // 이 station 구간에서 차선 경계 관측 가림 (코너 blind)
   double crosswalk_s = -1;                               // 정지선 위치 (중심선 station)
+  double fork_s = -1;                                    // V(갈림) 꼭짓점 station (표지판 A_way 동반) - 상태머신 흐름 시험용
   double coast_brake = .9, coast_neutral = .5;
   double t_max = 40, s_end = 1e9; bool verbose = false; double y0 = 0; bool cone_cam = true;   // false: 카메라 cone 검출 누락
   std::vector<Box> boxes; double popup_t = -1; Box popup{};   // 갑자기 나타나는 장애물
@@ -86,6 +87,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         f.has_left = f.left.size() >= 8 && !(hide && true); f.has_right = f.right.size() >= 8;
         if (hide) { f.has_left = false; f.has_right = false; }
         for (double d : {.78, .26, -.26, -.78}) { Polyline l = line(d); if (l.size() >= 8 && !hide) f.observed.push_back({std::abs(d) > .5 ? 'Y' : 'D', l}); }
+        if (o.fork_s > 0) { Vec2 q = pose.to_local(road.at(o.fork_s, ego)); if (q.x >= .45 && q.x <= 1.8) f.fork_x = q.x; }
         if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s, ego)); if (q.x >= .45 && q.x <= 1.8) { static std::mt19937 rng(7); std::normal_distribution<double> n(0, .01); f.stop_line_x = q.x + n(rng); } }
         if (f.center.size() >= 8) lanes.push_back({t + o.lane_latency, f});
       }
@@ -112,6 +114,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
       for (auto& b : boxes) {
         if (b.cone) { if (!o.cone_cam) continue; Vec2 q = pose.to_local({b.cx, b.cy}); if (q.x > .30 && q.x < 2.5 && std::abs(q.y) < 1.0) sf.dets.push_back({"cone", .8, q.x, q.y, t}); continue; }
         Vec2 q = pose.to_local({b.cx - b.lx / 2, b.cy}); if (q.x > .45 && q.x < 1.8 && std::abs(q.y) < .9) sf.dets.push_back({"obstacle", .8, q.x, q.y, t}); }
+      if (o.fork_s > 0) { Vec2 q = pose.to_local(road.at(o.fork_s - .6, 0)); if (q.x > .3 && q.x <= .9 && std::abs(q.y) < .7) sf.dets.push_back({"A_way", .9, q.x, q.y, t}); }
       if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s + .25, 0)); if (q.x > 0 && q.x <= 1.25 && std::abs(q.y) < .35) sf.dets.push_back({"crosswalk", .9, q.x, q.y, t}); }
       core.on_signs(sf);
     }

@@ -1,0 +1,28 @@
+R3.1a 증분 업데이트 도구 (update_run80.sh) 시험 기록 - 2026-12-11
+====================================================================
+주행 코드 변경: 없음 (R3.1 fe8e6ca 와 src 동일). 추가: tt02_run80_ws/update_run80.sh, tt02_run80_ws/VERSION, make_manifest.sh 대상 2개 추가
+
+[시험 환경]  x86 컨테이너, 가짜 HOME. Jetson 아님.
+  - 설치 상태: R3(84358a9) 소스를 MANIFEST 기준으로 배치, build_core_check 는 실제 cmake 빌드
+  - colcon: 시험용 가짜 스크립트 (패키지 의존 순서와 make 식 타임스탬프 판단만 흉내. 실제 컴파일·rosidl 생성 아님)
+  - ROS2 setup: 빈 파일
+
+[결과]
+ 1) R3 -> R3.1a, 빌드 실패 주입(FAKE_FAIL=1): rc=1, 자동 복구. src/tools/install/commands.sh 해시 = 설치 직후와 동일
+    (1차 시험에서 재생 도구 생성물 load_config.inc/replay80 잔존 발견 -> 복구 시 제거하도록 수정 후 재시험 동일 확인)
+ 2) R3 -> R3.1a 정상: 변경 16 / 추가 8 / 유지 75
+    - 빌드 대상: core msgs hw perception drive recorder bringup (core+msgs 변경)
+    - 코어 증분 빌드 + ctest 10/10 통과 (실제 빌드)
+    - 새 실행파일 4종 해시 변경 확인, libtt02_core.a 재설치·재링크 확인, include 4개·DriveState.msg 설치본 일치
+    - 변경 없는 소스 75개 수정 시각 유지, 엔진 해시·BEV yml 유지, 명령 5종 확인(정의 동일 -> 유지)
+ 3) 같은 소스로 재실행: "변경 없음" 종료
+ 4) --rollback: 설치 직후와 해시 동일. 다시 --rollback: "되돌릴 성공 업데이트 없음"
+ 5) run80.yaml 만 변경: 빌드 대상 bringup 만, 안전 회귀 2/2, 설치본 yaml 일치, 실행파일 재빌드 없음
+ 6) DriveState.msg 만 변경: 빌드 대상 msgs perception drive recorder bringup, 3개 노드만 재링크(hw_driver 제외), 안전 회귀 2/2
+ 7) run80 launch 프로세스 실행 중: 업데이트 거부 (1차 패턴이 셸 명령줄도 잡음 -> 셸 제외하도록 수정)
+ 8) update_run80.sh 만 변경: 빌드 없음, 완료
+
+[미검증]
+ - Jetson 실제 colcon 증분 빌드: CMake 가 설치된 libtt02_core.a 변경을 감지해 재링크하는지, rosidl 재생성 후 의존 패키지 재컴파일
+   (스크립트는 빌드 후 산출물 시각·해시로 이를 검사하고, 반영되지 않았으면 실패 처리 + 자동 복구함)
+ - Jetson 에서의 소요 시간 (단축 정도는 실측 전이라 제시하지 않음)

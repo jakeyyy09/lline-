@@ -1,6 +1,6 @@
 # TT-02 Run80 아키텍처·결과 보고
 
-- 작성일: 2026-12-10 (R2 개정: 2026-12-11, 외부 검토 1~8항 반영 / R3 개정: 2026-12-11, 독립 검토 1~7항 반영 / R3.1 개정: 2026-12-11, 실차 기록 반영)
+- 작성일: 2026-12-10 (R2 개정: 2026-12-11, 외부 검토 1~8항 반영 / R3 개정: 2026-12-11, 독립 검토 1~7항 반영 / R3.1 개정: 2026-12-11, 실차 기록 반영 / R3.1a: 2026-12-11, 증분 업데이트 도구)
 - 대상: Run78A → Run80 공통 플랫폼 리팩터링
 - R2 단계별 상세: `docs/PROGRESS_R2.md`, `docs/results/R2_A~E_*.txt`
 - R3 상세: `docs/PROGRESS_R3.md`, `docs/results/R3_fixes.txt`, `R3_final_regression.txt`, `R3_pre_*_6391abc.txt`
@@ -404,6 +404,29 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
    6. 무결성·Python 의존성 검사
    7. 명령 등록
 4. sudo와 모터 노드 실행은 하지 않습니다.
+
+### 10.1a 증분 업데이트 (update_run80.sh, R3.1a부터)
+
+- 최초 설치·복구는 `install_run80.sh`, 이후 버전 반영은 `update_run80.sh`를 씁니다.
+  - `bash ~/lline-/tt02_run80_ws/update_run80.sh --check`: 변경 목록·빌드 계획만 표시
+  - `bash ~/lline-/tt02_run80_ws/update_run80.sh`: 업데이트
+  - `bash ~/lline-/tt02_run80_ws/update_run80.sh --rollback`: 가장 최근 성공 업데이트를 되돌림(반복 시 한 단계씩)
+- 판단 기준은 새 소스의 `MANIFEST.sha256` 해시와 설치본 파일 해시의 차이입니다. 바뀐 파일만 백업·교체하고, 나머지 파일은 건드리지 않아 수정 시각이 유지됩니다.
+- 유지: `build/`, `install/`, `build_core_check/`, `log/`, 컴파일 캐시, YOLO 엔진(`RUN80_MODEL_DIR`를 줄 때만 해시가 다르면 교체), BEV yml(변환기가 바뀌고 결과가 다를 때만 교체), 명령 파일(install_run80.sh의 명령 정의가 바뀔 때만 교체).
+- 이전 워크스페이스(Run73~78)는 읽지도 백업하지도 않습니다. 백업은 `~/tt02_backup/run80_update_<시각>/`에 변경 파일과 빌드 대상 패키지의 설치본(엔진 제외)만 담으며, 최근 10개만 보관합니다.
+
+| 변경 위치 | colcon 증분 빌드 | 코어 시험 | 새 실행파일 확인 |
+|---|---|---|---|
+| tt02_core src/include | core + hw, perception, drive (재링크) + bringup | 증분 빌드 + 단위시험 전체 | hw_driver, perception, drive |
+| tt02_core test만 | 없음 | 증분 빌드 + 단위시험 전체 | 없음 |
+| tt02_msgs | msgs + perception, drive, recorder + bringup | 안전 회귀(test_safety_core, test_drive) | perception, drive, recorder |
+| 노드 소스(drive 등) | 해당 패키지 + bringup | 안전 회귀 | 해당 노드 |
+| config·launch·YOLO 워커 | 해당 패키지 | 안전 회귀 | 설치본 파일 = 새 소스(cmp) |
+| tools·문서성 파일만 | 없음 | 없음 | 없음 |
+
+- 빌드 대상은 `colcon list --packages-above`(변경 패키지 + 이를 의존하는 패키지)로 정하고, colcon 인자는 install_run80.sh와 같게 둡니다(인자가 다르면 전체 재구성).
+- 새 코드 검증: 빌드 산출물이 이번 업데이트 시작 이후 생성되었는지, 설치본이 빌드 산출물과 같은지, 해시가 이전과 달라졌는지(같으면 경고), libtt02_core.a 재설치·재링크 여부, ldd 누락, 변경 없는 파일의 수정 시각, 엔진 해시, 5개 명령 정의를 확인합니다.
+- 소스 교체·시험·빌드·검증 중 하나라도 실패하면 자동으로 소스·설치본·명령을 업데이트 전 상태로 되돌립니다. Run80 실행 중에는 업데이트를 거부합니다.
 
 ### 10.2 명령
 

@@ -51,3 +51,10 @@
   실차 재생에서 085.12 s 조기 진입 후 계획 불가 -> 코너 도중 정지. 폐기
 - 최종안: 원호 추종 중에만 판정, 원호 기준만 막힘이면 계획 가능 시 진입·불가 시 감속(v_block)+원호 유지, 진입 직후 종료 보류
 - 결과: docs/results/R3_1_fix.txt, R3_1_final_regression.txt. 도구: tools/replay/replay80.cpp(+build_replay.sh), plan_probe.cpp
+
+## R3.1a 증분 업데이트 도구 (update_run80.sh)
+
+- 사용자 지시: 매번 전체 설치 대신 증분 업데이트. install_run80.sh는 최초 설치·복구용으로 유지
+- 추가: tt02_run80_ws/update_run80.sh, tt02_run80_ws/VERSION(R3.1a). make_manifest.sh에 두 파일 포함. 주행 코드 변경 없음
+- 시험: x86 가짜 HOME + 가짜 colcon(의존 순서·타임스탬프만 흉내)에서 실시. 결과 docs/results/R3_1a_update_tool.txt
+- 미검증: Jetson 실제 colcon 증분 빌드·재링크, 실제 ROS2 메시지 재생성

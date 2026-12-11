@@ -13,7 +13,7 @@
 |---|---|---|
 | A | 완료 | docs/results/R2_A_safety.txt |
 | B | 완료 | docs/results/R2_B_modules.txt |
-| C | 대기 | |
+| C | 완료 | docs/results/R2_C_g2_arbiter.txt |
 | D | 대기 | |
 | E | 대기 | |
 | F | 대기 | |
@@ -53,3 +53,12 @@
   test_avoid.cpp(시험 내부에 미션·계획기를 따로 조립한 중복 실행 경로) -> test_obstacle.cpp(DriveCore 경유).
 - 의도적 차이(시험 수치 무영향 확인): 장애물·라바콘 미션 진입 시 회피 경로 상태 초기화(미션 간 결합 제거).
 - 검증: test_drive 22종 수치 동일, test_crosswalk 200회 출력 동일, ctest 6/6, TSan 0건.
+
+### C. 공통 G2 연결기 + PathArbiter (완료)
+- 계측: 회피 중 조향명령 변화의 88%가 경로 재승인 직후 발생(single_center). 매 계획주기 재승인.
+- g2_join(Run76 5차 Hermite + Run78A candidates/overlap/inside_observed 이식). PathArbiter: 같은 미션·출처·비원호·.55 s/.18 m 이내만 연속 처리,
+  동등 후보(.015 m) 기존 경로 재검증 후 유지, 같은 통로(.025~.12 m)·조향 점프(>= .10) 시 G2 연결 후보를 미션 verify 통과 + 개선(>= .05)일 때만 채택.
+- PathMission::verify / blend_ok 추가 (Lane: 관측 경계 .035 m, 일반 차선만 연결 / Corridor: CorridorPlanner::verify / Branch: 불허).
+- CorridorPath 내부 경로 사본 제거 -> PlanContext.active 단일화. DriveState.path_arbiter, drive.csv 열 추가. yaml arbiter_* 5개.
+- 결과: test_g2 수정 전 6 FAIL -> 0. 경로 승인 약 1/4~1/8, 조향 총변동 avoid_staggered 2.24 -> 1.61 /m, 코너 max_dk 0.34 -> 0.06, 전 시험 PASS.
+- 한계: Run80 추종 법칙에서는 G2 연결 효과가 제한적(채택 드묾). 기준값 3개 [가정] — 실차 로그로 재조정.

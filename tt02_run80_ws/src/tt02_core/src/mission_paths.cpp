@@ -1,5 +1,6 @@
 // 경로 미션: LaneFollow / Obstacle / Cones / Branch / Parking. (R2-A 동작 그대로 이관)
 #include <cstring>
+#include "tt02_core/g2_join.hpp"
 #include "tt02_core/missions.hpp"
 
 namespace tt02 {
@@ -17,6 +18,7 @@ void LaneFollowMission::perceive(const PlanContext& c, MissionBoard& b) {
   CornerOutput co = corner_.update(f.has_left ? &f.left : nullptr, f.has_right ? &f.right : nullptr, f.center, f.pose, f.odo, f.stamp,
                                    f.left_yellow != 0, f.right_yellow != 0);
   if (b.tel) { b.tel->corner_status = co.status; b.tel->corner_dir = co.direction; }
+  corner_dir_ = co.direction;
   if (co.use_arc && corner_.arc_allowed(P, c.odo, c.t)) {
     arc_cand_ = co.arc_world;
     cand_ = to_world(P, co.arc_world.moved(P).sample(-.05, co.arc_world.radius * co.arc_world.angle + .6, .025));
@@ -37,6 +39,16 @@ bool LaneFollowMission::keep(const PlanContext& c, const MissionPlan&, ActivePat
   if (!arc_keep && (c.new_lane || cur.source == PathSource::Hold)) { cur.source = PathSource::Hold; cur.arc.reset(); }
   else if (!arc_keep) cur.arc.reset();
   return true;
+}
+bool LaneFollowMission::verify(const PlanContext& c, const MissionPlan&, const Polyline& local) const {
+  if (!usable_path(local, .50, 6)) return false;
+  if (!c.last_lane) return true;
+  const LaneFrame& f = *c.last_lane;   // 관측 차로 경계(현재 차량좌표) 안쪽 .035 m
+  Polyline l, r; if (f.has_left) l = to_local(c.pose, to_world(f.pose, f.left)); if (f.has_right) r = to_local(c.pose, to_world(f.pose, f.right));
+  return inside_edges(local, f.has_left ? &l : nullptr, f.has_right ? &r : nullptr);
+}
+bool LaneFollowMission::blend_ok(const PlanContext&, const MissionPlan&, const ActivePath& cur) const {
+  return cur.source == PathSource::Lane && corner_dir_ == 0;
 }
 void LaneFollowMission::finalize(const PlanContext& c, const ActivePath& next, MissionPlan& p) const {
   if (c.last_lane && c.t - c.last_lane->stamp > c_.lane_max_age && !(next.arc && corner_.arc_allowed(c.pose, c.odo, c.t))) {
@@ -73,12 +85,12 @@ std::optional<ActivePath> ObstacleMission::propose(const PlanContext& c, const M
   const LocalRoad& road = *c.road;
   if (!road.ok) tel.avoid_reason = "road_stale";
   std::optional<ActivePath> cand;
-  if (auto w = gen_.step(road.frame, c, &tel.avoid_reason)) cand = make_path(*w, PathSource::Avoid, c);
+  if (auto w = gen_.step(road.frame, c, PathSource::Avoid, &tel.avoid_reason)) cand = make_path(*w, PathSource::Avoid, c);
   // 회피 종료: 자차 차로 전방 비어 있음 + 차로 중심/평행 정렬
   if (road.frame.center.size() > 1) {
     Projection pv = project(road.frame.center, {0, 0});
     bool free = !CorridorPlanner::lane_blocked(road.frame, *c.pts, road.lane_d, 1.4, c_.blocked_half);
-    if (free && std::abs(pv.lateral - road.lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) { done_ = true; gen_.world.clear(); }
+    if (free && std::abs(pv.lateral - road.lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) done_ = true;
   }
   return cand;
 }
@@ -139,7 +151,7 @@ std::optional<ActivePath> ConeMission::propose(const PlanContext& c, const Missi
     cone_road.lanes = {0.}; cone_road.lane_width = prior_->second; cone_road.d_left = prior_->second / 2; cone_road.d_right = -prior_->second / 2;
     rf = &cone_road;
   } else if (!c.road->ok) tel.avoid_reason = "road_stale";
-  if (auto w = gen_.step(*rf, c, &tel.avoid_reason)) return make_path(*w, PathSource::Cones, c);
+  if (auto w = gen_.step(*rf, c, PathSource::Cones, &tel.avoid_reason)) return make_path(*w, PathSource::Cones, c);
   return std::nullopt;
 }
 

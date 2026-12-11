@@ -87,8 +87,12 @@ class DriveNode : public rclcpp::Node {
     s.decel = d("safety_decel", s.decel); s.latency = d("safety_latency", s.latency); s.planner_timeout = d("planner_timeout", s.planner_timeout);
     s.min_beams = declare_parameter<int>("safety_min_beams", s.min_beams); s.min_valid = declare_parameter<int>("safety_min_valid", s.min_valid);
     c.road_max_age = d("road_max_age", c.road_max_age); c.road_max_m = d("road_max_m", c.road_max_m); c.start_sign_max_age = d("start_sign_max_age", c.start_sign_max_age);
+    ArbiterConfig& ab = c.arbiter;   // PathArbiter 경로 전환 (G2 연결·재계획 억제)
+    ab.equiv_tol = d("arbiter_equiv_tol", ab.equiv_tol); ab.blend_dk = d("arbiter_blend_dk", ab.blend_dk); ab.blend_gain = d("arbiter_blend_gain", ab.blend_gain);
+    ab.equiv_age = d("arbiter_equiv_age", ab.equiv_age); ab.equiv_m = d("arbiter_equiv_m", ab.equiv_m);
     c.lane_width = d("lane_width_m", c.lane_width); c.lane_hold_m = d("lane_hold_m", c.lane_hold_m); c.lane_hold_s = d("lane_hold_s", c.lane_hold_s);
     c.path_lat_accel = d("path_lat_accel", c.path_lat_accel); c.path_decel = d("path_decel", c.path_decel); c.k_rate_max = d("k_rate_max", c.k_rate_max);
+    c.arbiter.k_rate = c.k_rate_max;   // 경로 속도상한·G2 연결 공통 곡률 변화율 한계
     c.steer_center_us = declare_parameter<int>("steer_center_us", c.steer_center_us);
     SpeedPI& v = c.speed;   // Run78A speed_controller 값 (실측 근거 [실측] 표기 항목은 실차 재확인 필요)
     v.neutral = declare_parameter<int>("neutral_us", v.neutral); v.ff_offset = declare_parameter<int>("ff_offset_us", v.ff_offset);
@@ -134,7 +138,7 @@ class DriveNode : public rclcpp::Node {
   void plan() {
     double t = now_s(); PlanTelemetry p = core_->plan_tick(t);
     tt02_msgs::msg::DriveState s; s.header.stamp = rclcpp::Time(int64_t(t * 1e9)); s.path_mode = p.path_mode; s.speed_mode = p.speed_mode; s.stop_mode = p.stop_mode;
-    s.reason = p.reason; s.info = p.info; s.cap_source = p.cap_source; s.path_source = p.source; s.corner_status = p.corner_status; s.avoid_reason = p.avoid_reason;
+    s.reason = p.reason; s.info = p.info; s.cap_source = p.cap_source; s.path_source = p.source; s.path_arbiter = p.arbiter; s.corner_status = p.corner_status; s.avoid_reason = p.avoid_reason;
     s.v_cap = float(p.v_cap); s.plan_ms = float(p.ms); s.corner_dir = int8_t(p.corner_dir); s.lane_blocked = p.lane_blocked; s.path_ok = p.path_ok; s.started = core_->started();
     s.ready = core_->readiness(t); if (s.ready.empty()) s.ready = "ready"; s.dry_run = dry_run_;
     s.stop_odo = p.stop_odo; s.lane_seq = p.lane_seq; s.path_seq = p.path_seq; s.cone_n = p.cone_n; s.cone_passed = p.cone_passed; s.cone_width = float(p.cone_width); s.odo = last_odo_.load();

@@ -8,12 +8,14 @@
 
 namespace tt02 {
 // 회피·라바콘 공통: CorridorPlanner 경로 생성 + 실패 시 기존 경로 최신 스캔 재검증 (유효하면 유지, 아니면 경로 없음)
+// 이전 경로는 PathArbiter 확정 경로(c.active, 같은 출처일 때)만 사용 (미션 내부 사본 없음)
 class CorridorPath {
  public:
-  CorridorPlanner planner; Polyline world; bool ok = true;
-  void reset() { world.clear(); ok = true; }
-  // rf: 계획 기준 도로(차량좌표). 새 경로가 생성되면 world 경로 반환
-  std::optional<Polyline> step(const RoadFrame& rf, const PlanContext& c, std::string* reason);
+  CorridorPlanner planner; bool ok = true; RoadFrame rf;   // rf: 이번 주기 계획 기준 도로 (verify 공용)
+  void reset() { ok = true; rf = RoadFrame{}; }
+  // 새 경로가 생성되면 world 경로 반환. 실패 시 기존 확정 경로를 최신 스캔으로 재검증(ok)
+  std::optional<Polyline> step(const RoadFrame& road, const PlanContext& c, PathSource src, std::string* reason);
+  bool verify(const PlanContext& c, const Polyline& local) const;
 };
 
 class LaneFollowMission : public PathMission {   // 기본 주행: 차선 기준경로 / 코너 원호 / 일시 유지(Hold)
@@ -26,9 +28,11 @@ class LaneFollowMission : public PathMission {   // 기본 주행: 차선 기준
   MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
   std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override;
+  bool verify(const PlanContext&, const MissionPlan&, const Polyline& local) const override;
+  bool blend_ok(const PlanContext&, const MissionPlan&, const ActivePath& cur) const override;   // 일반 차선 경로만 (코너 안쪽선·원호·Hold 제외)
   void finalize(const PlanContext&, const ActivePath& next, MissionPlan&) const override;
  private:
-  const DriveConfig& c_; CornerTracker corner_;
+  const DriveConfig& c_; CornerTracker corner_; int corner_dir_ = 0;
   std::optional<Polyline> cand_; std::optional<ArcModel> arc_cand_;   // 이번 주기 후보 (새 프레임에서만)
   double good_t_ = -1e18, good_odo_ = 0;                             // 마지막 승인 차선 경로
 };
@@ -46,6 +50,8 @@ class ObstacleMission : public PathMission {   // 차로 점유물 회피 (LiDAR
   void advise_idle(const PlanContext&, const MissionBoard&, MissionPlan&) const override;
   std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override { return gen_.ok && cur.world.size() > 1; }
+  bool verify(const PlanContext& c, const MissionPlan&, const Polyline& l) const override { return gen_.verify(c, l); }
+  bool blend_ok(const PlanContext&, const MissionPlan&, const ActivePath&) const override { return true; }
  private:
   bool confirmed(const PlanContext& c) const;
   const DriveConfig& c_; CorridorPath gen_; bool done_ = false;
@@ -64,6 +70,8 @@ class ConeMission : public PathMission {   // 라바콘 통로 (카메라 승인
   MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
   std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override { return gen_.ok && cur.world.size() > 1; }
+  bool verify(const PlanContext& c, const MissionPlan&, const Polyline& l) const override { return gen_.verify(c, l); }
+  bool blend_ok(const PlanContext&, const MissionPlan&, const ActivePath&) const override { return true; }
   int lock() const override { return 1; }
  private:
   const DriveConfig& c_; CorridorPath gen_;

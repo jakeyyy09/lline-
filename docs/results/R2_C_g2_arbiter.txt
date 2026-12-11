@@ -1,0 +1,101 @@
+# R2-C 공통 경로 연결기(G2) + PathArbiter 승인 기준 (x86 합성 시험. ROS2·Jetson·실차 미검증)
+
+## 0. 문제 확인 (수정 전 계측)
+- 장애물 회피 single_center: 조향명령 곡률 변화 총량 8.64 중 7.62(88%)가 경로 교체 직후 틱에서 발생, 최대 0.59 1/m.
+  같은 경로 추종 중 변화는 1.02(최대 0.25). -> 조향 흔들림의 주원인은 매 계획주기(20 Hz) 경로 재승인.
+- 경로 승인 횟수(수정 전): 매 계획주기 승인 (avoid_single 450회, 코너 315회, 라바콘 622회).
+- 실패 시험 test_g2 (수정 전 6 FAIL): 연결 경로 미생성, 근거리 기존 경로 미보존, 연결 경로 미션 검증 없음, 동등 후보 재승인.
+
+## 1. 수정 내용
+- g2_join.hpp/cpp (신규): Run76 continuous76.cpp r76_bridge(5차 Hermite, 양끝 위치·방향·곡률 일치, 4배 조밀 해석 곡률·변화율 검사)
+  + Run78A continuous76.candidates(연결점 앵커 a: x .06~.40 / b: x .26~1.15, scale 1/1.15/.85, 편차 .12 m, x 역행 .025 m,
+  전체 곡률 한계 kKMin~kKMax, 변화율 rate+.25, 점수 순 3개) + corridor65.overlap/inside_observed 이식.
+- PathArbiter::decide 승인 기준
+  1) 같은 미션·같은 출처·원호 아님·기존 경로 .55 s/.18 m 이내(Run78A)일 때만 연속 처리. 그 외(미션 전환·원호·오래된 경로)는 새 후보 그대로.
+  2) 동등 후보(근거리 x 0~1.25 m 최대 횡차 <= .015 m [가정]): 기존 경로를 미션 verify 로 재검증 후 유지 -> 재계획 억제.
+  3) 같은 통로(최대 횡차 .025~.12 m) + 직접 전환 조향명령 점프 >= .10 1/m [가정] + 미션이 연결 허용(blend_ok):
+     G2 연결 후보 중 (조향 점프 개선 >= .05 1/m [가정]) && (새 경로 통로 .12 m 이내) && 미션 verify 통과한 첫 후보 승인.
+  4) 연결·유지 경로도 매 제어주기 SafetySupervisor 동일 검사 (완화 없음).
+- 미션 인터페이스: PathMission::verify(미션 고유 검증)·blend_ok(연결 허용) 추가.
+  LaneFollow: 관측 차로 경계 안쪽 .035 m 검증, 연결은 일반 차선 경로만(코너 안쪽선·원호·Hold 제외 -> 안쪽선 우선·원호 유지 보존).
+  Obstacle/Cones: CorridorPlanner::verify(실제 추종 rollout + 점유 + 도로 경계) 재사용. Branch: 연결 불허(D단계 재검토).
+- 중복 제거: CorridorPath 내부 경로 사본(world) 삭제. 이전 경로 = PathArbiter 확정 경로(PlanContext.active, 같은 출처) 단일화.
+- 기록: PlanTelemetry.arbiter -> DriveState.path_arbiter -> drive.csv path_arbiter 열 (new/equivalent_kept/g2_bridge/keep/none).
+- 파라미터: arbiter_equiv_tol/equiv_age/equiv_m/blend_dk/blend_gain (run80.yaml), 곡률 변화율은 기존 k_rate_max 공용.
+
+## 2. 설계 판단 (확인된 한계)
+- Run80 추종 법칙(geometric_track, 직선 맞춤/FF+FB)은 평행 이동에 대해 이미 완만(6 cm 이동 -> 0.11 1/m).
+  G2 연결은 새 경로가 차량 위치에서 방향이 꺾일 때 효과가 있고(시험 1: 0.21 -> 0.07), 연결 구간 곡률이 FF 로 들어가
+  오히려 점프가 커지는 경우도 있음(차량 앞 0.1 m 부터 2 cm+4.6° 꺾임: 0.23 -> 0.50). 따라서 '개선이 있을 때만 채택' 조건 유지.
+- 합성 폐루프에서 G2 연결 채택은 드묾(run78a_like 2회, avoid_run78a_like 1회). 주된 개선은 동등 후보 유지(재계획 억제).
+- 동등 기준 .015 m, 점프 기준 .10 1/m, 개선 .05 1/m 는 합성 시험 기준 [가정]. 실차 로그(path_arbiter 열, k_cmd)로 재조정 필요.
+
+## 3. test_g2 (수정 후, 수정 전 6 FAIL)
+  bridge: direct switch jump >= .10 (precondition) PASS |k_new|=0.21 |k_next|=0.07 n=107
+  bridge: steer jump reduced by > .05            PASS |k_new|=0.21 |k_next|=0.07 n=107
+  bridge: keeps current path near vehicle        PASS 
+  bridge: rejoins new observation ahead          PASS 
+  bridge: curvature bounded and continuous       PASS max|k|=0.574 max|dk|/sample=0.091
+  bridge: final path verified by mission         PASS 
+  bridge: approved as new path (seq advanced)    PASS 
+  equivalent: current path retained              PASS 
+  equivalent: retained path re-verified          PASS 
+  equivalent: re-verify fails -> new path approved PASS 
+  stale current (0.8 s): new path approved       PASS 
+  no blend: arc tracking                         PASS 
+  no blend: mission change (Lane->Avoid)         PASS 
+  no blend: mission disallows (corner inner line) PASS 
+  no blend: bridge fails mission verify          PASS 
+  no blend: other corridor (30 cm)               PASS 
+  short candidate (<.40 m ahead): keep current   PASS 
+  hermite: connection generated                  PASS 
+  hermite: G0 endpoints                          PASS p0=0.0e+00 p1=0.0e+00
+  hermite: G1/G2 continuity of joined path       PASS max|dk/ds|*v=0.79 max seg turn=0.33deg
+  hermite: naive G0 splice has heading kink (control) PASS naive max seg turn=4.41deg
+  hermite: rejects lateral jump beyond bounds    PASS 
+  TOTAL FAIL = 0
+
+## 4. 폐루프 test_drive 22종: 수정 전(B) -> 수정 후 (전 항목 PASS 유지)
+  appr: 경로 승인 횟수, max_dk: 조향명령 곡률 1틱(30 Hz) 최대 변화 [1/m], tv_k: 주행 1 m 당 조향명령 곡률 총변동 [1/m/m]
+  case                       pass       appr         max_dk       tv_k         min_clear      t[s]        
+  lane_straight              PASS->PASS   283->47     0.00->0.00   0.00->0.00       -->-       19.3->19.3 
+  corner_left                PASS->PASS   315->129    0.34->0.06   0.34->0.26       -->-       21.5->21.5 
+  corner_left_inner_hidden   PASS->PASS   315->129    0.34->0.05   0.34->0.26       -->-       21.5->21.5 
+  corner_right               PASS->PASS   315->129    0.34->0.06   0.34->0.26       -->-       21.5->21.5 
+  corner_right_inner_hidden  PASS->PASS   315->129    0.34->0.05   0.34->0.26       -->-       21.5->21.5 
+  s_curve                    PASS->PASS   422->219    0.38->0.28   0.52->0.46       -->-       28.6->28.8 
+  avoid_single               PASS->PASS   450->84     0.41->0.41   0.92->0.76   0.110->0.110   26.9->27.4 
+  avoid_run78a_like          PASS->PASS   475->88     0.22->0.24   0.68->0.56   0.159->0.158   27.7->28.3 
+  avoid_staggered            PASS->PASS   552->110    0.63->0.63   2.24->1.61   0.100->0.097   30.8->30.8 
+  avoid_all_blocked          PASS->PASS   102->18     0.00->0.00   0.00->0.00   0.950->0.950   45.0->45.0 
+  avoid_lane_lost            PASS->PASS    94->19     0.30->0.30   0.23->0.23   1.028->1.028   30.0->30.0 
+  cones_straight_shift       PASS->PASS   622->83     0.32->0.32   0.49->0.48   0.122->0.122   35.1->35.1 
+  cones_curved               PASS->PASS   610->99     0.38->0.40   0.74->0.64   0.105->0.109   34.3->34.3 
+  cones_camera_miss          PASS->PASS   442->54     0.00->0.00   0.00->0.00   0.160->0.160   30.0->30.0 
+  branch_then_obstacle       PASS->PASS   668->117    0.42->0.42   0.59->0.44   0.110->0.110   41.7->41.7 
+  crosswalk                  PASS->PASS   474->74     0.00->0.00   0.00->0.00       -->-       32.1->32.1 
+  fault_scan_drop            PASS->PASS   442->52     0.00->0.00   0.00->0.00       -->-       30.0->30.0 
+  fault_scan_no_returns      PASS->PASS   442->52     0.00->0.00   0.00->0.00       -->-       30.0->30.0 
+  fault_motion_drop          PASS->PASS   442->52     0.00->0.00   0.00->0.00       -->-       30.0->30.0 
+  fault_lane_gap_0.4s        PASS->PASS   351->57     0.00->0.00   0.00->0.00       -->-       24.2->24.2 
+  fault_lane_lost_3s         PASS->PASS    59->10     0.00->0.00   0.00->0.00       -->-       30.0->30.0 
+  fault_popup_obstacle       PASS->PASS    58->10     0.00->0.00   0.00->0.00   0.201->0.201   30.0->30.0 
+  횡오차: 코너 4종 max 0.091 -> 0.087~0.088, s_curve 0.103 -> 0.094, 그 외 동일(±0.003). 횡단보도 정지 간격 0.054 m 동일.
+  주행 시간: avoid_single 26.9 -> 27.4 s, avoid_run78a_like 27.7 -> 28.3 s (회피 중 기존 경로 유지로 감속 구간 소폭 증가).
+
+## 5. test_obstacle 7종 (수정 후 전 항목 PASS)
+  single_center        PASS | reached=1 collided=0 offroad=0 aligned=1 min_clear=0.112 end=(6.00,0.532,-0.7deg) avoid_path_approvals=46 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.58 g2=0 kept=264 max_dk=0.41 tv_k=1.22/m plan_ms p95=5.10
+  single_offset_right  PASS | reached=1 collided=0 offroad=0 aligned=1 min_clear=0.084 end=(6.00,-0.004,-0.1deg) avoid_path_approvals=41 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.50 g2=0 kept=287 max_dk=0.38 tv_k=0.96/m plan_ms p95=5.40
+  run78a_like          PASS | reached=1 collided=0 offroad=0 aligned=1 min_clear=0.157 end=(7.01,0.531,-0.6deg) avoid_path_approvals=52 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.35 g2=2 kept=319 max_dk=0.23 tv_k=0.74/m plan_ms p95=5.00
+  run78a_fail_state    PASS | reached=1 collided=0 offroad=0 aligned=1 min_clear=0.090 end=(4.01,-0.524,0.2deg) avoid_path_approvals=17 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.31 g2=0 kept=188 max_dk=0.08 tv_k=0.21/m plan_ms p95=5.41
+  staggered_3          PASS | reached=1 collided=0 offroad=0 aligned=1 min_clear=0.094 end=(9.00,-0.023,0.9deg) avoid_path_approvals=82 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.66 g2=0 kept=418 max_dk=0.54 tv_k=1.75/m plan_ms p95=5.28
+  all_lanes_blocked    PASS | reached=0 collided=0 offroad=0 aligned=0 min_clear=0.964 end=(1.65,0.000,0.0deg) avoid_path_approvals=0 no_path_plan_ticks=803 brakes=0 max|k_cmd|=0.00 g2=0 kept=58 max_dk=0.00 tv_k=0.00/m plan_ms p95=0.70
+  narrow_gaps_only     PASS | reached=0 collided=0 offroad=0 aligned=0 min_clear=0.964 end=(1.65,0.000,0.0deg) avoid_path_approvals=0 no_path_plan_ticks=803 brakes=0 max|k_cmd|=0.00 g2=0 kept=58 max_dk=0.00 tv_k=0.00/m plan_ms p95=0.77
+  fails=0
+  수정 전 avoid 경로 승인: single_center 201, single_offset_right 221, run78a_like 248, run78a_fail_state 144, staggered_3 384.
+
+## 6. 기타
+- ctest 7/7 PASS (test_g2 추가), test_crosswalk 200회 출력 동일, test_safety_core 0 FAIL.
+- TSan(test_threads 4 s): 경고 0, starts_ok 38, drive_ticks 775, violations 0.
+- drive_node·recorder_node 모의 헤더 컴파일 경고 0, 파라미터 대조 불일치 0.
+- 미검증: 실제 카메라 차선 잡음에서의 동등 후보 유지 비율, 실차 조향 서보 응답에서의 흔들림 감소(합성 SteerModel 기준 수치).

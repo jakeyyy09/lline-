@@ -4,7 +4,7 @@
 
 namespace tt02 {
 DriveCore::DriveCore(const DriveConfig& c) : c_(c), missions_(c_) {
-  sup_.cfg = c.safety; pi0_ = pi_ = c.speed;
+  sup_.cfg = c.safety; arbiter_.cfg = c.arbiter; pi0_ = pi_ = c.speed;
   speed_plan0_.creep = c.mission.v_creep; speed_plan0_.coast = c.mission.stop_coast_m; speed_plan0_.decel = c.mission.stop_profile_decel;
   speed_plan_ = speed_plan0_;
 }
@@ -95,7 +95,8 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   tel.lane_blocked = road.blocked;
   PlanContext ctx; ctx.t = now; ctx.odo = m.odo; ctx.speed = m.speed; ctx.k = m.k_applied; ctx.pose = P;
   ctx.new_lane = new_lane ? &*last_lane_ : nullptr; ctx.last_lane = last_lane_ ? &*last_lane_ : nullptr; ctx.new_signs = new_signs ? &*in.signs : nullptr;
-  ctx.scan = scan; ctx.pts = &pts; ctx.road = &road; ctx.hist = &hist_; ctx.last_path = last_path_;
+  ActivePath cur; { std::lock_guard<std::mutex> l(out_mu_); cur = active_; }
+  ctx.scan = scan; ctx.pts = &pts; ctx.road = &road; ctx.hist = &hist_; ctx.last_path = last_path_; ctx.active = &cur;
   missions_.perceive(ctx, tel);
   MissionPlan plan;
   if (armed) plan = missions_.update(ctx, tel);
@@ -103,7 +104,6 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   last_path_ = plan.path;
   // 경로: 담당 미션 후보 -> PathArbiter
   PathMission* prov = armed ? missions_.provider(plan.path) : nullptr;
-  ActivePath cur; { std::lock_guard<std::mutex> l(out_mu_); cur = active_; }
   std::optional<ActivePath> cand; if (prov) cand = prov->propose(ctx, plan, tel);
   ArbiterResult ar = arbiter_.decide(ctx, plan, cur, cand, prov);
   ActivePath next = ar.next; bool path_ok = ar.ok;
@@ -117,7 +117,7 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   }
   tel.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   tel.path_mode = plan.path_mode; tel.speed_mode = plan.speed_mode; tel.stop_mode = plan.stop_mode; tel.reason = plan.reason; tel.info = plan.info;
-  tel.cap_source = plan.cap_source; tel.v_cap = plan.v_cap; tel.source = to_string(next.source); tel.path_ok = path_ok; tel.path_seq = next.seq;
+  tel.cap_source = plan.cap_source; tel.v_cap = plan.v_cap; tel.source = to_string(next.source); tel.arbiter = armed ? ar.how : "none"; tel.path_ok = path_ok; tel.path_seq = next.seq;
   tel.stop_odo = plan.stop.active ? plan.stop.stop_odo : kNaN;
   return tel;
 }

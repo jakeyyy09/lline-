@@ -33,8 +33,20 @@ struct SignFrame { double stamp = kNaN; uint32_t seq = 0; std::vector<Detection>
 struct MotionState { double stamp = kNaN; Pose2 pose; double odo = 0, speed = 0, k_applied = 0; bool ok = false; };
 
 // ---------------- 설정 ----------------
+// PathArbiter 경로 전환 기준. Run78A path_arbiter.select 의 구조(.55 s/.18 m 유지, .24 m 공통구간, .12 m 같은 통로)를 따르고,
+// 조향 점프 기준은 Run80 추종 법칙(geometric_track) 기준으로 다시 정함 [가정, 실차 미검증]
+struct ArbiterConfig {
+  double equiv_age = .55, equiv_m = .18;   // 기존 경로 재사용·연결 대상 최대 경과 [s]·주행거리 [m] (Run78A)
+  double near_x = 1.25;                    // 비교 근거리 범위 x [m] (연결점 탐색 상한 1.15 m + 여유)
+  double overlap_min = .24, corridor_tol = .12;   // 공통구간 최소 [m], 같은 통로 최대 횡차 [m] (Run78A)
+  double equiv_tol = .015;                 // [가정] 동등 후보 최대 횡차 [m]: 이하이면 기존 경로 유지(재계획 억제)
+  double blend_dk = .10;                   // [가정] 직접 전환 시 조향명령 곡률 점프 [1/m] 이상이면 G2 연결 검토
+  double blend_gain = .05;                 // [가정] 연결 경로 채택 최소 개선 [1/m]
+  double k_rate = 2.5;                     // 곡률 변화율 한계 (|dk/ds|*v) [1/m/s] (Run76/78A path_k_rate)
+};
+
 struct DriveConfig {
-  MissionConfig mission; SafetyConfig safety; AvoidConfig avoid;
+  MissionConfig mission; SafetyConfig safety; AvoidConfig avoid; ArbiterConfig arbiter;
   SpeedPI speed;                      // 속도 PI 이득 (Run78A speed_controller 값 기본)
   ConeConfig cone;                    // 라바콘 인식 (Run78A obstacle_gap cone_* 값)
   double lane_width = .52, lane_hold_m = .45, lane_hold_s = 1.2, lane_max_age = .50;
@@ -58,7 +70,7 @@ struct ActivePath {                   // PathArbiter 단일 출력 (world)
 
 struct PlanTelemetry {
   double t = 0, ms = 0; std::string path_mode, speed_mode, stop_mode, reason, info, cap_source, corner_status, avoid_reason;
-  const char* source = "none"; double v_cap = 0; int corner_dir = 0; bool lane_blocked = false, path_ok = false, new_lane = false;
+  const char* source = "none"; const char* arbiter = "none"; double v_cap = 0; int corner_dir = 0; bool lane_blocked = false, path_ok = false, new_lane = false;
   double stop_odo = kNaN; uint32_t lane_seq = 0, path_seq = 0;
   int cone_n = 0, cone_passed = 0; double cone_width = kNaN;   // 라바콘: 확정 콘 수(전방), 통과 수, 통로폭
 };
@@ -82,6 +94,7 @@ struct PlanContext {
   const Polyline* pts = nullptr;          // 최신 스캔 점 (현재 차량좌표)
   const LocalRoad* road = nullptr;
   const PoseHistory* hist = nullptr;
+  const ActivePath* active = nullptr;     // 현재 확정 경로 (PathArbiter 결정 전)
   PathRequest last_path = PathRequest::None;   // 직전 주기 경로 요청
 };
 
@@ -132,6 +145,9 @@ class PathMission {
   // 경로 제공: 이 미션이 담당하는 PathRequest 에 대해서만 호출
   virtual std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) { return std::nullopt; }
   virtual bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const { (void)cur; return false; }
+  // PathArbiter 연결(G2)·기존 경로 재사용용: 미션 고유 검증 (현재 차량좌표 경로) / 연결 허용 여부 (기본 불허)
+  virtual bool verify(const PlanContext&, const MissionPlan&, const Polyline& local) const { return usable_path(local, .50, 6); }
+  virtual bool blend_ok(const PlanContext&, const MissionPlan&, const ActivePath& cur) const { (void)cur; return false; }
   virtual void finalize(const PlanContext&, const ActivePath& next, MissionPlan&) const { (void)next; }
 };
 

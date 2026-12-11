@@ -91,6 +91,12 @@ tt02_drive:
     safety_min_valid: 100        # 반사 광선 수 하한: 무반사 스캔 = 센서 이상 (Run78A 기록 최소 554)
     road_max_age: 1.2            # [가정] 도로 모델(최근 차선 관측) 유효시간 [s] - 회피·라바콘·갈림길 포함 모든 미션
     road_max_m: 1.0              # [가정] 도로 모델 유효거리 [m]
+    # PathArbiter 경로 전환 (R2-C): 같은 미션 연속 계획만 대상, 원호·미션 전환은 보간 안 함
+    arbiter_equiv_tol: 0.015     # [가정] 동등 후보 최대 횡차 [m] -> 기존 경로 재검증 후 유지 (재계획 억제)
+    arbiter_equiv_age: 0.55      # 기존 경로 재사용·연결 최대 경과 [s] (Run78A path_arbiter)
+    arbiter_equiv_m: 0.18        # 기존 경로 재사용·연결 최대 주행거리 [m] (Run78A)
+    arbiter_blend_dk: 0.10       # [가정] 직접 전환 조향명령 곡률 점프 [1/m] 이상이면 G2(5차 Hermite) 연결 검토
+    arbiter_blend_gain: 0.05     # [가정] 연결 경로 채택 최소 개선 [1/m] (미션 검증 통과 필수). 곡률 변화율 한계는 k_rate_max 공용
     start_sign_max_age: 1.0      # [가정] 출발 조건: 최근 YOLO 표지판 프레임 [s]
     planner_timeout: 0.50
     # 미션

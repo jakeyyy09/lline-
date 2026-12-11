@@ -77,21 +77,24 @@ void CueFilter::update(double t, const std::vector<Detection>* in) {
 }
 
 // ---------------- CorridorPath (회피·라바콘 공통 경로 생성) ----------------
-std::optional<Polyline> CorridorPath::step(const RoadFrame& rf, const PlanContext& c, std::string* reason) {
-  const Pose2& P = c.pose; const Polyline& pts = *c.pts;
-  std::vector<Vec2> prev_sd;   // 이전 경로를 현재 도로좌표 (s,d) 로 -> 경로 연속성 비용
-  if (world.size() > 3 && rf.center.size() > 1) {
-    Projection pv = project(rf.center, {0, 0});
-    for (auto& q : to_local(P, world)) { Projection pr = project(rf.center, q); prev_sd.push_back({pr.station - pv.station, pr.lateral}); }
-  }
+std::optional<Polyline> CorridorPath::step(const RoadFrame& road, const PlanContext& c, PathSource src, std::string* reason) {
+  const Pose2& P = c.pose; rf = road;
+  const ActivePath* prev = c.active && c.active->source == src && c.active->world.size() > 3 ? c.active : nullptr;
   if (rf.center.size() < 2) { ok = false; return std::nullopt; }   // 도로 모델 무효: 새 경로·기존 경로 재검증 불가 -> 경로 없음(정지)
-  const double v = std::max(c.speed, .2);
-  AvoidPlan ap = planner.plan(rf, pts, c.k, v, prev_sd);
+  std::vector<Vec2> prev_sd;   // 확정 경로를 현재 도로좌표 (s,d) 로 -> 경로 연속성 비용
+  if (prev) {
+    Projection pv = project(rf.center, {0, 0});
+    for (auto& q : to_local(P, prev->world)) { Projection pr = project(rf.center, q); prev_sd.push_back({pr.station - pv.station, pr.lateral}); }
+  }
+  AvoidPlan ap = planner.plan(rf, *c.pts, c.k, std::max(c.speed, .2), prev_sd);
   if (reason) *reason = ap.reason;
-  if (ap.ok) { world = to_world(P, ap.path); ok = true; return world; }
-  std::string why; double mc;   // 기존 경로를 최신 스캔으로 재검증 -> 유효하면 유지, 아니면 경로 없음 (정지)
-  ok = world.size() > 5 && planner.verify(rf, to_local(P, world), pts, c.k, v, 1.0, &mc, &why);
+  if (ap.ok) { ok = true; return to_world(P, ap.path); }
+  ok = prev && verify(c, to_local(P, prev->world));   // 기존 확정 경로를 최신 스캔으로 재검증 -> 유효하면 유지, 아니면 경로 없음 (정지)
   return std::nullopt;
+}
+bool CorridorPath::verify(const PlanContext& c, const Polyline& local) const {
+  std::string why; double mc;
+  return rf.center.size() > 1 && local.size() > 5 && planner.verify(rf, local, *c.pts, c.k, std::max(c.speed, .2), 1.0, &mc, &why);
 }
 
 // ---------------- DoneMission ----------------

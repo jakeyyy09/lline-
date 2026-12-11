@@ -42,6 +42,7 @@ struct Metrics {
   bool collided = false, offroad = false, reached = false; double min_clear = kInf, max_lat_err = 0, t_end = 0; Pose2 end;
   int brakes = 0, stops = 0; double stop_gap = kNaN; std::vector<double> plan_ms, lat_err; std::string last_mode;
   double stopped_t = -1; std::string last_safety; int arc_ticks = 0, hold_ticks = 0; double start_t_ok = 0;
+  int approvals = 0, bridges = 0, kept = 0; double max_dk = 0, tv_k = 0, dist = 0;   // 경로 승인 수 / 조향명령 곡률 1틱 최대 변화·총변동 [1/m] / 주행거리
 };
 
 inline double body_clear(const Pose2& p, const Box& b) {
@@ -67,7 +68,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
   struct Pend { double avail; LaneFrame f; }; std::vector<Pend> lanes; struct PS { double avail; ScanFrame f; }; std::vector<PS> scans;
   struct Hist { double t; Pose2 p; double odo; }; std::vector<Hist> hist;
   double next_lane = 0, next_scan = 0, next_sign = 0, next_plan = 0, next_steer = 0; uint32_t seq = 0, sseq = 0;
-  PlanTelemetry pt; ControlTelemetry ct; bool prev_brake = false; int steer_us = 1730;
+  PlanTelemetry pt; ControlTelemetry ct; bool prev_brake = false; int steer_us = 1730; uint32_t last_seq = 0; double last_kc = kNaN;
   for (int it = 0; it * .02 < o.t_max; ++it) {
     double t = it * .02;
     if (o.popup_t >= 0 && t >= o.popup_t && !popped) { boxes.push_back(o.popup); popped = true; }
@@ -123,12 +124,17 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     if (!M.start_t_ok && core.start(t).ok) M.start_t_ok = t;   // 운용자 start: 준비(센서·차선·표지판) 완료 시 수락
     if (t >= next_plan) { next_plan += .05; pt = core.plan_tick(t); M.plan_ms.push_back(pt.ms); M.last_mode = pt.path_mode;
       if (!std::strcmp(pt.source, "arc")) ++M.arc_ticks;
-      if (!std::strcmp(pt.source, "hold")) ++M.hold_ticks; }
-    if (t >= next_steer) { next_steer += 1. / 30; steer_us = core.steer_tick(t); k = sm.curvature(steer_us); }
+      if (!std::strcmp(pt.source, "hold")) ++M.hold_ticks;
+      if (pt.path_seq != last_seq) { ++M.approvals; last_seq = pt.path_seq; }
+      if (!std::strcmp(pt.arbiter, "g2_bridge")) ++M.bridges;
+      if (!std::strcmp(pt.arbiter, "equivalent_kept")) ++M.kept; }
+    if (t >= next_steer) { next_steer += 1. / 30; double kc = 0; steer_us = core.steer_tick(t, &kc); k = sm.curvature(steer_us);
+      if (std::isfinite(last_kc) && car.v > .05) { M.max_dk = std::max(M.max_dk, std::abs(kc - last_kc)); M.tv_k += std::abs(kc - last_kc); }
+      last_kc = car.v > .05 ? kc : kNaN; }
     int us = core.control_tick(t, &ct);
     if (ct.brake && !prev_brake) ++M.brakes;
     prev_brake = ct.brake;
-    double o0 = car.odo; car.step(us, .02); double v = (car.odo - o0) / .02;
+    double o0 = car.odo; car.step(us, .02); double v = (car.odo - o0) / .02; M.dist += std::abs(car.odo - o0);
     kinematic_step(pose, k, v, .02);
     for (auto& b : boxes) { double c = body_clear(pose, b); M.min_clear = std::min(M.min_clear, c); if (c <= 0) M.collided = true; }
     Projection pr = road.proj({pose.x, pose.y});

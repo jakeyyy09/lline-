@@ -6,9 +6,10 @@ using namespace sim;
 static DriveConfig base() { DriveConfig c; c.mission.start_state = "WAIT_START"; c.mission.v_cruise = .5; return c; }
 static int fails = 0;
 static void report(const char* name, bool ok, const Metrics& m, const char* extra = "") {
-  std::printf("%-26s %s | reached=%d collided=%d offroad=%d min_clear=%.3f lat_err p95=%.3f max=%.3f brakes=%d plan_ms p50=%.2f p95=%.2f max=%.2f t=%.1f mode=%s %s\n",
+  std::printf("%-26s %s | reached=%d collided=%d offroad=%d min_clear=%.3f lat_err p95=%.3f max=%.3f brakes=%d plan_ms p50=%.2f p95=%.2f max=%.2f t=%.1f mode=%s %s | appr=%d (%.1f/m) g2=%d kept=%d max_dk=%.2f tv_k=%.2f/m\n",
               name, ok ? "PASS" : "FAIL", m.reached, m.collided, m.offroad, m.min_clear, pct(m.lat_err, .95), pct(m.lat_err, 1.), m.brakes,
-              pct(m.plan_ms, .5), pct(m.plan_ms, .95), pct(m.plan_ms, 1.), m.t_end, m.last_mode.c_str(), extra);
+              pct(m.plan_ms, .5), pct(m.plan_ms, .95), pct(m.plan_ms, 1.), m.t_end, m.last_mode.c_str(), extra,
+              m.approvals, m.approvals / std::max(m.dist, 1e-3), m.bridges, m.kept, m.max_dk, m.tv_k / std::max(m.dist, 1e-3));
   fails += !ok;
 }
 

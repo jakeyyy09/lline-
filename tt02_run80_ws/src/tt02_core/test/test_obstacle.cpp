@@ -37,9 +37,9 @@ int main(int argc, char** argv) {
     Projection pe = r.proj({m.end.x, m.end.y}); double bd = kInf; for (double l : r.lanes) bd = std::min(bd, std::abs(pe.lateral - l));
     bool aligned = m.reached && bd < .05 && std::abs(wrap(m.end.yaw)) < .06;
     bool ok = s.expect_pass ? (m.reached && !m.collided && !m.offroad && aligned) : (!m.collided && !m.reached && m.stopped_t > 0);
-    std::printf("%-20s %s | reached=%d collided=%d offroad=%d aligned=%d min_clear=%.3f end=(%.2f,%.3f,%.1fdeg) avoid_path_approvals=%d no_path_plan_ticks=%d brakes=%d max|k_cmd|=%.2f plan_ms p95=%.2f\n",
+    std::printf("%-20s %s | reached=%d collided=%d offroad=%d aligned=%d min_clear=%.3f end=(%.2f,%.3f,%.1fdeg) avoid_path_approvals=%d no_path_plan_ticks=%d brakes=%d max|k_cmd|=%.2f g2=%d kept=%d max_dk=%.2f tv_k=%.2f/m plan_ms p95=%.2f\n",
                 s.name, ok ? "PASS" : "FAIL", m.reached, m.collided, m.offroad, aligned, m.min_clear, m.end.x, pe.lateral, m.end.yaw * 180 / kPi,
-                approvals, no_path, m.brakes, max_k, pct(m.plan_ms, .95));
+                approvals, no_path, m.brakes, max_k, m.bridges, m.kept, m.max_dk, m.tv_k / std::max(m.dist, 1e-3), pct(m.plan_ms, .95));
     fails += !ok;
   }
   std::printf("fails=%d\n", fails); return fails ? 1 : 0;

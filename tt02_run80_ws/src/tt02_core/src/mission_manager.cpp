@@ -1,5 +1,6 @@
 // 공통 플랫폼 일부(LocalRoad, CueFilter, CorridorPath) + MissionManager.
 #include <cstring>
+#include "tt02_core/fork.hpp"
 #include "tt02_core/missions.hpp"
 
 namespace tt02 {
@@ -109,8 +110,7 @@ MissionManager::MissionManager(const DriveConfig& c)
 void MissionManager::apply_start_state() {   // start_state 는 초기 모드만 정함 (출발 허가는 DriveCore start)
   const std::string& s = c_.mission.start_state;
   active_ = &lane_;
-  if (s == "BRANCH") { active_ = &branch_; branch_.start_armed(); }
-  else if (s == "CONES") active_ = &cones_;
+  if (s == "CONES") active_ = &cones_;
   else if (s == "PARKING" || s == "PARKING_MANEUVER") active_ = &parking_;
   else if (s == "DONE") active_ = &done_;
   if (s.rfind("SLOW", 0) == 0) slow_.start_slow();
@@ -124,6 +124,18 @@ void MissionManager::reset() {
   apply_start_state();
 }
 
+void MissionManager::sense_obstacles(const PlanContext& c) {
+  board_.obstacle_scene = false; board_.obstacle_matched = 0;
+  if (!c.new_signs) return;
+  const MissionConfig& m = c_.mission;
+  board_.obstacle_scene = obstacle_scene(c.new_signs->dets, c.t, m.det_max_age_s);
+  PoseSample ps;   // 검출(촬영 시각 차량좌표) -> 현재 차량좌표 (스캔 점과 같은 좌표)
+  if (!c.pts || !c.hist || !c.hist->at(c.new_signs->stamp, ps) || !ps.valid) return;
+  std::vector<Detection> ds;
+  for (auto d : c.new_signs->dets) if (std::isfinite(d.x) && std::isfinite(d.y) && c.t - d.t <= m.det_max_age_s) {
+    Vec2 q = c.pose.to_local(ps.pose.to_world({d.x, d.y})); d.x = q.x; d.y = q.y; ds.push_back(d); }
+  board_.obstacle_matched = obstacle_match(*c.pts, ds, m.obstacle_link, m.obstacle_match_conf).matched;
+}
 void MissionManager::switch_to(PathMission* m, const PlanContext& c, const std::string& why, bool call_enter) {
   board_.reason = why; active_ = m; board_.active = m->name();
   if (call_enter) m->enter(c, board_);
@@ -146,6 +158,7 @@ MissionPlan MissionManager::update(const PlanContext& c, PlanTelemetry& tel) {
   p.v_cap = c_.mission.v_cruise; p.cap_source = "cruise";
   // 1) 단서 기억 (비활성 미션 포함)
   board_.active = active_->name();
+  sense_obstacles(c);
   branch_.observe(c, board_); obstacle_.observe(c, board_); parking_.observe(c, board_);
   // 2) 진입: 우선순위가 활성 미션 잠금 수준보다 높고 진입 조건 충족 (주차 > 라바콘 > 갈림길 > 장애물)
   if (active_ != &parking_ && active_ != &done_)
@@ -157,7 +170,7 @@ MissionPlan MissionManager::update(const PlanContext& c, PlanTelemetry& tel) {
   MissionResult r = active_->update(c, board_, p);
   if (r.next == MissionNext::Lane) switch_to(&lane_, c, r.why);
   else if (r.next == MissionNext::Done) { switch_to(&done_, c, r.why); done_.update(c, board_, p); }
-  if (lane_tick) for (PathMission* m : std::initializer_list<PathMission*>{&obstacle_}) m->advise_idle(c, board_, p);
+  if (lane_tick) for (PathMission* m : std::initializer_list<PathMission*>{&obstacle_, &branch_}) m->advise_idle(c, board_, p);
   // 4) 속도 미션 (서행 -> 정지선; 주차·완료 중 정지선 미션 정지)
   slow_.update(c, board_, p);
   if (active_ != &parking_ && active_ != &done_) stop_.update(c, board_, p);

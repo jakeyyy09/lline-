@@ -14,7 +14,7 @@
 | A | 완료 | docs/results/R2_A_safety.txt |
 | B | 완료 | docs/results/R2_B_modules.txt |
 | C | 완료 | docs/results/R2_C_g2_arbiter.txt |
-| D | 대기 | |
+| D | 완료 | docs/results/R2_D_branch.txt |
 | E | 대기 | |
 | F | 대기 | |
 
@@ -62,3 +62,10 @@
 - CorridorPath 내부 경로 사본 제거 -> PlanContext.active 단일화. DriveState.path_arbiter, drive.csv 열 추가. yaml arbiter_* 5개.
 - 결과: test_g2 수정 전 6 FAIL -> 0. 경로 승인 약 1/4~1/8, 조향 총변동 avoid_staggered 2.24 -> 1.61 /m, 코너 max_dk 0.34 -> 0.06, 전 시험 PASS.
 - 한계: Run80 추종 법칙에서는 G2 연결 효과가 제한적(채택 드묾). 기준값 3개 [가정] — 실차 로그로 재조정.
+
+### D. 갈림길 (완료)
+- 실패 시험 test_branch 8종 수정 전 전부 FAIL -> 수정 후 9종 + 단위 11 PASS.
+- fork.hpp(dash_pair/obstacle_scene/obstacle_match). BranchMission: 방향(A/B 표지판만) / V(연속 확인 + 거부 조건) 분리, 기본 방향 삭제,
+  방향 미확인 시 감속 -> 꼭짓점 앞 .60 m 정지 -> 재탐색. 같은 꼭짓점 거부 유지. ObstacleMission 진입은 카메라-LiDAR 매칭 필수.
+- 시뮬레이터 실제 분기·합류 형상. branch_then_obstacle 은 test_branch 로 이동.
+- E 입력: 진입 1.6 m / 종료 1.4 m 불일치, 점선 미관측 시 vehicle_outside_corridor 정지.

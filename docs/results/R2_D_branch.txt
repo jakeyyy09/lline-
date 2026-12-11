@@ -1,0 +1,65 @@
+# R2-D 갈림길: V 판단 / A·B 방향 판단 분리, 기본 방향 제거, V 오인 거부, 카메라-LiDAR 장애물 매칭 (x86 합성. ROS2·Jetson·실차 미검증)
+
+## 0. 수정 전 (실패 시험 test_branch 8종 전부 FAIL, pre)
+  branch_sign_A                      FAIL committed=1 exited=0 lat_mid=nan reached=0 offroad=0 lat_err max=0.105 t=60.0 modes=WAIT LANE BRANCH:committed 
+  branch_sign_B                      FAIL committed=1 exited=0 lat_mid=nan reached=0 offroad=0 lat_err max=0.105 t=60.0 modes=WAIT LANE BRANCH:committed 
+  branch_no_sign                     FAIL committed=1 stopped_before_apex_t=11.5 bumper_gap=0.091 offroad=0 last=fork_seen/road_stale
+  branch_no_sign_start_branch        FAIL committed=1 stopped_before_apex_t=11.5 bumper_gap=0.091 offroad=0 last=fork_seen/road_stale
+  branch_late_sign                   FAIL stopped_t=11.5 commit_t=5.7 lat_mid=nan reached=0 offroad=0
+  fork_false_dash_pair               FAIL committed=1 reached=1 modes=WAIT LANE BRANCH:committed BRANCH:exit 
+  fork_false_obstacle_entry          FAIL committed=1 obstacle_mission=1 reached=1 collided=0 min_clear=0.115 modes=WAIT LANE BRANCH:committed BRANCH:exit OBSTACLE 
+  obstacle_unmatched_camera          FAIL obstacle_mission=1 collided=0 min_clear=0.108 stopped=0 last=lidar_block+yolo/obstacle
+  - 표지판 없음에도 기본 방향 A 로 진입(branch_fallback_default, start_state BRANCH 의 start_armed 기본 A).
+  - 3차로 점선쌍 도로에서 V 플래그 -> 갈림길 진입 (multi74 미이식). 장애물 구간 입구 V 오인 -> 갈림길 진입.
+  - 실제 분기 형상에서 표지판 A/B 가 있어도 꼭짓점 근처에서 정지(차선 프레임 공백 -> road_stale). 원인: 시뮬레이터가 중심선 끊김 시
+    프레임을 게시하지 않던 모사 결함 (실제 인식 노드는 경계선만 있어도 게시) -> 시뮬레이터 수정.
+  - 카메라 obstacle 이 LiDAR 막힘 물체와 무관해도(횡 0.8 m 어긋남) 장애물 미션 진입.
+
+## 1. 수정 내용
+- fork.hpp/cpp (신규): dash_pair (Run78A road45 TLS 적합 점선쌍, multi74), obstacle_scene (guard74), obstacle_match (fusion40 match_clusters).
+- BranchMission 재구성
+  - 방향 판단: A/B 표지판만. 기본 방향·자동 A 진입 삭제 (branch_default, branch_fallback_default, start_armed 삭제. start_state BRANCH = 기본 주행 + 감시).
+  - V 판단: 새 차선 프레임의 V(fork_x) 연속 fork_confirm 프레임 + 거부 조건 독립 판정
+    (차로 막힘 / 카메라 장애물 장면 / 카메라-LiDAR 매칭 장애물: .65 s·.35 m 유지 / 점선쌍 3차로 / 이미 거부된 같은 꼭짓점 ±.30 m).
+    확정 V 는 꼭짓점이 BEV 시야(0.45 m) 안쪽으로 들어와도 꼭짓점 통과 전까지 유지.
+  - 진입 = V 확정 AND 방향 확정. V 확정·방향 미확정: 감속(v_branch_search .15 m/s [가정]) -> 앞범퍼가 꼭짓점 .60 m [가정] 앞에서 정지
+    -> 정지 유지 상태에서 표지판 재탐색 (확인되면 진입). 임의 방향 선택 없음, 운용자 stop/start 가능.
+  - 정지 거리 .60 m: 합성 형상(차로폭 .52, 차로 중심 최대 ±.45 m)에서 정지 후 양쪽 차로 진입 가능 확인값. .10 m 에서는 늦은 표지판 후 진입 시 V 안쪽 침범.
+- ObstacleMission: 카메라 obstacle 기억은 LiDAR 군집과 유일 매칭된 경우만 (모호·표지판 경합·무매칭은 미승인). 미매칭 막힘은 감속 후 안전정지.
+- MissionManager: 새 표지판 프레임마다 장면·매칭 계산(검출을 촬영 시각 자세로 현재 좌표 변환) -> MissionBoard 공유.
+- 정지 목표 병합 stop_at(): 여러 미션 정지 요구 시 가장 가까운 목표 (갈림길 대기·정지선 공용).
+- 시뮬레이터: 실제 분기·합류 형상(Road br_*: 벌어짐 1.6 m·유지 2.0 m·합류 1.6 m, V 노란선, 꼭짓점에서 중심선 끊김, V 안쪽 침범=이탈),
+  늦은 표지판(sign_t0), 표지판 위치(sign_ds), 흰 점선 미관측 구간(hide_dash_s1), 카메라 obstacle 지면점 오차(obstacle_det_dy).
+- 파라미터: v_branch_search, branch_stop_gap, branch_veto_s/m, obstacle_match_conf, obstacle_link 추가 / branch_default, branch_fallback_default 삭제.
+- test_drive 의 branch_then_obstacle(3차로 점선쌍 도로 V 플래그) 은 test_branch 로 이동(실제 분기 형상, 합류 후 장애물 미션 진입 확인).
+
+## 2. 수정 후 test_branch (9 시나리오 + 단위 11)
+  branch_sign_A                      PASS committed=1 exited=1 lat_mid=0.413 reached=1 offroad=0 lat_err max=0.128 t=27.8 modes=WAIT LANE BRANCH:committed BRANCH:exit 
+  branch_sign_B                      PASS committed=1 exited=1 lat_mid=-0.414 reached=1 offroad=0 lat_err max=0.128 t=27.8 modes=WAIT LANE BRANCH:committed BRANCH:exit 
+  branch_no_sign                     PASS committed=0 stopped_before_apex_t=10.5 bumper_gap=0.627 offroad=0 last=init/branch_no_sign
+  branch_no_sign_start_branch        PASS committed=0 stopped_before_apex_t=10.5 bumper_gap=0.627 offroad=0 last=init/branch_no_sign
+  branch_late_sign                   PASS stopped_t=10.5 commit_t=20.1 lat_mid=0.409 reached=1 offroad=0
+  fork_false_dash_pair               PASS committed=0 reached=1 modes=WAIT LANE 
+  fork_false_obstacle_entry          PASS committed=0 obstacle_mission=1 reached=1 collided=0 min_clear=0.108 modes=WAIT LANE OBSTACLE 
+  obstacle_unmatched_camera          PASS obstacle_mission=0 collided=0 min_clear=0.166 stopped=1 last=init/lane_blocked_unconfirmed
+  branch_then_obstacle               PASS committed=1 exited=1 obstacle_mission=1 collided=0 min_clear=1.029 stopped=1
+  unit: dash pair (3-lane road)      PASS 
+  unit: no dash pair (yellow only)   PASS 
+  unit: no dash pair (non-parallel)  PASS 
+  unit: obstacle scene (near)        PASS 
+  unit: obstacle scene (two boxes)   PASS 
+  unit: no scene (low conf)          PASS 
+  unit: no scene (single far)        PASS 
+  unit: match unique cluster         PASS 
+  unit: ambiguous between clusters   PASS 
+  unit: no cluster near detection    PASS 
+  unit: sign competing for cluster   PASS 
+  TOTAL FAIL = 0
+
+## 3. 회귀
+- test_drive 21종(branch_then_obstacle 이동) 수치 C 결과와 동일(diff 0). test_obstacle 7종 동일(매칭 요구 후에도 진입·결과 불변).
+- ctest 8/8, test_crosswalk 출력 동일, TSan 경고 0 (starts_ok 38, drive_ticks 768, violations 0), 노드 모의 컴파일·파라미터 대조 불일치 0.
+
+## 4. E 단계로 넘긴 발견 (장애물 알고리즘)
+- 장애물 미션 진입 직후 즉시 종료 후 1 s 뒤 재진입: 진입 막힘 판정 1.6 m(blocked_ahead) vs 종료 판정 1.4 m 불일치 (fork_false_obstacle_entry 기록).
+- 회피 중 흰 점선 장시간 미관측 + 자차 차로 판정 전환 시 vehicle_outside_corridor -> 장애물 옆 정지 (충돌 없음, 주행 중단).

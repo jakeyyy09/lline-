@@ -133,12 +133,16 @@ tt02_drive:
     stop_cooldown_m: 1.5
     crosswalk_wait_s: 2.0
     light_check_s: 1.5
-    branch_default: A
-    branch_a_side: left
+    branch_a_side: left          # A 표지판 = 왼쪽 차로 (기본 방향 없음: A/B 표지판으로만 결정, 2026-12 R2-D)
     branch_cooldown_m: 3.0
     branch_min_m: 0.6            # [Run80][가정] 갈림길 종료: 진입 후 최소 거리 + 정상 차로쌍 3프레임
     branch_max_m: 8.0            # [Run80][가정] 갈림길 종료 최대 거리 (미종료로 이후 미션이 막히는 연쇄 실패 방지)
-    branch_fallback_default: true   # [Run80] A/B 표지판 누락 시 V 확인되면 기본 방향
+    v_branch_search: 0.15        # [가정] V 확인·방향 미확인 시 접근 속도 [m/s] (꼭짓점 앞 정지 후 표지판 재탐색)
+    branch_stop_gap: 0.60        # [가정] 방향 미확인 시 앞범퍼 ~ V 꼭짓점 정지 여유 [m] (정지 후 양쪽 차로 진입 가능 거리, 합성 시험 기준)
+    branch_veto_s: 0.65          # V 거부(카메라 장애물 장면·카메라-LiDAR 매칭) 유지 시간 [s] (Run78A guard74)
+    branch_veto_m: 0.35          # V 거부 유지 거리 [m] (Run78A)
+    obstacle_match_conf: 0.30    # 카메라-LiDAR 장애물 매칭 최소 신뢰도 (Run78A fusion40 기본)
+    obstacle_link: 0.06          # 스캔 군집 연결 거리 [m] (Run78A link)
     cone_trigger_x: 1.20
     cone_trigger_y: 0.70
     cone_search_max_m: 1.0

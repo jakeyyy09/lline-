@@ -1,0 +1,124 @@
+// R2-D 갈림길 회귀 시험: 실제 분기·합류 형상(sim Road br_*) 폐루프 + V/방향 판단 분리 + V 오인 거부 + 카메라-LiDAR 장애물 매칭.
+// 합성값이며 실차 검증이 아님. 모터·ROS 미사용.
+#include <cstdio>
+#include <cstdarg>
+#include <cstring>
+#include "sim_world.hpp"
+#if __has_include("tt02_core/fork.hpp")
+#include "tt02_core/fork.hpp"
+#define HAVE_FORK 1
+#endif
+using namespace tt02; using namespace sim;
+
+static int fails = 0;
+static void check(const char* name, bool ok, const std::string& detail = "") { std::printf("%-34s %s %s\n", name, ok ? "PASS" : "FAIL", detail.c_str()); fails += !ok; }
+static DriveConfig base() { DriveConfig c; c.mission.start_state = "WAIT_START"; c.mission.v_cruise = .5; return c; }
+static Road branch_road() { Road r; r.build({{24, 0}}); r.lanes = {0.}; r.edge = .26; r.br_s0 = 6.0; return r; }
+
+struct BranchTrace {
+  bool committed = false, exited = false, obstacle = false; double commit_t = -1, stop_gap = kNaN, lat_mid = kNaN, t_stopped_before_apex = -1;
+  std::string last_reason, modes;
+};
+static BranchTrace trace(const Road& r, const Options& o, Metrics& m, DriveConfig cfg = base()) {
+  BranchTrace b; Footprint fp; const double apex = r.branch() ? r.apex_s() : o.fork_s, mid = r.branch() ? r.br_s0 + r.br_div + r.br_par / 2 : kNaN;
+  m = run(r, cfg, o, [&](double t, const PlanTelemetry& p, const ControlTelemetry& c, const Pose2& pose) {
+    if (p.path_mode == "BRANCH:committed" && !b.committed) { b.committed = true; b.commit_t = t; }
+    if (b.committed && p.path_mode == "LANE") b.exited = true;
+    if (p.path_mode == "OBSTACLE") b.obstacle = true;
+    if (b.modes.find(p.path_mode) == std::string::npos) b.modes += p.path_mode + " ";
+    Projection pr = r.proj({pose.x, pose.y});
+    if (std::isfinite(mid) && std::abs(pr.station - mid) < .05) b.lat_mid = pr.lateral;
+    if (c.speed < .003 && pr.station + fp.front < apex && t > 2 && b.t_stopped_before_apex < 0) { b.t_stopped_before_apex = t; b.stop_gap = apex - pr.station - fp.front; }
+    b.last_reason = p.reason + "/" + p.cap_source;
+  });
+  return b;
+}
+static std::string fmt(const char* f, ...) { char buf[256]; va_list a; va_start(a, f); std::vsnprintf(buf, sizeof buf, f, a); va_end(a); return buf; }
+
+int main(int argc, char** argv) {
+  const char* only = argc > 1 ? argv[1] : nullptr;
+  auto want = [&](const char* n) { return !only || !std::strcmp(only, n); };
+  Options vo; vo.verbose = only != nullptr;
+  // ---------- 1. 표지판 A / B: 선택 차로로 분기 -> 합류 -> 차선 주행 ----------
+  for (char sg : {'A', 'B'}) {
+    const char* n = sg == 'A' ? "branch_sign_A" : "branch_sign_B";
+    if (!want(n)) continue;
+    Road r = branch_road(); Options o = vo; o.fork_s = r.apex_s(); o.fork_sign = sg; o.s_end = r.merge_s() + 3; o.t_max = 60;
+    Metrics m; BranchTrace b = trace(r, o, m);
+    bool side = sg == 'A' ? b.lat_mid > .30 : b.lat_mid < -.30;
+    check(n, b.committed && b.exited && side && m.reached && !m.offroad && !m.collided,
+          fmt("committed=%d exited=%d lat_mid=%.3f reached=%d offroad=%d lat_err max=%.3f t=%.1f modes=%s", b.committed, b.exited, b.lat_mid, m.reached, m.offroad, pct(m.lat_err, 1.), m.t_end, b.modes.c_str()));
+  }
+  // ---------- 2. 표지판 없음: 임의 방향 금지 -> 꼭짓점 앞 정지·대기 (출발 상태 BRANCH 포함) ----------
+  for (const char* st : {"WAIT_START", "BRANCH"}) {
+    std::string n = std::string("branch_no_sign") + (std::strcmp(st, "BRANCH") ? "" : "_start_branch");
+    if (!want(n.c_str())) continue;
+    Road r = branch_road(); Options o = vo; o.fork_s = r.apex_s(); o.fork_sign = 0; o.s_end = r.merge_s() + 3; o.t_max = 30;
+    DriveConfig cfg = base(); cfg.mission.start_state = st;
+    Metrics m; BranchTrace b = trace(r, o, m, cfg);
+    check(n.c_str(), !b.committed && b.t_stopped_before_apex > 0 && b.stop_gap > .50 && b.stop_gap < .80 && !m.reached && !m.offroad && !m.collided && m.stopped_t > 0,
+          fmt("committed=%d stopped_before_apex_t=%.1f bumper_gap=%.3f offroad=%d last=%s", b.committed, b.t_stopped_before_apex, b.stop_gap, m.offroad, b.last_reason.c_str()));
+  }
+  // ---------- 3. 늦은 표지판: 정지·대기 중 재탐색으로 표지판 확인 후 진행 ----------
+  if (want("branch_late_sign")) {
+    Road r = branch_road(); Options o = vo; o.fork_s = r.apex_s(); o.fork_sign = 'A'; o.sign_ds = -.20; o.sign_t0 = 20; o.s_end = r.merge_s() + 3; o.t_max = 60;
+    Metrics m; BranchTrace b = trace(r, o, m);
+    check("branch_late_sign", b.t_stopped_before_apex > 0 && b.t_stopped_before_apex < o.sign_t0 && b.committed && b.commit_t >= o.sign_t0 && b.lat_mid > .30 && m.reached && !m.offroad,
+          fmt("stopped_t=%.1f commit_t=%.1f lat_mid=%.3f reached=%d offroad=%d", b.t_stopped_before_apex, b.commit_t, b.lat_mid, m.reached, m.offroad));
+  }
+  // ---------- 4. V 오인 거부: 3차로 점선쌍 관측 중 V (multi74) ----------
+  if (want("fork_false_dash_pair")) {
+    Road r; r.build({{20, 0}}); Options o = vo; o.fork_s = 6.0; o.fork_sign = 'A'; o.s_end = 12; o.t_max = 40;
+    Metrics m; BranchTrace b = trace(r, o, m);
+    check("fork_false_dash_pair", !b.committed && m.reached && !m.offroad, fmt("committed=%d reached=%d modes=%s", b.committed, m.reached, b.modes.c_str()));
+  }
+  // ---------- 5. V 오인 거부: 장애물 구간 입구 노란선 (점선 미관측, 카메라 장애물 장면) ----------
+  if (want("fork_false_obstacle_entry")) {
+    Road r; r.build({{22, 0}}); Options o = vo; o.fork_s = 6.0; o.fork_sign = 0; o.hide_dash_s1 = 6.6; o.s_end = 13; o.t_max = 50;   // V 관측 구간(4.2~5.6)에는 흰 점선 미관측 -> 점선쌍 거부가 아닌 장애물 장면 거부를 시험
+    o.boxes = {{2.5, .52, .15, .15}, {2.6, -.52, .15, .15}, {6.0, 0., .15, .15}};   // world x (= station - 3): station 5.5/5.6 옆 차로, 9.0 자차 차로
+    Metrics m; BranchTrace b = trace(r, o, m);
+    check("fork_false_obstacle_entry", !b.committed && b.obstacle && m.reached && !m.collided && !m.offroad,
+          fmt("committed=%d obstacle_mission=%d reached=%d collided=%d min_clear=%.3f modes=%s", b.committed, b.obstacle, m.reached, m.collided, m.min_clear, b.modes.c_str()));
+  }
+  // ---------- 6. 장애물 미션 진입: 카메라 obstacle 이 LiDAR 군집과 매칭될 때만 (매칭 안 되면 정지 대기) ----------
+  if (want("obstacle_unmatched_camera")) {
+    Road r; r.build({{16, 0}}); Options o = vo; o.boxes = {{4.0, 0., .15, .15}}; o.obstacle_det_dy = .80; o.s_end = 10; o.t_max = 30;   // station 7.0
+    Metrics m; BranchTrace b = trace(r, o, m);
+    check("obstacle_unmatched_camera", !b.obstacle && !m.collided && !m.reached && m.stopped_t > 0,
+          fmt("obstacle_mission=%d collided=%d min_clear=%.3f stopped=%d last=%s", b.obstacle, m.collided, m.min_clear, m.stopped_t > 0, b.last_reason.c_str()));
+  }
+  // ---------- 7. 갈림길 종료 후 다음 미션 진입 (연쇄 실패 방지): 합류 후 단일 차로 장애물 -> 장애물 미션 진입, 회피 불가 시 정지 ----------
+  if (want("branch_then_obstacle")) {
+    Road r = branch_road(); Options o = vo; o.fork_s = r.apex_s(); o.fork_sign = 'A'; o.s_end = r.merge_s() + 6; o.t_max = 60;
+    o.boxes = {{r.merge_s() + 2.5 - 3, 0., .15, .15}};
+    Metrics m; BranchTrace b = trace(r, o, m);
+    check("branch_then_obstacle", b.committed && b.exited && b.obstacle && !m.collided && !m.offroad && m.stopped_t > 0,
+          fmt("committed=%d exited=%d obstacle_mission=%d collided=%d min_clear=%.3f stopped=%d", b.committed, b.exited, b.obstacle, m.collided, m.min_clear, m.stopped_t > 0));
+  }
+#ifdef HAVE_FORK
+  // ---------- 8. 단위: 점선쌍 / 장애물 장면 / 카메라-LiDAR 매칭 ----------
+  {
+    auto seg = [](double y, double x0 = .5, double x1 = 1.6) { Polyline p; for (double x = x0; x <= x1; x += .02) p.push_back({x, y}); return p; };
+    std::vector<ObservedLine> three{{'Y', seg(.78)}, {'D', seg(.26)}, {'D', seg(-.26)}, {'Y', seg(-.78)}};
+    std::vector<ObservedLine> one{{'Y', seg(.26)}, {'Y', seg(-.26)}};
+    std::vector<ObservedLine> skew{{'D', seg(.26)}, {'D', [] { Polyline p; for (double x = .5; x <= 1.6; x += .02) p.push_back({x, -.26 - .3 * (x - .5)}); return p; }()}};
+    check("unit: dash pair (3-lane road)", dash_pair(three, .52));
+    check("unit: no dash pair (yellow only)", !dash_pair(one, .52));
+    check("unit: no dash pair (non-parallel)", !dash_pair(skew, .52));
+    std::vector<Detection> d1{{"obstacle", .8, 1.0, .1, 0}}, d2{{"obstacle", .8, 2.0, .5, 0}, {"obstacle", .8, 2.4, -.5, 0}}, d3{{"obstacle", .5, 1.0, .1, 0}}, d4{{"obstacle", .8, 2.0, .5, 0}};
+    check("unit: obstacle scene (near)", obstacle_scene(d1, 0, .3));
+    check("unit: obstacle scene (two boxes)", obstacle_scene(d2, 0, .3));
+    check("unit: no scene (low conf)", !obstacle_scene(d3, 0, .3));
+    check("unit: no scene (single far)", !obstacle_scene(d4, 0, .3));
+    Polyline pts; for (double y = -.08; y <= .08; y += .02) pts.push_back({1.0, y});   // 군집 1 (x 1.0)
+    for (double y = .52; y <= .66; y += .02) pts.push_back({1.05, y});                  // 군집 2 (x 1.05, y .59)
+    std::vector<Detection> m1{{"obstacle", .8, 1.05, .02, 0}}, m2{{"obstacle", .8, 1.0, .30, 0}}, m3{{"obstacle", .8, 2.5, 1.5, 0}}, m4{{"obstacle", .8, 1.0, 0, 0}, {"A_way", .9, 1.0, 0, 0}};
+    check("unit: match unique cluster", obstacle_match(pts, m1, .06, .30).matched == 1);
+    check("unit: ambiguous between clusters", obstacle_match(pts, m2, .06, .30).matched == 0);
+    check("unit: no cluster near detection", obstacle_match(pts, m3, .06, .30).matched == 0);
+    check("unit: sign competing for cluster", obstacle_match(pts, m4, .06, .30).matched == 0);
+  }
+#endif
+  std::printf("TOTAL FAIL = %d\n", fails);
+  return fails ? 1 : 0;
+}

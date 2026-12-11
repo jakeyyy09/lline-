@@ -80,7 +80,7 @@ class ConeMission : public PathMission {   // 라바콘 통로 (카메라 승인
   bool corridor_ = false, exit_ = false; int passed0_ = 0; double clear_odo_ = kNaN, odo0_ = 0, block_ = -1e18;
 };
 
-class BranchMission : public PathMission {   // 갈림길: 표지판 방향 + V(갈림) 확인 후 선택 방향 경계선 추종
+class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A/B 방향 판단 분리 -> 둘 다 확정되면 선택 방향 경계선 추종
  public:
   explicit BranchMission(const DriveConfig& c);
   const char* name() const override { return "BRANCH"; }
@@ -89,19 +89,23 @@ class BranchMission : public PathMission {   // 갈림길: 표지판 방향 + V(
   void perceive(const PlanContext&, MissionBoard&) override;
   void observe(const PlanContext&, MissionBoard&) override;
   bool trigger(const PlanContext&, const MissionBoard&) const override;
-  const char* entry_reason() const override { return "fork_seen"; }
+  const char* entry_reason() const override { return "fork_and_sign"; }
   void enter(const PlanContext&, MissionBoard&) override;
-  int lock() const override { return phase_ == "armed" || phase_ == "approach" ? 0 : 3; }
   MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
   void annotate(const PlanContext&, const MissionBoard&, MissionPlan&) const override;
+  void advise_idle(const PlanContext&, const MissionBoard&, MissionPlan&) const override;   // V 접근 감속 / 방향 미확인 정지·재탐색
   std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override;
-  void start_armed() { phase_ = "armed"; choice_ = c_.mission.branch_default; }
  private:
-  void commit(const PlanContext&);
-  const DriveConfig& c_; std::string phase_ = "armed";
-  char choice_ = 0; std::string choice_why_; int fork_cnt_ = 0; double cool_ = -1e18; bool fork_ready_ = false;
-  double commit_odo_ = 0, exit_odo_ = 0; int pair_n_ = 0; bool exit_ = false;
+  void forget_fork() { fork_n_ = 0; apex_odo_ = kNaN; }
+  const DriveConfig& c_; std::string phase_ = "committed";
+  // 방향 판단 (A/B 표지판만, 기본 방향 없음)
+  char choice_ = 0; std::string choice_why_;
+  // V 판단 (V 관측 + 거부: 점선쌍 3차로 / 카메라 장애물 장면 / 카메라-LiDAR 장애물 매칭 / 차로 막힘)
+  int fork_n_ = 0; double apex_odo_ = kNaN; std::string veto_; double veto_t_ = -1e18, veto_odo_ = 0;
+  double rejected_apex_ = kNaN;   // 거부된 V 꼭짓점(odo): 같은 꼭짓점(±.30 m)은 통과할 때까지 다시 V 로 해석하지 않음
+  double cool_ = -1e18, commit_odo_ = 0, exit_odo_ = 0; int pair_n_ = 0; bool exit_ = false;
+  bool fork_confirmed() const { return fork_n_ >= c_.mission.fork_confirm && std::isfinite(apex_odo_); }
 };
 
 class ParkingMission : public PathMission {   // 주차 표지판 -> 개루프 조향 단계 (전·후진, 안전검사는 공통)
@@ -160,6 +164,7 @@ class MissionManager {
   PathMission* provider(PathRequest r);                 // 이 경로 요청을 담당하는 미션 (Parking/None: nullptr)
  private:
   void apply_start_state();
+  void sense_obstacles(const PlanContext& c);   // 새 표지판 프레임: 카메라 장애물 장면 + 카메라-LiDAR 매칭 -> MissionBoard
   void switch_to(PathMission* m, const PlanContext& c, const std::string& why, bool call_enter = true);
   const DriveConfig& c_; MissionBoard board_;
   LaneFollowMission lane_; ObstacleMission obstacle_; ConeMission cones_; BranchMission branch_; ParkingMission parking_; DoneMission done_;

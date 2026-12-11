@@ -1,5 +1,6 @@
 // 경로 미션: LaneFollow / Obstacle / Cones / Branch / Parking. (R2-A 동작 그대로 이관)
 #include <cstring>
+#include "tt02_core/fork.hpp"
 #include "tt02_core/g2_join.hpp"
 #include "tt02_core/missions.hpp"
 
@@ -59,10 +60,8 @@ void LaneFollowMission::finalize(const PlanContext& c, const ActivePath& next, M
 // ================= Obstacle =================
 ObstacleMission::ObstacleMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; }
 void ObstacleMission::reset() { gen_.reset(); done_ = false; obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = -1e18; }
-void ObstacleMission::observe(const PlanContext& c, MissionBoard&) {   // YOLO obstacle 기억 (LiDAR 막힘과 함께 진입 조건)
-  const MissionConfig& m = c_.mission; bool seen = false;
-  if (c.new_signs) for (auto& d : c.new_signs->dets) if (has_cls(m.obstacle_cues, d.cls) && d.conf >= m.obstacle_min_conf && c.t - d.t <= m.det_max_age_s) seen = true;
-  if (seen && c.t >= block_t_) { obs_odo_ = c.odo; obs_t_ = c.t; }
+void ObstacleMission::observe(const PlanContext& c, MissionBoard& b) {   // 카메라 obstacle 이 LiDAR 군집과 유일 매칭될 때만 기억 (LiDAR 막힘과 함께 진입 조건)
+  if (b.obstacle_matched > 0 && c.t >= block_t_) { obs_odo_ = c.odo; obs_t_ = c.t; }
 }
 bool ObstacleMission::confirmed(const PlanContext& c) const {
   const MissionConfig& m = c_.mission;
@@ -157,7 +156,8 @@ std::optional<ActivePath> ConeMission::propose(const PlanContext& c, const Missi
 
 // ================= Branch =================
 BranchMission::BranchMission(const DriveConfig& c) : c_(c) {}
-void BranchMission::reset() { phase_ = "armed"; choice_ = 0; choice_why_.clear(); fork_cnt_ = 0; cool_ = -1e18; fork_ready_ = false; commit_odo_ = exit_odo_ = 0; pair_n_ = 0; exit_ = false; }
+void BranchMission::reset() { phase_ = "committed"; choice_ = 0; choice_why_.clear(); forget_fork(); veto_.clear(); veto_t_ = -1e18; veto_odo_ = 0; rejected_apex_ = kNaN;
+  cool_ = -1e18; commit_odo_ = exit_odo_ = 0; pair_n_ = 0; exit_ = false; }
 void BranchMission::perceive(const PlanContext& c, MissionBoard&) {
   // 종료 판정: 진입 후 branch_min_m 이상 + 정상 차로쌍(간격 = 차로폭 ±0.08 m) 3프레임, 또는 branch_max_m 초과
   exit_ = false;
@@ -177,34 +177,57 @@ void BranchMission::perceive(const PlanContext& c, MissionBoard&) {
 }
 void BranchMission::observe(const PlanContext& c, MissionBoard& b) {
   const MissionConfig& m = c_.mission; const bool self = is_active(b, "BRANCH");
+  // 1) 방향: A/B 표지판만. A·B 동시 확인이면 새 선택 안 함. 진입 후에는 변경 안 함
   std::string sa = b.cues.which(m.sign_a), sb = b.cues.which(m.sign_b);
-  std::string sign = (!sa.empty() && !sb.empty()) ? "" : (!sa.empty() ? sa : sb);   // A/B 충돌 시 새 선택 금지
-  if (!sign.empty() && c.odo >= cool_ && !(self && (phase_ == "committed" || phase_ == "exit"))) {
+  std::string sign = (!sa.empty() && !sb.empty()) ? "" : (!sa.empty() ? sa : sb);
+  if (!sign.empty() && c.odo >= cool_ && !self) {
     char nw = has_cls(m.sign_a, sign) ? 'A' : 'B';
-    if (nw != choice_ || choice_why_.empty()) { choice_ = nw; choice_why_ = det_str(b.cues.dets(), {sign}); if (choice_why_.empty()) choice_why_ = sign; fork_cnt_ = 0; }
+    if (nw != choice_) { choice_ = nw; choice_why_ = det_str(b.cues.dets(), {sign}); if (choice_why_.empty()) choice_why_ = sign; }
   }
-  bool has_choice = choice_ && !choice_why_.empty();
-  bool armed_mode = c.odo >= cool_ && (is_active(b, "LANE") || self);
-  double fork_x = c.new_lane ? c.new_lane->fork_x : kNaN;
-  if (!armed_mode || c.road->blocked) fork_cnt_ = 0;
-  else if (c.new_lane) fork_cnt_ = std::isfinite(fork_x) ? fork_cnt_ + 1 : 0;
-  bool fork_ok = armed_mode && std::isfinite(fork_x) && fork_cnt_ >= m.fork_confirm;
-  // 표지판 누락 대응: V 가 확정되면 기본 방향 사용 (기록에 default_no_sign 표시)
-  if (fork_ok && !has_choice && m.branch_fallback_default) { choice_ = m.branch_default; choice_why_ = "default_no_sign"; has_choice = true; }
-  fork_ready_ = fork_ok && has_choice && c.last_lane && (c.last_lane->has_left || c.last_lane->has_right);
+  // 2) V: 기본 주행 중에만 감시. 거부 조건은 V 관측과 독립 (갈림길이 아닌 형상을 V 로 해석하지 않음)
+  if (self) return;
+  if (c.odo < cool_ || !is_active(b, "LANE")) { forget_fork(); return; }
+  std::string veto;
+  if (b.obstacle_scene) veto = "obstacle_scene";
+  else if (b.obstacle_matched > 0) veto = "obstacle_match";
+  if (!veto.empty()) { veto_t_ = c.t; veto_odo_ = c.odo; veto_ = veto; }
+  const bool veto_mem = c.t - veto_t_ <= m.branch_veto_s && std::abs(c.odo - veto_odo_) <= m.branch_veto_m;
+  if (std::isfinite(rejected_apex_) && c.odo > rejected_apex_ + .5) rejected_apex_ = kNaN;
+  if (!c.new_lane) return;
+  const LaneFrame& f = *c.new_lane; const double apex = f.odo + f.fork_x;
+  const bool same_rejected = std::isfinite(apex) && std::isfinite(rejected_apex_) && std::abs(apex - rejected_apex_) <= .30;
+  const char* now_veto = c.road->blocked ? "lane_blocked" : veto_mem ? veto_.c_str() : same_rejected ? "same_apex_rejected"
+                         : (std::isfinite(f.fork_x) && dash_pair(f.observed, c_.lane_width)) ? "dash_pair" : nullptr;
+  if (now_veto) {
+    if (std::isfinite(apex)) { if (!same_rejected) b.reason = std::string("fork_rejected:") + now_veto; rejected_apex_ = apex; }
+    forget_fork(); return;
+  }
+  if (std::isfinite(f.fork_x)) { ++fork_n_; apex_odo_ = apex; }
+  else if (!fork_confirmed() || c.odo > apex_odo_ + .5) forget_fork();   // 확정 V 는 꼭짓점이 시야(BEV 0.45 m) 밖으로 가까워져도 꼭짓점 통과 전까지 유지
 }
-bool BranchMission::trigger(const PlanContext& c, const MissionBoard&) const { return fork_ready_ && !c.road->blocked; }
-void BranchMission::commit(const PlanContext& c) { phase_ = "committed"; commit_odo_ = c.odo; pair_n_ = 0; }
-void BranchMission::enter(const PlanContext& c, MissionBoard&) { exit_odo_ = c.odo; commit(c); }
+bool BranchMission::trigger(const PlanContext& c, const MissionBoard&) const {
+  return fork_confirmed() && choice_ && c.last_lane && (c.last_lane->has_left || c.last_lane->has_right) && !c.road->blocked;
+}
+void BranchMission::enter(const PlanContext& c, MissionBoard& b) {
+  phase_ = "committed"; commit_odo_ = c.odo; pair_n_ = 0; forget_fork();
+  b.reason = std::string("fork_and_sign ") + choice_ + " " + choice_why_;
+}
 void BranchMission::annotate(const PlanContext&, const MissionBoard&, MissionPlan& p) const {
   p.branch_side = choice_ ? (((choice_ == 'A') == c_.mission.branch_a_left) ? 1 : -1) : 0;
 }
+void BranchMission::advise_idle(const PlanContext& c, const MissionBoard&, MissionPlan& p) const {
+  const MissionConfig& m = c_.mission;
+  if (fork_n_ <= 0) return;
+  cap(p, m.v_branch, "branch_approach");
+  if (!fork_confirmed() || choice_) return;
+  // 방향 미확인: 임의 선택 없이 감속 접근 -> 꼭짓점 앞 정지 -> 정지 상태에서 표지판 재탐색 (확인되면 trigger 로 진입)
+  cap(p, m.v_branch_search, "branch_no_sign");
+  StopTarget st{true, apex_odo_ - m.front_x - m.branch_stop_gap, m.v_branch_search, false, "branch_no_sign"};
+  if (st.stop_odo - c.odo <= m.stop_coast_m) { st.hold = true; p.hold_brake = c.speed <= m.stopped_speed; }
+  stop_at(p, st); p.info = "branch: fork confirmed, waiting A/B sign";
+}
 MissionResult BranchMission::update(const PlanContext& c, MissionBoard& b, MissionPlan& p) {
   const MissionConfig& m = c_.mission;
-  if (phase_ == "armed" || phase_ == "approach") {
-    p.path = PathRequest::Lane; phase_ = (c.new_lane && std::isfinite(c.new_lane->fork_x)) ? "approach" : "armed";
-    if (fork_ready_ && !c.road->blocked) { commit(c); b.reason = "fork_seen"; }
-  }
   if (phase_ == "committed") {
     p.path = PathRequest::Branch; cap(p, m.v_branch, "branch");
     if (exit_) { phase_ = "exit"; exit_odo_ = c.odo; b.reason = "branch_merge"; }
@@ -212,7 +235,7 @@ MissionResult BranchMission::update(const PlanContext& c, MissionBoard& b, Missi
   if (phase_ == "exit") {
     p.path = PathRequest::Lane; cap(p, m.v_branch, "branch_exit");
     if (c.odo - exit_odo_ >= .30) {
-      cool_ = c.odo + m.branch_cooldown_m; choice_ = 0; choice_why_.clear(); b.cues.drop(cat_cls(m.sign_a, m.sign_b)); phase_ = "armed";
+      cool_ = c.odo + m.branch_cooldown_m; choice_ = 0; choice_why_.clear(); b.cues.drop(cat_cls(m.sign_a, m.sign_b)); phase_ = "committed";
       return {MissionNext::Lane, "branch_done"};
     }
   }

@@ -119,6 +119,8 @@ struct MissionBoard {
   const char* active = "LANE";        // 활성 경로 미션 이름
   bool cone_corridor = false;         // 라바콘 통로 기하 관측 중 (장애물 미션 진입 억제)
   bool stop_pending = false;          // 정지선 미션 진행 중 (서행 종료선 판정 보류)
+  // 이번 주기 새 표지판 프레임 기준 (없으면 false/0): 카메라 obstacle 장면, LiDAR 군집과 유일 매칭된 obstacle 수
+  bool obstacle_scene = false; int obstacle_matched = 0;
   PlanTelemetry* tel = nullptr;
 };
 

@@ -77,8 +77,7 @@ class DriveNode : public rclcpp::Node {
     m.stop_line_fwd_m = d("stop_line_fwd_m", m.stop_line_fwd_m); m.stop_line_relock_m = d("stop_line_relock_m", m.stop_line_relock_m); m.stop_line_relock_tol = d("stop_line_relock_tol", m.stop_line_relock_tol);
     m.stop_line_relock_n = declare_parameter<int>("stop_line_relock_n", m.stop_line_relock_n); m.stop_arm_max_m = d("stop_arm_max_m", m.stop_arm_max_m);
     m.stop_cooldown_m = d("stop_cooldown_m", m.stop_cooldown_m); m.crosswalk_wait_s = d("crosswalk_wait_s", m.crosswalk_wait_s); m.light_check_s = d("light_check_s", m.light_check_s);
-    m.branch_fallback_default = declare_parameter<bool>("branch_fallback_default", m.branch_fallback_default);
-    m.branch_default = declare_parameter<std::string>("branch_default", "A")[0]; m.branch_a_left = declare_parameter<std::string>("branch_a_side", "left") == "left";
+    m.branch_a_left = declare_parameter<std::string>("branch_a_side", "left") == "left";
     m.obstacle_min_conf = d("obstacle_min_conf", m.obstacle_min_conf); m.parking_trigger_x = d("parking_trigger_x", m.parking_trigger_x);
     auto steps = declare_parameter<std::vector<double>>("parking_steps_flat", std::vector<double>{});   // [steer_us, speed, dist] * N
     for (size_t i = 0; i + 2 < steps.size(); i += 3) m.parking_steps.push_back({steps[i], steps[i + 1], steps[i + 2]});
@@ -103,6 +102,9 @@ class DriveNode : public rclcpp::Node {
     m.obstacle_mem_s = d("obstacle_mem_s", m.obstacle_mem_s); m.obstacle_mem_m = d("obstacle_mem_m", m.obstacle_mem_m); m.obstacle_retry_s = d("obstacle_retry_s", m.obstacle_retry_s);
     m.cone_trigger_x = d("cone_trigger_x", m.cone_trigger_x); m.cone_trigger_y = d("cone_trigger_y", m.cone_trigger_y); m.cone_search_max_m = d("cone_search_max_m", m.cone_search_max_m);
     m.cone_retry_m = d("cone_retry_m", m.cone_retry_m); m.cone_stuck_s = d("cone_stuck_s", m.cone_stuck_s); m.branch_cooldown_m = d("branch_cooldown_m", m.branch_cooldown_m);
+    m.v_branch_search = d("v_branch_search", m.v_branch_search); m.branch_stop_gap = d("branch_stop_gap", m.branch_stop_gap);
+    m.branch_veto_s = d("branch_veto_s", m.branch_veto_s); m.branch_veto_m = d("branch_veto_m", m.branch_veto_m);
+    m.obstacle_match_conf = d("obstacle_match_conf", m.obstacle_match_conf); m.obstacle_link = d("obstacle_link", m.obstacle_link);
     m.rear_x = d("rear_x", m.rear_x);
     c.obstacle_stop_gap = d("obstacle_stop_gap", c.obstacle_stop_gap);
     c.branch_min_m = d("branch_min_m", c.branch_min_m); c.branch_max_m = d("branch_max_m", c.branch_max_m);

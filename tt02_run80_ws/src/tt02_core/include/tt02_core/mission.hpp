@@ -35,8 +35,11 @@ struct MissionConfig {
   double stop_arm_max_m = 3.0, stop_cooldown_m = 1.5, stopped_speed = .02, stopped_hold_s = .3, light_check_s = 1.5, crosswalk_wait_s = 2.0;
   double emergency_margin_m = .08;
   // path missions
-  int fork_confirm = 2; double branch_cooldown_m = 3.0; char branch_default = 'A'; bool branch_a_left = true;
-  bool branch_fallback_default = true;   // Run80: A/B 표지판 누락 시 V 확인되면 기본 방향으로 진행 (연쇄 실패 방지)
+  int fork_confirm = 2; double branch_cooldown_m = 3.0; bool branch_a_left = true;   // 기본 방향 없음 (A/B 표지판으로만 결정)
+  double v_branch_search = .15;    // [가정] V 확인·방향 미확인 시 접근 속도 [m/s]
+  double branch_stop_gap = .60;    // [가정] 방향 미확인 시 앞범퍼 ~ V 꼭짓점 정지 여유 [m]: 정지 후 양쪽 차로 모두 진입 가능한 거리 (합성 시험 기준)
+  double branch_veto_s = .65, branch_veto_m = .35;   // V 거부(장애물 장면·매칭) 유지 시간 [s]·거리 [m] (Run78A guard74)
+  double obstacle_match_conf = .30, obstacle_link = .06;   // 카메라-LiDAR 매칭 obstacle 최소 신뢰도, 스캔 군집 연결 거리 [m] (Run78A fusion40)
   double cone_trigger_x = 1.2, cone_trigger_y = .7, cone_search_max_m = 3.0, cone_retry_m = 1.0, cone_stuck_s = 3.0;
   double obstacle_min_conf = .3, obstacle_mem_s = 2.0, obstacle_mem_m = 3.0, obstacle_retry_s = 1.0;
   double parking_trigger_x = .6, parking_front_stop_m = .12;
@@ -104,4 +107,6 @@ inline bool has_cls(const std::vector<std::string>& v, const std::string& s) { f
 inline std::vector<std::string> cat_cls(std::vector<std::string> a, const std::vector<std::string>& b) { a.insert(a.end(), b.begin(), b.end()); return a; }
 std::string det_str(const std::vector<Detection>& ds, const std::vector<std::string>& cls);   // 최고 신뢰도 검출 기록 문자열
 inline void cap(MissionPlan& p, double v, const char* src) { if (v < p.v_cap) { p.v_cap = v; p.cap_source = src; } }
+// 정지 목표 병합: 이미 더 가까운 정지 목표가 있으면 유지 (여러 미션이 동시에 정지를 요구할 때 가장 먼저 서는 쪽)
+inline void stop_at(MissionPlan& p, const StopTarget& s) { if (!p.stop.active || s.stop_odo < p.stop.stop_odo) p.stop = s; }
 }  // namespace tt02

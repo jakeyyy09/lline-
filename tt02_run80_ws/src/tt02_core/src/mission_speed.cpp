@@ -81,10 +81,11 @@ void StopLineMission::update(const PlanContext& c, MissionBoard& b, MissionPlan&
   }
   if (mode_ == "STOPPING") {
     double stop_odo = trk_.station() - trk_.front - trk_.margin;   // 후륜축 odo 정지 목표
-    p.stop = {true, stop_odo, std::max(m.stop_approach_v, m.v_creep), false, "stop_line"};
+    StopTarget st{true, stop_odo, std::max(m.stop_approach_v, m.v_creep), false, "stop_line"};
     double rem = stop_odo - odo;
     // 정지 판정: 정지선 근처(잔여 <= coast + 관측 전진허용 fwd)에서 실제로 멈춤. 속도계획기 래치와 같은 기준 사용
-    if (rem <= m.stop_coast_m) p.stop.hold = true;
+    if (rem <= m.stop_coast_m) st.hold = true;
+    stop_at(p, st);
     if (rem <= m.stop_coast_m + m.stop_line_fwd_m) {
       if (c.speed <= m.stopped_speed) {
         if (!std::isfinite(stopped_t_)) stopped_t_ = t;
@@ -97,7 +98,7 @@ void StopLineMission::update(const PlanContext& c, MissionBoard& b, MissionPlan&
     set("NONE", why); cool_ = odo + m.stop_cooldown_m; trk_.reset(); stopped_t_ = kNaN; light_seen_ = false;
     b.cues.drop(cat_cls(m.crosswalk_cues, m.light_cues));
   };
-  auto hold = [&] { p.stop = {true, odo, 0, true, "stop_wait"}; p.hold_brake = true; cap(p, 0, "stop_wait"); };
+  auto hold = [&] { stop_at(p, {true, odo, 0, true, "stop_wait"}); p.hold_brake = true; cap(p, 0, "stop_wait"); };
   if (mode_ == "CHECK") {
     if (light_seen_) set("WAIT_LIGHT", "light_seen");
     else if (t - t_stop_ >= m.light_check_s) set("WAIT_CROSS", "no_light");

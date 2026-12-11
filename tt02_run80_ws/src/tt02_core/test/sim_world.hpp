@@ -23,6 +23,22 @@ struct Road {
     return {c[i].x - std::sin(h[i]) * d, c[i].y + std::cos(h[i]) * d};
   }
   Projection proj(Vec2 q) const { return project(c, q); }
+  // 분기·합류 (A=좌 차로, B=우 차로): 단일 차로 도로(lanes {0}, edge .26)에서 사용. br_off(s) = 각 차로 중심 횡위치 크기.
+  // br_s0 부터 br_div 동안 0 -> br_D 로 벌어짐(부드러운 3차 보간), br_par 유지, br_conv 동안 0 으로 합류.
+  // 두 차로 안쪽 노란선(V)은 br_off >= .26 인 구간에만 존재. 꼭짓점(apex) = 벌어지는 구간에서 br_off = .26 인 지점 (중심선 위).
+  double br_s0 = -1, br_div = 1.6, br_par = 2.0, br_conv = 1.6, br_D = .45;
+  bool branch() const { return br_s0 >= 0; }
+  double br_off(double st) const {
+    if (!branch()) return 0;
+    auto ss = [](double u) { u = clip(u, 0., 1.); return u * u * (3 - 2 * u); };
+    double u = st - br_s0;
+    if (u <= 0) return 0;
+    if (u < br_div) return br_D * ss(u / br_div);
+    u -= br_div; if (u < br_par) return br_D;
+    u -= br_par; return br_D * (1 - ss(u / br_conv));
+  }
+  double apex_s() const { for (double st = br_s0; st < br_s0 + br_div; st += .005) if (br_off(st) >= .26) return st; return kNaN; }
+  double merge_s() const { for (double st = br_s0 + br_div + br_par; st < br_s0 + br_div + br_par + br_conv; st += .005) if (br_off(st) < .26) return st; return kNaN; }
 };
 
 struct Options {
@@ -33,7 +49,10 @@ struct Options {
   double lane_drop_t0 = 1e9, lane_drop_t1 = -1;          // 차선 인식 공백 구간
   double inner_hide_s0 = 1e9, inner_hide_s1 = -1;        // 이 station 구간에서 차선 경계 관측 가림 (코너 blind)
   double crosswalk_s = -1;                               // 정지선 위치 (중심선 station)
-  double fork_s = -1;                                    // V(갈림) 꼭짓점 station (표지판 A_way 동반) - 상태머신 흐름 시험용
+  double fork_s = -1;                                    // V(갈림) 꼭짓점 station (표지판 동반). 분기 도로는 road.apex_s()
+  char fork_sign = 'A'; double sign_t0 = 0, sign_ds = -.6;   // 갈림길 표지판 'A'/'B'/0(없음), 이 시각 이후에만 검출, 위치 = fork_s + sign_ds
+  double obstacle_det_dy = 0;                            // 카메라 obstacle 지면점 횡오차 [m] (투영 오차·오검출 모사)
+  double hide_dash_s1 = -1;                              // 이 station 전까지 흰 점선 관측 없음 (장애물 구간 입구: 점선 미관측)
   double coast_brake = .9, coast_neutral = .5;
   double t_max = 40, s_end = 1e9; bool verbose = false; double y0 = 0; bool cone_cam = true;   // false: 카메라 cone 검출 누락
   std::vector<Box> boxes; double popup_t = -1; Box popup{};   // 갑자기 나타나는 장애물
@@ -82,16 +101,41 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         LaneFrame f; f.stamp = t; f.pose = pose; f.odo = car.odo; f.pose_ok = true; f.seq = ++seq;
         Projection pv = road.proj({pose.x, pose.y}); double bd = kInf, ego = 0;
         for (double l : road.lanes) if (std::abs(pv.lateral - l) < bd) { bd = std::abs(pv.lateral - l); ego = l; }
-        auto line = [&](double d) { Polyline out; for (double st = pv.station - .2; st < pv.station + 2.6; st += .02) { Vec2 q = pose.to_local(road.at(st, d)); if (q.x >= .45 && q.x <= 1.8 && std::abs(q.y) <= 1.03) out.push_back(q); } return out; };
-        f.center = line(ego);
+        // d(st): 횡위치 함수, ok(st): 그 station 에 선이 실제로 있는지
+        auto line_f = [&](std::function<double(double)> d, std::function<bool(double)> ok) { Polyline out;
+          for (double st = pv.station - .2; st < pv.station + 2.6; st += .02) { if (!ok(st)) continue; Vec2 q = pose.to_local(road.at(st, d(st)));
+            if (q.x >= .45 && q.x <= 1.8 && std::abs(q.y) <= 1.03) out.push_back(q); } return out; };
+        auto all = [](double) { return true; };
+        auto line = [&](double d) { return line_f([d](double) { return d; }, all); };
         bool hide = pv.station >= o.inner_hide_s0 && pv.station <= o.inner_hide_s1;
-        f.left = line(ego + .26); f.right = line(ego - .26);
-        f.has_left = f.left.size() >= 8 && !(hide && true); f.has_right = f.right.size() >= 8;
+        if (!road.branch()) {
+          f.center = line(ego);
+          f.left = line(ego + .26); f.right = line(ego - .26);
+          for (double d : {.78, .26, -.26, -.78}) { Polyline l = line(d); bool dash = std::abs(d) < .5;
+            if (l.size() >= 8 && !hide && !(dash && pv.station < o.hide_dash_s1)) f.observed.push_back({dash ? 'D' : 'Y', l}); }
+        } else {   // 분기 도로: 꼭짓점 전·합류 후 = 넓어진 단일 차로, 두 차로 구간 = 자차가 있는 차로(A/B)
+          const double off = road.br_off(pv.station), apex = road.apex_s();
+          auto vline = [&](double st) { return road.br_off(st) >= .26; };
+          auto Ao = [&](double st) { return road.br_off(st) + .26; }; auto Ai = [&](double st) { return road.br_off(st) - .26; };
+          auto Bo = [&](double st) { return -road.br_off(st) - .26; }; auto Bi = [&](double st) { return -road.br_off(st) + .26; };
+          if (off >= .26) {
+            const bool a = pv.lateral >= 0;
+            f.center = line_f([&](double st) { return a ? road.br_off(st) : -road.br_off(st); }, all);
+            f.left = a ? line_f(Ao, all) : line_f(Bi, vline); f.right = a ? line_f(Ai, vline) : line_f(Bo, all);
+          } else {
+            f.center = line_f([](double) { return 0.; }, [&](double st) { return !(st >= apex && vline(st)); });   // 중심선은 V 꼭짓점에서 끝남
+            f.left = line_f(Ao, all); f.right = line_f(Bo, all);
+          }
+          { Polyline l = line_f(Ao, all); if (l.size() >= 8) f.observed.push_back({'Y', l}); }
+          { Polyline l = line_f(Bo, all); if (l.size() >= 8) f.observed.push_back({'Y', l}); }
+          { Polyline l = line_f(Ai, vline); if (l.size() >= 8) f.observed.push_back({'Y', l}); }
+          { Polyline l = line_f(Bi, vline); if (l.size() >= 8) f.observed.push_back({'Y', l}); }
+        }
+        f.has_left = f.left.size() >= 8; f.has_right = f.right.size() >= 8;
         if (hide) { f.has_left = false; f.has_right = false; }
-        for (double d : {.78, .26, -.26, -.78}) { Polyline l = line(d); if (l.size() >= 8 && !hide) f.observed.push_back({std::abs(d) > .5 ? 'Y' : 'D', l}); }
-        if (o.fork_s > 0) { Vec2 q = pose.to_local(road.at(o.fork_s, ego)); if (q.x >= .45 && q.x <= 1.8) f.fork_x = q.x; }
+        if (o.fork_s > 0 && pv.station < o.fork_s) { Vec2 q = pose.to_local(road.at(o.fork_s, road.branch() ? 0. : ego)); if (q.x >= .45 && q.x <= 1.8) f.fork_x = q.x; }
         if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s, ego)); if (q.x >= .45 && q.x <= 1.8) { static std::mt19937 rng(7); std::normal_distribution<double> n(0, .01); f.stop_line_x = q.x + n(rng); } }
-        if (f.center.size() >= 8) lanes.push_back({t + o.lane_latency, f});
+        if (f.center.size() >= 8 || f.has_left || f.has_right) lanes.push_back({t + o.lane_latency, f});   // 중심선이 끊겨도(V 꼭짓점) 경계선 관측이면 게시
       }
     }
     for (auto itl = lanes.begin(); itl != lanes.end();) { if (itl->avail <= t) { core.on_lane(itl->f); itl = lanes.erase(itl); } else ++itl; }
@@ -116,8 +160,8 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
       next_sign += .1; SignFrame sf; sf.stamp = t; sf.seq = ++sseq;
       for (auto& b : boxes) {
         if (b.cone) { if (!o.cone_cam) continue; Vec2 q = pose.to_local({b.cx, b.cy}); if (q.x > .30 && q.x < 2.5 && std::abs(q.y) < 1.0) sf.dets.push_back({"cone", .8, q.x, q.y, t}); continue; }
-        Vec2 q = pose.to_local({b.cx - b.lx / 2, b.cy}); if (q.x > .45 && q.x < 1.8 && std::abs(q.y) < .9) sf.dets.push_back({"obstacle", .8, q.x, q.y, t}); }
-      if (o.fork_s > 0) { Vec2 q = pose.to_local(road.at(o.fork_s - .6, 0)); if (q.x > .3 && q.x <= .9 && std::abs(q.y) < .7) sf.dets.push_back({"A_way", .9, q.x, q.y, t}); }
+        Vec2 q = pose.to_local({b.cx - b.lx / 2, b.cy + o.obstacle_det_dy}); if (q.x > .45 && q.x < 1.8 && std::abs(q.y) < .9) sf.dets.push_back({"obstacle", .8, q.x, q.y, t}); }
+      if (o.fork_s > 0 && o.fork_sign && t >= o.sign_t0) { Vec2 q = pose.to_local(road.at(o.fork_s + o.sign_ds, 0)); if (q.x > .3 && q.x <= .9 && std::abs(q.y) < .7) sf.dets.push_back({o.fork_sign == 'A' ? "A_way" : "B_way", .9, q.x, q.y, t}); }
       if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s + .25, 0)); if (q.x > 0 && q.x <= 1.25 && std::abs(q.y) < .35) sf.dets.push_back({"crosswalk", .9, q.x, q.y, t}); }
       core.on_signs(sf);
     }
@@ -139,8 +183,10 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     for (auto& b : boxes) { double c = body_clear(pose, b); M.min_clear = std::min(M.min_clear, c); if (c <= 0) M.collided = true; }
     Projection pr = road.proj({pose.x, pose.y});
     double bd = kInf; for (double l : road.lanes) bd = std::min(bd, std::abs(pr.lateral - l));
+    if (road.branch()) { double off = road.br_off(pr.station); bd = std::min({std::abs(pr.lateral), std::abs(pr.lateral - off), std::abs(pr.lateral + off)});
+      if (std::abs(pr.lateral) + .09 > off + .26 + .02 || (off >= .26 && std::abs(pr.lateral) - .09 < off - .26 - .02)) M.offroad = true; }   // 바깥 경계 / V 안쪽
+    else if (std::abs(pr.lateral) + .09 > road.edge + .02) M.offroad = true;
     M.lat_err.push_back(bd);
-    if (std::abs(pr.lateral) + .09 > road.edge + .02) M.offroad = true;
     if (hook) hook(t, pt, ct, pose);
     if (o.verbose && it % 10 == 0) std::printf("t=%.2f s=%.2f d=%.3f v=%.2f k=%.2f %s/%s/%s src=%s cap=%.2f(%s) vt=%.2f(%s) safe=%s %.2f\n", t, pr.station, pr.lateral, car.v, k, pt.path_mode.c_str(), pt.speed_mode.c_str(), pt.stop_mode.c_str(), pt.source, pt.v_cap, pt.cap_source.c_str(), ct.v_target, ct.speed_source, ct.safety_reason.c_str(), ct.v_allow);
     M.last_safety = ct.safety_reason;

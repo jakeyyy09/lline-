@@ -88,7 +88,7 @@ class ConeMission : public PathMission {   // 라바콘 통로 (카메라 승인
   bool corridor_ = false, exit_ = false; int passed0_ = 0; double clear_odo_ = kNaN, odo0_ = 0, block_ = -1e18;
 };
 
-class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A/B 방향 판단 분리 -> 둘 다 확정되면 선택 방향 경계선 추종
+class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A/B 방향 판단 분리 -> 둘 다 확정되면 선택 방향 외곽선 안쪽 offset 추종 (R3.1e)
  public:
   explicit BranchMission(const DriveConfig& c);
   const char* name() const override { return "BRANCH"; }
@@ -107,9 +107,11 @@ class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A
  private:
   void forget_fork() { fork_n_ = 0; apex_odo_ = kNaN; }
   int side() const { return choice_ ? (((choice_ == 'A') == c_.mission.branch_a_left) ? 1 : -1) : 0; }
-  // (R3.1d) 분기 기준선 (f 차량좌표): V 경계선·외곽 노란선 -> pair_center / 차로폭/2 offset
-  std::optional<Polyline> branch_ref(const LaneFrame& f, int side) const;
-  // (R3.1d) 분기 경로 (현재 차량좌표): 기존 경로 + hermite_bridge + 기준선. propose 와 진입 전 검사가 같은 생성을 사용
+  // (R3.1e) 외곽선 (현재 차량좌표): 진입 후 = 추적 중인 외곽선(outer_w_), 진입 전 = 선택 방향 가장 바깥 노란선(근거리 끝점 기준)
+  std::optional<Polyline> outer_now(const PlanContext& c) const;
+  // 기준선(현재 차량좌표)에 기존 경로를 hermite_bridge 로 연결. pts 가 있으면 충돌 검사(path_blocked) 통과 경로 우선, 막힌 지점 s_first
+  std::optional<Polyline> connect_path(const PlanContext& c, Polyline ref, const Polyline* pts, double* s_first) const;
+  // (R3.1e) 분기 경로 = 외곽선 안쪽 차로폭/2 offset + 연결. propose 와 진입 전 검사가 같은 생성을 사용. 섬(V) 경계선은 사용 안 함
   std::optional<Polyline> branch_path(const PlanContext& c, const Polyline* pts, double* s_first = nullptr) const;
   // (R3.1d B안) 진입 전 생성한 분기 경로를 기준으로 기존 충돌 검사(path_blocked, blocked_ahead/blocked_half) - 매 주기 재계산
   bool branch_clear(const PlanContext& c, double* s_first = nullptr) const;
@@ -120,7 +122,9 @@ class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A
   int fork_n_ = 0; double apex_odo_ = kNaN; std::string veto_; double veto_t_ = -1e18, veto_odo_ = 0;
   double rejected_apex_ = kNaN;   // 거부된 V 꼭짓점(odo): 같은 꼭짓점(±.30 m)은 통과할 때까지 다시 V 로 해석하지 않음
   bool rejected_cam_ = false;     // (R3.1d) 그 거부가 카메라 장애물 장면·매칭 근거 -> A/B 방향 확정 시 해제
-  double cool_ = -1e18, commit_odo_ = 0, exit_odo_ = 0; int pair_n_ = 0; bool exit_ = false;
+  double cool_ = -1e18, exit_odo_ = 0; bool exit_ = false;
+  // (R3.1e) 외곽선 추적(world) / 역 V 연속 관측 수·관측 이력 / 종료 조건 동시 만족 시작 시각
+  Polyline outer_w_; bool outer_new_ = false; int rv_n_ = 0; bool rv_seen_ = false; double ok_t0_ = kNaN;
   bool fork_confirmed() const { return fork_n_ >= c_.mission.fork_confirm && std::isfinite(apex_odo_); }
 };
 

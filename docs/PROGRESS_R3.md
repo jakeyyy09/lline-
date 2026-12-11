@@ -77,3 +77,13 @@
 - 변경: 카메라 매칭 군집 기준 장애물 확인(obstacle_blocking), 분기 경로 생성 후 기존 충돌 검사로 진입 판정, 점선쌍 사이 V 꼭짓점 예외,
   V 다리·외곽선 기반 분기 기준선(pair_center / 26 cm offset) + hermite_bridge 연결, 섬 노란선이 보이는 동안 BRANCH 유지·BRANCH 중 코너 추적 미누적
 - 결과: docs/results/R3_1d_work.txt (1~5단계). ctest 10/10, 실차 기록 003813 재생에서 52.80 s B 분기 진입(기둥 이격 약 .46 m). 실차 폐루프·Jetson 미검증
+
+## R3.1e 갈림길 외곽선 추종 + 시야 기반 종료 (R3.1d 기반)
+
+- 사용자 지시: A 왼쪽 / B 오른쪽 외곽선 안쪽 26 cm offset, 진입~합류 같은 외곽선 지속 추종(위치·방향·연속성), 섬 경계선은 인식·종료 판단에만 사용,
+  BRANCH 중 원호 비활성, 종료 = 역 V 이력 + 역 V 미관측 + 정상 차선쌍(exit_pair_evidence) + 연결·충돌 검사 동시 유지, 꼭짓점 world 좌표·통과 거리 미도입,
+  branch_max_m·외곽선 유실로 코너 추종 활성화 금지, 기존 코너·회피 유지, 023723·003813 검증, A/B
+- 변경: mission_paths.cpp BranchMission(외곽선 추적·역 V 판정·종료), exit_pair_evidence 공개, branch_min_m/branch_max_m 삭제, test 깔때기 합류 시뮬·A/B 시험
+- 결과: docs/results/R3_1e_branch_outer.txt. ctest 10/10, test_branch 시나리오 16·단위 11 전부 PASS. 023723 재생 조기 종료 없음(R3.1d 52.25 s 종료 → 없음), 003813 진입 52.80 s 유지.
+  실차 합류 후 복귀·Jetson·실차 폐루프 미검증
+

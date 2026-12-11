@@ -4,6 +4,8 @@
 #include "tt02_core/fork.hpp"
 #include "tt02_core/g2_join.hpp"
 #include "tt02_core/missions.hpp"
+#include "tt02_core/corner.hpp"
+#include "tt02_core/numeric.hpp"
 
 namespace tt02 {
 namespace {
@@ -77,22 +79,85 @@ std::vector<Polyline> yellow_legs(const LaneFrame& f) {
   }
   return out;
 }
-double median_y(const Polyline& g) { std::vector<double> v; for (auto& q : g) v.push_back(q.y); std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; }
-// 외곽 노란선 = 선택 방향(s)으로 가장 바깥 노란 다리 (s*y >= .15)
-const Polyline* outer_leg(const std::vector<Polyline>& legs, int s) {
-  const Polyline* o = nullptr; for (auto& g : legs) if (!o || s * median_y(g) > s * median_y(*o)) o = &g;
-  return o && s * median_y(*o) >= .15 ? o : nullptr;
+std::vector<Polyline> legs_now(const LaneFrame& f, const Pose2& P) {   // 노란 다리 -> 현재 차량좌표
+  std::vector<Polyline> legs = yellow_legs(f); for (auto& g : legs) g = to_local(P, to_world(f.pose, g)); return legs;
 }
-// 섬 경계선 후보: 외곽선이 아닌 노란 다리 중 s*y >= -.15 이고 외곽선보다 .2 m 이상 안쪽
-bool inner_leg_ok(const Polyline& g, const Polyline* outer, int s) {
-  double m = s * median_y(g); return &g != outer && m >= -.15 && !(outer && m > s * median_y(*outer) - .2);
+// 선 양 끝 접선 연장 (back: 시작점 뒤로, fwd: 끝점 앞으로, .05 m 간격)
+Polyline extend_line(const Polyline& p, double back, double fwd) {
+  if (p.size() < 4) return p;
+  const size_t n = p.size(); Vec2 d0 = p[0] - p[3], d1 = p[n - 1] - p[n - 4]; const double l0 = norm(d0), l1 = norm(d1);
+  Polyline o;
+  if (l0 > 1e-3) for (double e = back; e > 1e-9; e -= .05) o.push_back(p[0] + d0 * (e / l0));
+  o.insert(o.end(), p.begin(), p.end());
+  if (l1 > 1e-3) for (double e = .05; e <= fwd + 1e-9; e += .05) o.push_back(p[n - 1] + d1 * (e / l1));
+  return o;
 }
-bool island_leg(const LaneFrame& f, int side, double width) {   // 선택 차로 안쪽(외곽 노란선에서 .2 ~ 차로폭+.3 m)에 섬(V·역 V) 노란선이 보이는지
-  const int s = side > 0 ? 1 : -1; std::vector<Polyline> legs = yellow_legs(f); const Polyline* o = outer_leg(legs, s);
-  if (!o) return false;
-  for (auto& g : legs) { double gap = s * (median_y(*o) - median_y(g)); if (&g != o && gap >= .2 && gap <= width + .3) return true; }
-  return false;
+// 처음 외곽선 (추적 이력 없음): 선택 방향(s) 노란 다리 중 근거리 끝점이 가장 바깥 (s*y >= .15, 길이 >= .25)
+//   근거리 끝점 기준: 합류 깔때기처럼 외곽선이 안쪽으로 꺾여도 판정 유지 (R3.1d 중앙값 기준 실패, 실차 run80_20261212_023723)
+const Polyline* fresh_outer(const std::vector<Polyline>& legs, int s) {
+  const Polyline* o = nullptr;
+  for (auto& g : legs) if (length(g) >= .25 && s * g.front().y >= .15 && (!o || s * g.front().y > s * o->front().y)) o = &g;
+  return o;
 }
+// 외곽선 추적: 예측선(직전 외곽선을 현재 차량좌표로, 양 끝 연장) 위에 투영되는 구간이 .20 m 이상이고
+//   위치(법선 거리 중앙값 <= .10 m)·방향(방향차 중앙값 <= 20도)이 맞는 노란 다리 중 최선 -> 다른 노란선으로 넘어가지 않음
+//   (방향은 .10 m 간격 재표본 선분으로 비교: 점 잡음에 의한 짧은 선분 방향 오차 억제)
+const Polyline* track_outer(const std::vector<Polyline>& legs, const Polyline& pred) {
+  const Polyline* best = nullptr; double bs = kInf; const double L = length(pred);
+  for (auto& g : legs) {
+    Polyline r = resample(g, .10); std::vector<double> d, h; double s0 = kInf, s1 = -kInf;
+    for (size_t i = 0; i < r.size() && r.size() >= 2; ++i) {
+      Projection pr = project(pred, r[i]);
+      if (pr.station <= .01 || pr.station >= L - .01) continue;   // 예측선 밖
+      Vec2 v = i + 1 < r.size() ? r[i + 1] - r[i] : r[i] - r[i - 1];
+      d.push_back(pr.distance); h.push_back(std::abs(wrap(std::atan2(v.y, v.x) - pr.heading)));
+      s0 = std::min(s0, pr.station); s1 = std::max(s1, pr.station);
+    }
+    if (d.size() < 3 || s1 - s0 < .20 - 1e-6) continue;
+    const double md = np_median(d), mh = np_median(h);
+    if (md > .10 || mh > 20 * kPi / 180) continue;
+    if (md + .2 * mh < bs) { bs = md + .2 * mh; best = &g; }
+  }
+  return best;
+}
+// 역 V(섬 끝) 관측. 자차 차로 섬 경계선 g = 외곽선이 아닌 노란 다리(길이 >= .25 m, 외곽선 안쪽 간격 >= .15 m) 중 차량에 가장 가까이서 시작하는 다리
+//   (근거리 끝점 x 최소 + .05 m 이내), 그중 간격이 가장 작은 다리. 깔때기에서 앞쪽에서 들어오는 반대편 외곽선 배제 (실차 run80_20261212_023723)
+//   분기 V 쌍(근거리 끝점 .08 m 이내 공유 + 그 앞 .40 m 에서 횡간격 .10 m 이상 = 분기 꼭짓점)이 시야에 있으면 판단하지 않음(false).
+//   (인식기가 같은 선을 잘린 사본과 함께 중복 출력하므로 끝점 거리가 아닌 같은 x 의 횡간격으로 판정, 실차 run80_20261212_023723)
+//   g 의 간격이 1.25 차로폭 이하이고 다음 중 하나면 역 V(섬 끝이 시야 안):
+//   (1) 다른 다리와 먼 끝점 공유(역 V 쌍, 분기 V 쌍과 대칭)  (2) g 가 섬 끝에서 되돌아 꺾임(최대 x 점이 선 내부, x .03 m 이상 복귀)
+//   (3) g 가 외곽선 끝보다 .25 m 이상 앞에서 끝남  (4) 외곽선과의 간격이 먼 끝으로 갈수록 .10 m 이상 벌어짐
+bool reverse_v(const std::vector<Polyline>& legs, const Polyline& outer, int s, double w) {
+  const Polyline ext = extend_line(resample(outer, .10), .5, .8);
+  auto y_at = [](const Polyline& g, double x) {   // x 를 처음 지나는 점의 y
+    for (size_t i = 1; i < g.size(); ++i)
+      if ((g[i - 1].x - x) * (g[i].x - x) <= 0 && g[i].x != g[i - 1].x) return g[i - 1].y + (g[i].y - g[i - 1].y) * (x - g[i - 1].x) / (g[i].x - g[i - 1].x);
+    return kNaN;
+  };
+  auto far_pt = [](const Polyline& g) { size_t k = 0; for (size_t i = 1; i < g.size(); ++i) if (g[i].x > g[k].x) k = i; return k; };
+  auto v_pair = [&](const Polyline& a, const Polyline& b, bool near) {   // near: 근거리 끝점 공유 후 앞으로 벌어짐 / far: 먼 끝점 공유, 뒤로 벌어짐
+    const Vec2 pa = near ? a.front() : a[far_pt(a)], pb = near ? b.front() : b[far_pt(b)];
+    if (norm(pa - pb) > .08) return false;
+    const double x = near ? std::max(pa.x, pb.x) + .40 : std::min(pa.x, pb.x) - .40, dy = std::abs(y_at(a, x) - y_at(b, x));
+    return std::isfinite(dy) && dy >= .10;
+  };
+  for (auto& a : legs) for (auto& b : legs) if (&a < &b && &a != &outer && &b != &outer && v_pair(a, b, true)) return false;
+  auto gap = [&](const Polyline& l) { return -s * project(ext, l.front()).lateral; };   // 외곽선에서 안쪽(+) 간격
+  auto cand = [&](const Polyline& l) { return &l != &outer && length(l) >= .25 && gap(l) >= .15; };
+  double x0 = kInf; for (auto& l : legs) if (cand(l)) x0 = std::min(x0, l.front().x);
+  const Polyline* g = nullptr; double gn = kInf;
+  for (auto& l : legs) if (cand(l) && l.front().x <= x0 + .05 && gap(l) < gn) { gn = gap(l); g = &l; }
+  if (!g || gn > 1.25 * w) return false;
+  for (auto& b : legs) if (&b != g && &b != &outer && v_pair(*g, b, false)) return true;
+  const size_t kf = far_pt(*g);
+  double back = 0; for (size_t i = kf; i < g->size(); ++i) back = std::max(back, (*g)[kf].x - (*g)[i].x);
+  if (back >= .03) return true;
+  double ox = -kInf; for (auto& q : outer) ox = std::max(ox, q.x);
+  const double gf = -s * project(ext, (*g)[kf]).lateral;
+  return (*g)[kf].x < ox - .25 || gf - gn >= .10;
+}
+constexpr double kBranchExitHoldS = .5;   // [가정] 역 V 미관측 + 정상 차선쌍 + 연결 가능 동시 유지 시간
+constexpr int kReverseVConfirm = 3;       // [가정] 역 V 관측 이력 확정 연속 프레임
 }  // namespace
 
 // ================= Obstacle =================
@@ -218,25 +283,29 @@ std::optional<ActivePath> ConeMission::propose(const PlanContext& c, const Missi
 // ================= Branch =================
 BranchMission::BranchMission(const DriveConfig& c) : c_(c) {}
 void BranchMission::reset() { phase_ = "committed"; choice_ = 0; choice_why_.clear(); forget_fork(); veto_.clear(); veto_t_ = -1e18; veto_odo_ = 0; rejected_apex_ = kNaN; rejected_cam_ = false;
-  cool_ = -1e18; commit_odo_ = exit_odo_ = 0; pair_n_ = 0; exit_ = false; }
+  cool_ = -1e18; exit_odo_ = 0; exit_ = false; outer_w_.clear(); outer_new_ = false; rv_n_ = 0; rv_seen_ = false; ok_t0_ = kNaN; }
 void BranchMission::perceive(const PlanContext& c, MissionBoard&) {
-  // 종료 판정: 진입 후 branch_min_m 이상 + 정상 차로쌍(간격 = 차로폭 ±0.08 m) 3프레임, 또는 branch_max_m 초과
-  exit_ = false;
-  if (c.last_path != PathRequest::Branch) return;
-  if (c.new_lane) {
-    const LaneFrame& f = *c.new_lane; bool pair = false;
-    if (f.has_left && f.has_right) {
-      auto med_y = [](const Polyline& l) { std::vector<double> v; for (auto& q : l) if (q.x > .45 && q.x < 1.1) v.push_back(q.y);
-        if (v.size() < 3) return kNaN;
-        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; };
-      double w = med_y(f.left) - med_y(f.right); pair = std::isfinite(w) && std::abs(w - c_.lane_width) <= .08;
+  // (R3.1e) BRANCH 중: 외곽선 추적 + 시야 기반 종료 판정. 종료 = 역 V 관측 이력 + 이후 역 V 미관측 + 정상 차선쌍(exit_pair_evidence)
+  //   + 현재 경로 -> 새 중앙 경로 연결·충돌 검사 통과, 네 조건을 kBranchExitHoldS 동안 동시 유지. 거리 상한 종료 없음 (외곽선 유실 시 기존 경로 유지·안전 기능)
+  exit_ = false; outer_new_ = false;
+  if (c.last_path != PathRequest::Branch || !c.new_lane) return;
+  const LaneFrame& f = *c.new_lane; const int s = side() > 0 ? 1 : -1; const double w = c_.lane_width;
+  std::vector<Polyline> legs = legs_now(f, c.pose);
+  const Polyline* o = outer_w_.empty() ? fresh_outer(legs, s) : track_outer(legs, extend_line(resample(to_local(c.pose, outer_w_), .10), .3, .8));
+  if (!o) { ok_t0_ = kNaN; return; }   // 외곽선 미확인 프레임: 경로 갱신·종료 판단 보류
+  outer_w_ = to_world(c.pose, *o); outer_new_ = true;
+  const bool rv = reverse_v(legs, *o, s, w);
+  rv_n_ = rv ? rv_n_ + 1 : 0; if (rv_n_ >= kReverseVConfirm) rv_seen_ = true;
+  bool ok = false;
+  if (rv_seen_ && !rv && f.has_left && f.has_right) {
+    Polyline pc = pair_center(f.left, f.right, w), cen = pc.size() >= 6 ? smooth58(pc) : Polyline{};
+    if (cen.size() >= 6 && !exit_pair_evidence(&f.left, &f.right, cen, w).empty()) {
+      double sb = kNaN; auto q = connect_path(c, to_local(c.pose, to_world(f.pose, cen)), c.pts, &sb);
+      ok = q && !std::isfinite(sb);
     }
-    pair_n_ = pair ? pair_n_ + 1 : 0;
   }
-  double gone = c.odo - commit_odo_;
-  // (R3.1d) 선택 차로 안쪽에 섬(V·역 V) 노란선이 보이는 동안은 종료 보류: 섬·합류부는 분기 기준선으로 주행, 섬이 끝난 뒤 정상 차선쌍으로 복귀
-  if (c.new_lane && island_leg(*c.new_lane, side(), c_.lane_width)) pair_n_ = 0;
-  exit_ = (gone >= c_.branch_min_m && pair_n_ >= 3) || gone >= c_.branch_max_m;
+  if (!ok) ok_t0_ = kNaN; else if (!std::isfinite(ok_t0_)) ok_t0_ = c.t;
+  exit_ = ok && c.t - ok_t0_ >= kBranchExitHoldS;
 }
 void BranchMission::observe(const PlanContext& c, MissionBoard& b) {
   const MissionConfig& m = c_.mission; const bool self = is_active(b, "BRANCH");
@@ -287,38 +356,30 @@ void BranchMission::observe(const PlanContext& c, MissionBoard& b) {
   else if (!fork_confirmed() || c.odo > apex_odo_ + .5) forget_fork();   // 확정 V 는 꼭짓점이 시야(BEV 0.45 m) 밖으로 가까워져도 꼭짓점 통과 전까지 유지
 }
 
-std::optional<Polyline> BranchMission::branch_ref(const LaneFrame& f, int side) const {
-  // (R3.1d) 분기 차로 기준선 (f 차량좌표). side: +1 좌(A) / -1 우(B)
-  //   외곽 노란선 = 선택 방향으로 가장 바깥 노란 다리, V 경계선 = 나머지 노란 다리 중 선택 방향에 있고(s*y > -.15) 선택 방향으로 벌어지는 다리
-  //   둘 다 -> pair_center / V 경계선만 -> 바깥쪽 차로폭/2 / 외곽선만 -> 안쪽 차로폭/2 / 노란선 없음 -> 기존(선택 방향 경계선 안쪽 차로폭/2)
-  const int s = side > 0 ? 1 : -1; const double w = c_.lane_width;
-  std::vector<Polyline> legs = yellow_legs(f);
-  const Polyline *outer = outer_leg(legs, s), *leg = nullptr;
-  for (auto& g : legs) {   // V 경계선: 섬 경계선 후보 중 선택 방향으로 벌어지는 다리, 가장 선택 방향 쪽
-    if (!inner_leg_ok(g, outer, s) || s * (g.back().y - g.front().y) < -.03) continue;
-    if (!leg || s * median_y(g) > s * median_y(*leg)) leg = &g;
-  }
-  Polyline q;
-  if (leg && outer) q = s > 0 ? pair_center(*outer, *leg, w) : pair_center(*leg, *outer, w);
-  if (!usable_path(q, .5, 6) && leg) q = inner_reference(*leg, -s, w / 2);
-  if (!usable_path(q, .5, 6) && outer) q = inner_reference(*outer, s, w / 2);
-  if (!usable_path(q, .5, 6)) {   // 기존 방식 (side <= 0 -> 오른쪽)
-    const Polyline* edge = side > 0 ? (f.has_left ? &f.left : nullptr) : (f.has_right ? &f.right : nullptr);
-    q = edge ? inner_reference(*edge, side > 0 ? 1 : -1, w / 2) : Polyline{};
-  }
-  if (!usable_path(q, .5, 6)) return std::nullopt;
-  return q;
+std::optional<Polyline> BranchMission::outer_now(const PlanContext& c) const {
+  // (R3.1e) 추적 중인 외곽선(world) -> 현재 차량좌표. 추적 이력이 없으면(진입 전) 최근 차선 프레임에서 처음 외곽선 선택
+  if (!outer_w_.empty()) return to_local(c.pose, outer_w_);
+  if (!c.last_lane) return std::nullopt;
+  std::vector<Polyline> legs = legs_now(*c.last_lane, c.pose);
+  const Polyline* o = fresh_outer(legs, side() > 0 ? 1 : -1);
+  if (!o) return std::nullopt;
+  return *o;
 }
 std::optional<Polyline> BranchMission::branch_path(const PlanContext& c, const Polyline* pts, double* s_first) const {
-  // (R3.1d) 기준선(현재 차량좌표) + 기존 경로에서 hermite_bridge 연결. 연결 끝점은 기준선(관측) + 끝 접선 연장 .6 m 의 점, 가까운 점부터
-  //   (기준선에 가장 빨리 합류 = V 섬 침범 최소; 곡률·곡률 변화율 한계는 hermite_bridge 검사). pts 가 있으면 기존 충돌 검사(path_blocked)를
-  //   통과하는 첫 연결, 없으면 첫 연결 가능 경로
+  // (R3.1e) A: 왼쪽 외곽선, B: 오른쪽 외곽선에서 안쪽 차로폭/2 (기존 inner_reference, smooth58 평활 포함) + 기존 경로 연결
   if (s_first) *s_first = kNaN;
-  if (!c.last_lane) return std::nullopt;
-  auto r = branch_ref(*c.last_lane, side());
-  if (!r) return std::nullopt;
-  Polyline b = to_local(c.pose, to_world(c.last_lane->pose, *r));
-  { size_t n = b.size(); Vec2 d = b[n - 1] - b[std::max<size_t>(0, n - 4)]; double L = norm(d);
+  auto o = outer_now(c);
+  if (!o) return std::nullopt;
+  Polyline r = inner_reference(*o, side() > 0 ? 1 : -1, c_.lane_width / 2);
+  if (!usable_path(r, .5, 6)) return std::nullopt;
+  return connect_path(c, r, pts, s_first);
+}
+std::optional<Polyline> BranchMission::connect_path(const PlanContext& c, Polyline b, const Polyline* pts, double* s_first) const {
+  // 기준선 b(현재 차량좌표) + 끝 접선 연장 .6 m. 기존 경로에서 hermite_bridge 연결(곡률·곡률 변화율 검사), 연결 끝점은 가까운 점부터.
+  //   pts 가 있으면 기존 충돌 검사(path_blocked)를 통과하는 첫 연결, 없으면 첫 연결 가능 경로
+  if (s_first) *s_first = kNaN;
+  if (!c.last_lane || b.size() < 4) return std::nullopt;
+  { size_t n = b.size(); Vec2 d = b[n - 1] - b[n - 4]; double L = norm(d);
     if (L > 1e-3) for (double e = .05; e <= .6 + 1e-9; e += .05) b.push_back(b[n - 1] + d * (e / L)); }
   Polyline a;
   if (c.active && c.active->world.size() > 1) a = to_local(c.pose, c.active->world);
@@ -361,8 +422,9 @@ bool BranchMission::trigger(const PlanContext& c, const MissionBoard&) const {
   return fork_confirmed() && choice_ && branch_clear(c);
 }
 void BranchMission::enter(const PlanContext& c, MissionBoard& b) {
-  // (R3.1d) 종료 판정 거리(branch_min_m)는 꼭짓점부터: 꼭짓점 앞에서 진입하면 꼭짓점 전 차로쌍(점선쌍)으로 조기 종료하지 않도록
-  phase_ = "committed"; commit_odo_ = std::isfinite(apex_odo_) ? std::max(c.odo, apex_odo_) : c.odo; pair_n_ = 0; forget_fork();
+  // (R3.1e) 진입 검사와 같은 외곽선으로 추적 시작, 종료 판정 상태 초기화
+  phase_ = "committed"; forget_fork(); outer_w_.clear(); rv_n_ = 0; rv_seen_ = false; ok_t0_ = kNaN;
+  if (auto o = outer_now(c)) outer_w_ = to_world(c.pose, *o);
   b.reason = std::string("fork_and_sign ") + choice_ + " " + choice_why_;
 }
 void BranchMission::annotate(const PlanContext&, const MissionBoard&, MissionPlan& p) const {
@@ -400,15 +462,17 @@ MissionResult BranchMission::update(const PlanContext& c, MissionBoard& b, Missi
     p.path = PathRequest::Lane; cap(p, m.v_branch, "branch_exit");
     if (c.odo - exit_odo_ >= .30) {
       cool_ = c.odo + m.branch_cooldown_m; choice_ = 0; choice_why_.clear(); b.cues.drop(cat_cls(m.sign_a, m.sign_b)); phase_ = "committed";
+      outer_w_.clear(); rv_n_ = 0; rv_seen_ = false; ok_t0_ = kNaN;
       return {MissionNext::Lane, "branch_done"};
     }
   }
   return {};
 }
 std::optional<ActivePath> BranchMission::propose(const PlanContext& c, const MissionPlan& p, PlanTelemetry&) {
-  if (!c.last_lane || !c.new_lane) return std::nullopt;
+  // (R3.1e) 이번 차선 프레임에서 외곽선 추적 성공 시만 새 경로 (실패 프레임: keep -> 기존 경로 유지, 만료 시 기존 path_lost 안전 처리)
+  if (!c.last_lane || !c.new_lane || !outer_new_) return std::nullopt;
   (void)p;   // 방향 = side() (annotate 의 branch_side 와 같은 값)
-  auto q = branch_path(c, c.pts);   // (R3.1d) 분기 기준선 + 기존 경로 연결 (진입 검사와 같은 생성)
+  auto q = branch_path(c, c.pts);   // 외곽선 offset + 기존 경로 연결 (진입 검사와 같은 생성)
   if (!q) return std::nullopt;
   return make_path(to_world(c.pose, *q), PathSource::Branch, c);
 }

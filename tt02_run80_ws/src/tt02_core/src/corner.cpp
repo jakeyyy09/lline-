@@ -194,7 +194,7 @@ bool path_is_straight(const Polyline& p, double max_deg) {
 }
 
 // exit_pair_evidence
-static Polyline exit_pair_evidence(const Polyline* L, const Polyline* R, const Polyline& path, double width) {
+Polyline exit_pair_evidence(const Polyline* L, const Polyline* R, const Polyline& path, double width) {
   if (!L || !R) return {};
   std::vector<Polyline> lines;
   for (const Polyline* q : {L, R, &path}) {

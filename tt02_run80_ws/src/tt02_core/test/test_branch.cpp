@@ -130,27 +130,33 @@ int main(int argc, char** argv) {
   }
   // (R3.1d) 3차로 중앙 차로 갈림 (실차 run80_20261212_003813 트랙 형상 [가정 치수]): 꼭짓점 기둥(LiDAR 만) + 점선쌍 사이 V + 표지판
   //   기대: 점선쌍 거부 없이 V 확정, 장애물 미션 미진입, 선택 차로로 분기(섬 침범·외곽 이탈 없음), 합류 후 원호 고착 없이 완주
-  for (char sg : {'A', 'B'}) {
-    const char* n = sg == 'A' ? "branch3_center_split_A" : "branch3_center_split_B";
+  // (R3.1e) 깔때기 합류 (실차 run80_20261212_023723 형상 [가정 치수]: 섬 길이 약 1.8 m, 합류부에서 외곽선이 fun_L 동안 안쪽으로 꺾여 1차로)
+  //   기대: 진입 후 같은 외곽선 추종, 섬 구간 조기 종료 없음, 합류 후 일반 주행 복귀, 원호 고착·이탈 없음
+  //   조기 종료 기준: 종료 위치 >= 섬 끝 - .70 m (시야 기반 종료의 한계 = BEV 근거리 .45 m + 다리 최소 길이 .25 m 안쪽에서만 섬 끝 미관측 허용)
+  for (int fun : {0, 1}) for (char sg : {'A', 'B'}) {
+    std::string ns = std::string(fun ? "branch3_funnel_" : "branch3_center_split_") + sg; const char* n = ns.c_str();
     if (!want(n)) continue;
     Road r; r.build({{24, 0}}); r.isl_s0 = 7.0;
+    if (fun) { r.isl_par = 1.2; r.fun_L = .8; }   // [가정] 최대 꺾임 약 44도 (실차 시야 내 관측 약 40도 이상). fun_L .6(약 52도)은 추종 지연으로 외곽 이탈 (R3.1e 결과 문서)
+    const double merge0 = r.isl_s0 + r.isl_div + r.isl_par;
     Options o = vo; o.fork_s = r.isl_s0; o.fork_sign = sg; o.sign_ds = -.9; o.s_end = r.isl_end() + 3; o.t_max = 60;
     o.boxes = {{r.isl_s0 - 3, 0., .035, .035, false, true}};
-    Metrics m; BranchTrace b{}; Footprint fp; int arc_after = 0; double lat_mid = kNaN, max_lat_after = 0;
+    Metrics m; BranchTrace b{}; int arc_after = 0; double lat_mid = kNaN, max_lat_after = 0, exit_s = kNaN;
     m = run(r, base(), o, [&](double, const PlanTelemetry& p, const ControlTelemetry&, const Pose2& pose) {
+      Projection pr = r.proj({pose.x, pose.y});
       if (p.path_mode == "BRANCH:committed") b.committed = true;
+      if (b.committed && p.path_mode == "BRANCH:exit" && !std::isfinite(exit_s)) exit_s = pr.station;
       if (b.committed && p.path_mode == "LANE") b.exited = true;
       if (p.path_mode == "OBSTACLE") b.obstacle = true;
       if (b.modes.find(p.path_mode) == std::string::npos) b.modes += p.path_mode + " ";
       if (p.reason.rfind("fork_rejected", 0) == 0 && b.last_reason.find(p.reason) == std::string::npos) b.last_reason += p.reason + " ";
-      Projection pr = r.proj({pose.x, pose.y});
-      if (std::abs(pr.station - (r.isl_s0 + 1.2)) < .05) lat_mid = pr.lateral;
-      if (pr.station > r.isl_end()) { if (std::strcmp(p.source, "arc") == 0) ++arc_after; double bd = kInf; for (double l : r.lanes_at(pr.station)) bd = std::min(bd, std::abs(pr.lateral - l)); max_lat_after = std::max(max_lat_after, bd); }
+      if (std::abs(pr.station - (r.isl_s0 + 1.0)) < .05) lat_mid = pr.lateral;
+      if (pr.station > r.isl_end() + (fun ? r.fun_L : 0.)) { if (std::strcmp(p.source, "arc") == 0) ++arc_after; double bd = kInf; for (double l : r.lanes_at(pr.station)) bd = std::min(bd, std::abs(pr.lateral - l)); max_lat_after = std::max(max_lat_after, bd); }
     });
     bool side = sg == 'A' ? lat_mid > .30 : lat_mid < -.30;
-    check(n, b.committed && b.exited && side && !b.obstacle && m.reached && !m.offroad && !m.collided && arc_after == 0,
-          fmt("committed=%d exited=%d lat_mid=%.3f obstacle=%d reached=%d offroad=%d collided=%d min_clear=%.3f arc_after_merge=%d lat_err_after=%.3f modes=%s rej=%s",
-              b.committed, b.exited, lat_mid, b.obstacle, m.reached, m.offroad, m.collided, m.min_clear, arc_after, max_lat_after, b.modes.c_str(), b.last_reason.c_str()));
+    check(n, b.committed && b.exited && exit_s >= r.isl_end() - .70 && side && !b.obstacle && m.reached && !m.offroad && !m.collided && arc_after == 0 && max_lat_after <= .10,
+          fmt("committed=%d exited=%d exit_s=%.2f(merge %.2f tip %.2f) lat_mid=%.3f obstacle=%d reached=%d offroad=%d collided=%d min_clear=%.3f arc_after_merge=%d lat_err_after=%.3f modes=%s rej=%s",
+              b.committed, b.exited, exit_s, merge0, r.isl_end(), lat_mid, b.obstacle, m.reached, m.offroad, m.collided, m.min_clear, arc_after, max_lat_after, b.modes.c_str(), b.last_reason.c_str()));
   }
 #ifdef HAVE_FORK
   // ---------- 8. 단위: 점선쌍 / 장애물 장면 / 카메라-LiDAR 매칭 ----------

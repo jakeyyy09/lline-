@@ -1,0 +1,67 @@
+R3.1e 갈림길 외곽선 추종 + 시야 기반 종료 (R3.1d 기반)
+작성: 2026-12-11
+
+1. 결론
+ - 갈림길 경로: A 왼쪽 / B 오른쪽 외곽 노란선을 진입 시점부터 추적(위치·방향·연속성 게이트)하고 안쪽 26 cm(lane_width/2) offset.
+   섬 경계선은 경로 생성에 쓰지 않고 역 V(섬 끝) 판단에만 사용.
+ - 종료: 역 V 관측 이력(3프레임) + 이후 역 V 미관측 + 정상 차선쌍(exit_pair_evidence) + 중앙 경로 연결·충돌 검사 통과,
+   네 조건을 0.5 s 동시 유지 [가정]. branch_min_m / branch_max_m 삭제(거리 기반 종료 없음).
+ - 실차 기록 023723 재생: R3.1d 의 52.25 s 조기 종료(섬 보이는 중) 없음. 역 V 48.05~55.25 s 연속 검출, 종료 조건 충족 프레임 0.
+ - 실차 기록 003813 재생: 분기 진입 52.80 s 유지(R3.1d 와 동일).
+ - 실차 합류 후 일반 주행 복귀는 기록으로 검증 불가(아래 4). 가정 형상 폐루프 시뮬에서만 A/B 복귀 확인.
+
+2. 변경
+ - src/mission_paths.cpp (BranchMission)
+   · 삭제: median_y / outer_leg / inner_leg_ok / island_leg, branch_ref(pair_center·V 다리 기준선·edge 대체), commit_odo_/pair_n_, 거리 종료
+   · 추가(익명 namespace): legs_now, extend_line, fresh_outer(근거리 끝점 기준 처음 외곽선), track_outer(예측선 투영 거리 중앙값 <= .10 m,
+     방향차 중앙값 <= 20도, 투영 구간 >= .20 m, .10 m 재표본), reverse_v(분기 V 쌍 시야 내 판단 보류, 자차 차로 섬 경계선 선택,
+     역 V 쌍·되돌아 꺾임·시야 내 끝남·간격 벌어짐)
+   · outer_now / branch_path(외곽선 inner_reference) / connect_path(기존 hermite_bridge 연결·연장·원점 연결·path_blocked 그대로 분리)
+   · propose: 이번 프레임 외곽선 추적 성공 시만 새 경로, 실패 시 keep(기존 경로 유지) -> 만료 시 기존 path_lost 안전 처리
+   · LaneFollowMission 의 BRANCH 중 코너 추적 리셋(원호 비활성)은 R3.1d 그대로 유지
+ - corner.cpp/hpp: exit_pair_evidence 공개(로직 변경 없음)
+ - mission_api.hpp, drive_node.cpp, run80.yaml: branch_min_m / branch_max_m 삭제
+ - test/sim_world.hpp: 깔때기 합류(fun_L, edge_at) — 섬 이후 외곽선이 안쪽으로 꺾여 1차로, 섬 경계선은 섬 끝까지 한 선으로 출력
+ - test/test_branch.cpp: branch3_funnel_A/B 추가, branch3_* 에 종료 위치 검사(종료 위치 >= 섬 끝 - .70 m) 추가
+ - 코드 상수 [가정]: 종료 동시 유지 0.5 s, 역 V 확정 3프레임, 추적 게이트 .10 m / 20도, 섬 경계선 간격 .15 m ~ 1.25 차로폭
+
+3. 검증
+ 3.1 실차 기록 재생 (개루프: 기록된 인식·자세 입력, 판정 변화가 차량 움직임에 반영되지 않음)
+  023723 (B 방향, 합류 깔때기)
+   - 진입 44.55 s (R3.1d 동일), 분기 경로 44.60 s 부터
+   - 외곽선 추적: 44.60~55.75 s 연속(B 외곽선 유지, 다른 노란선으로 전환 없음), 55.80 s 이후 미확인(기록 차량이 아크로 좌회전한 뒤)
+   - 역 V: 48.05 s 첫 검출, 48.15 s 이력 확정, 48.05~55.25 s 연속 검출 -> 종료 없음 (R3.1d 는 52.25 s 종료 후 53.20 s 아크 고정)
+   - 57.00 s src=none (외곽선 미확인 지속 -> 경로 만료) : 기록 차량 좌회전 이후 구간
+   - 개루프 유효 구간은 약 53.2 s 까지(이후 기록 차량은 R3.1d 판정으로 좌회전). 섬 끝 통과·복귀는 이 기록으로 검증 불가
+   - 수정 과정에서 확인된 실차 인식 특성: 같은 선을 잘린 사본과 중복 출력 / 섬 경계선이 섬 끝에서 되돌아 꺾임 /
+     깔때기에서 반대편 외곽선이 앞쪽에서 들어옴 -> reverse_v 에 반영
+  003813 (B 방향, 3차로 중앙 갈림, 꼭짓점 기둥)
+   - 진입 52.80 s (R3.1d 동일). 52.85 s B 경로 x 1.2 m 에서 y -.38 (R3.1d -.34), 기둥 점 y +.12~+.19 와 이격 약 .50 m 이상
+   - 기록 종료(66.25 s)까지 외곽선 추적 연속, 역 V 미검출(기록이 섬 끝 전에 끝남) -> 종료 없음
+ 3.2 가정 형상 폐루프 시뮬 [가정 치수]
+   - ctest 10/10. test_branch 시나리오 16 + 단위 11 전부 PASS
+   - branch3_center_split_A/B (3차로, 섬 2.6 m): 종료 위치 9.18 (섬 합류 시작 9.30, 섬 끝 9.60), 합류 후 원호 0틱, 차로 중심 오차 .008 m
+   - branch3_funnel_A/B (섬 1.8 m, 깔때기 fun_L .8 m): 종료 9.25 (섬 끝 8.80), 이탈·충돌 없음, 원호 0틱
+   - 깔때기 길이 민감도(A/B 동일): fun_L .6 m(최대 꺾임 약 52도) FAIL(BRANCH 유지 중 추종 지연으로 외곽 이탈, 종료 판정 문제 아님)
+     / .7 .8 1.0 1.5 m PASS. 실차 023723 시야 내 외곽선 꺾임 약 40도 이상(전체 깔때기 길이 미확인)
+   - branch_sign_A/B (구 분기 시뮬): 종료 위치가 합류부로 늦어짐(t 28.4 -> 35.8 s), PASS
+   - 잡음 조건(임시, 커밋 안 함: 차선 횡 .015 m, 회전 .02 rad, 점 .008 m): branch_late_sign 만 FAIL
+     (정지 중 차체 약 10도 틀어진 상태에서 진입 후 섬 침범. R3.1d 도 같은 조건 FAIL = 기존 문제),
+     branch3_* 4건 PASS (R3.1d 는 center_split A/B FAIL)
+ 3.3 회귀
+   - test_corner/crosswalk/g2/keep/safety_core/drive/obstacle: R3.1d 최종 결과와 동일(계측 시간 열 제외)
+   - check_params mismatch 0
+ 3.4 증분 업데이트 (x86 가짜 HOME·가짜 colcon)
+   - R3.1d -> R3.1e rc 0 (약 14 s), --rollback -> R3.1d, 재업데이트 -> R3.1e, 3회차 "변경 없음". 설치본 tt02_run80_ws 파일 91개 MANIFEST 일치
+
+4. 미검증 / 한계
+ - 실차 폐루프: 섬 끝 통과 후 일반 주행 복귀, 깔때기 실제 추종(실제 깔때기 형상·길이 미확인)
+ - 시야 기반 종료의 한계: 섬 끝이 BEV 근거리(.45 m)+다리 최소 길이(.25 m) 안으로 들어오면 미관측으로 처리 -> 섬 끝 전 약 .4~.7 m 에서 복귀 가능
+   (꼭짓점 world 좌표·통과 거리는 지시대로 미도입. 실차에서 문제 시 도입 검토)
+ - 외곽선이 계속 안 보이면 BRANCH 유지 + 기존 경로 유지 -> 만료 시 path_lost 안전 정지 (일반 코너 추종으로 전환하지 않음)
+ - 진입은 노란 외곽선이 보여야 가능(R3.1d 의 흰 경계선 대체 기준선 삭제). 두 실차 기록 모두 노란 외곽선
+ - Jetson 빌드·실행, CUDA/TensorRT, ROS2 실행, 하드웨어: 미검증
+
+5. 재개용
+ - 빌드: cd $SP/build_core && make -j8 && ctest ; ./test_branch [이름]
+ - 재생: bash tools/replay/build_replay.sh $SP/build_core $SP/rp31e ; $SP/rp31e/replay80 <기록 폴더> > out.csv

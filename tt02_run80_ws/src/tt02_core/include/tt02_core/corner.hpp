@@ -17,6 +17,8 @@ Polyline smooth58(const Polyline& path);                                        
 Polyline inner_reference(const Polyline& inner, int d, double offset = .25);    // 안쪽선 -> 차로 안쪽 offset
 Polyline pair_center(const Polyline& left, const Polyline& right, double width = .52);
 bool path_is_straight(const Polyline& p, double max_deg);
+// 정렬된 두 경계선(폭 width±.17, 중심 방향 35도 이내) + path 가 그 중앙(.13 m 이내)이면 중앙 증거선, 아니면 빈 선 (코너 출구 판정. R3.1e 갈림길 종료에도 사용)
+Polyline exit_pair_evidence(const Polyline* L, const Polyline* R, const Polyline& path, double width);
 // 원호(+접선 연장) 투영: station, signed lateral(+좌), distance
 void arc_project(const ArcModel& a, Vec2 p, double& s, double& e, double& dist);
 

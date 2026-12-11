@@ -1,0 +1,57 @@
+R3.1f 실차 기록 run80_20261212_051441 분석 (코드 변경 없음)
+==================================================================
+기록: tt02-run-logs Release run80_20261212_051441, sha256 일치
+run_info: R3.1f, source_commit 2e09e14b04 (설치본 일치), host yahboom
+분석 근거: drive.csv, signs.csv, scan 기록(an/scanpts.py), replay80(개루프 재생)
+표기: [확인]=로그/재생으로 확인, [추정]=근거 부족, [미검증]=이번 주행에서 발생하지 않음
+
+1. 구간별 결과 [확인]
+ | 구간                 | 결과 | 비고                                                        |
+ | 출발·감속구간        | 정상 | 출발 15.60 s, slow_zone 16.30 s~                             |
+ | 정지선·신호 대기     | 정상 | 20.75 정지 시작, 25.00 정지(odo 2.04), no_light 대기, 27.05 재출발 |
+ | 코너 원호 추종       | 정상 | 24.0 s~ 원호, 27.80 s 정상속도                               |
+ | 장애물 진입·회피     | 부분 | 34.75 OBSTACLE 진입(odo 4.10, lidar_block+yolo), 회피 진행    |
+ |                      |      | 38.55 verify_collision→38.60 path_lost→38.65 avoid_no_path(순간 정지 후 재계획) |
+ | 장애물 종료          | 실패 | avoid_done 미발생, 48.35 path_lost                           |
+ | 갈림길 진입          | 미진입 | OBSTACLE 유지로 BranchMission::observe(LANE 활성 시만) 미동작 |
+ | 최종                 | 정지 | 49.25 s(odo 7.94)~ vehicle_outside_corridor·path_lost 반복, odo 7.97 정지, 60.45 사용자 정지 |
+
+2. 갈림길 앞 정지 원인 [확인]
+ - 섬 꼭짓점의 표지판 기둥이 LiDAR 군집으로 검출됨: world s ≈ 8.69~8.79 m, 점 2~10개, 폭 좁음
+   (45.0 / 46.5 / 48.0 / 48.6 s 스캔에서 확인)
+ - 회피 후 차량이 중앙 차선(꼭짓점으로 향함)으로 복귀 -> 기둥이 lane_blocked 판정 범위(전방 1.6 m, 반폭 .20 m)에 들어옴
+   odo 6.75 부근부터 간헐, 7.12부터 연속
+ - ObstacleMission 종료 조건 = !road.blocked && odo ≥ exit_odo && |lat-lane_d| < .05 && |heading| < .05
+   정렬 조건은 odo 7.26(vh .042)에서만 충족, 그때 road.blocked = 1 -> 종료 불가 -> OBSTACLE 유지 -> 경로 소진 후 정지
+ - 카메라: 장애물(obstacle) 검출 마지막 46.8 s, 위치 (0.67, +0.38) = 차량 좌측 옆(이미 지나친 박스).
+   기둥은 obstacle 이 아니라 B_way(38회)·A_way(10회, conf .27~.81) 표지로 검출
+ - 즉, 진입 판정은 카메라 매칭 차단(obstacle_blocking)을 쓰는데, 종료 판정은 카메라 미매칭 LiDAR 차단(road.blocked)을 써서
+   장애물이 아닌 표지 기둥이 회피 종료를 막음 (진입·종료 기준 불일치)
+
+3. 035611(R3.1e) 성공과의 비교 [확인]
+ - 035611 은 odo 7.05~7.12 에서 정렬이 lb=0 구간과 겹쳐 7.13 avoid_done, 7.66 branch committed
+ - 같은 구조의 결함이 있었고 035611 성공은 정렬 시점과 기둥 차단 시점이 우연히 어긋난 결과
+ - 따라서 "지난번 해결한 갈림길 진입" 로직 자체의 회귀가 아니라, 그 앞단(장애물 종료)에서 막힌 것
+
+4. 재생 실험 [재생, 미커밋]
+ - 현행 R3.1f 재생: OBSTACLE 고착·정지 재현
+ - 변경안(종료 판정을 road.blocked -> board.obstacle_blocking): 46.55 s(odo 7.25) avoid_done,
+   46.60 fork_rejected:obstacle_scene, 47.61 s(odo 7.55) BRANCH committed B (B_way:0.85)
+ - 48.3 s 이전(개루프 유효 구간) 결과. 이후 실제 궤적은 재생으로 판단 불가 [미검증]
+
+5. 기타 관찰
+ - 급조향(제어 1스텝 |Δk| > .25) 14회. 주요: 38.69 s k -0.14 -> +0.90
+   = 38.55~38.65 verify_collision/path_lost/avoid_no_path 직후 새 회피 경로 승인 시점 [추정: 재계획 경로 전환, 원인 상세 미분석]
+   나머지: 출발 15.63(0->.69), 16.23, 정지선 부근 21.99/22.59, 48.99, 49.39/49.65(최종 정지 부근)
+ - 속도 제한 원인(15.6~48.3 s, 제어 스텝 수): obstacle 268, slow_zone 189, cruise 152, stop_wait 41,
+   lane_blocked_unconfirmed 1, path_lost 1, avoid_no_path 1 -> 불필요 감속으로 볼 만한 구간 없음 [확인]
+ - R3.1f 변경(갈림길 종료 전방 차선쌍, 외곽선 겹침 추적)은 이번 주행에서 실행되지 않음 -> 실차 [미검증]
+ - A_way 검출 혼입으로 A/B 혼선 가능성 [추정]. 재생 실험에서는 B 선택
+
+6. 개선 방향 (사용자 승인 대기, 코드 미수정)
+ - 장애물 종료 판정의 차단 조건을 진입과 같은 카메라 매칭 기준(board.obstacle_blocking)으로 통일
+   새 파라미터·상태 없음, 기존 함수 재사용
+ - 카메라 미매칭 LiDAR 차단(표지 기둥 등)은 LANE 복귀 후 기존 lane_blocked_unconfirmed 감속, 경로 충돌 검사,
+   SafetySupervisor 가 처리 (안전 기준 변경 없음)
+ - 위험: 회피 후 카메라가 놓친 실제 장애물 -> 재회피 대신 감속·정지 (기존 LANE 동작과 동일)
+ - 검증 계획: 051441·035611 재생, test_obstacle·test_branch + 공용 미션 변경이므로 전체 회귀

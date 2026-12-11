@@ -1,0 +1,152 @@
+# TT-02 Run80 PROJECT_STATUS
+
+새 채팅은 이 문서 → 최신 코드(브랜치 `claude/beautiful-ride-l9b7rs`) → 최신 로그 순으로 보면 바로 이어서 작업할 수 있다.
+코드 수정이나 주행 분석이 끝날 때마다 이 문서를 갱신한다.
+
+표기: **[확인]** 로그·재생으로 확인 / **[재생]** 기록 재생(개루프)에서만 확인 / **[폐루프]** 가정 형상 합성 시험에서만 확인 / **[미검증]** 실차 미확인 / **[가정]** 실측 안 한 설정값
+
+---
+
+## 1. 현재 버전
+
+| 항목 | 값 |
+|---|---|
+| 버전 | R3.1f (`tt02_run80_ws/VERSION`) |
+| 커밋 | 2e09e14 (R3.1f: 갈림길 합류 후 일반 주행 복귀 + 외곽선 추적 개선) |
+| 최신 실차 기록 | run80_20261212_051441 (R3.1f, 설치본 2e09e14 일치) |
+| 다음 작업 | 장애물 종료 판정 기준 통일 (§8-1, 사용자 승인 대기) |
+
+## 2. 코드 구조
+
+- 실시간 코드는 C++, YOLO(TensorRT)만 Python.
+- `tt02_run80_ws/src/`
+  - `tt02_core`: ROS 무관 핵심 로직(정적 라이브러리). 단위·폐루프 시험(`test/`)
+    - 인지: `bev.cpp`, `lane_extractor.cpp`, `lane_geom.cpp`, `fork.cpp`, `corner.cpp`, `cone.cpp`
+    - 경로: `mission_paths.cpp`(미션별 경로), `avoid.cpp`, `g2_join.cpp`, `path_arbiter.cpp`, `tracking.cpp`
+    - 미션: `mission.cpp`, `mission_manager.cpp`, `mission_speed.cpp`
+    - 안전: `safety.cpp`(SafetySupervisor), `drive_core.cpp`
+  - `tt02_hw`: hw_driver (PCA9685 PWM, 엔코더) 50 Hz
+  - `tt02_perception`: 카메라·BEV·차선, 3 스레드 + Python YOLO 작업자
+  - `tt02_drive`: drive_node (plan 20 Hz / steer 30 Hz / control 50 Hz)
+  - `tt02_recorder`: 주행 기록
+  - `tt02_msgs`, `tt02_bringup`(launch, `config/run80.yaml`)
+- `tt02_run80_ws/install_run80.sh`, `update_run80.sh`: 설치·증분 업데이트(무결성 검사, 자동 롤백)
+- `tools/logs/`: `upload_log80.sh`(Jetson → 비공개 Releases), `fetch_log80.sh`
+- `tools/replay/`: `replay80.cpp`(기록 개루프 재생), `build_replay.sh`
+- `tools/analysis/`, `tools/regression/`: 분석·회귀 스크립트
+- `docs/`: `ARCHITECTURE_Run80.md`(설계), `PROGRESS_R3.md`(작업 이력), `results/`(단계별 검증 기록)
+- Run78A 및 이전 버전: 변경 금지(백업 보존). 원본은 공개 저장소에 올리지 않음.
+
+## 3. 차량 제원·센서 설정 (`run80.yaml`)
+
+| 구분 | 값 |
+|---|---|
+| 조향 PWM | center 1730 µs (min 1480 / max 1980) |
+| 구동 PWM | neutral 1500, max 1750, brake 1350 µs |
+| 엔코더 | 286.75 counts/m [실측 잠정] |
+| 차체 | front .31 m, rear .08 m [가정], half_width .09 m |
+| LiDAR | RPLIDAR 10 Hz, lidar_x .213 m [실측 2026-12-12], angle_offset 180° |
+| 카메라 | /dev/video0 30 fps, BEV x_max 1.80 m, 표지판 10 Hz, sign_conf .25 |
+| I2C | PCA9685 /dev/i2c-7, addr 64 |
+| 차로 | lane_width .52 m, lane_hold .45 m / 1.2 s |
+| 경로 | path_lat_accel .09, k_rate_max 2.5 |
+| 안전 | scan age ≤ .30 s, pose age ≤ .15 s, margin .05 m, decel .60, latency .15 s [가정], min_beams 360, min_valid 100 |
+| 도로 모델 | road_max_age 1.2 s, road_max_m 1.0 m |
+| 속도 | cruise .5, obstacle .30, cone .25, branch .25, creep .12, block .25 m/s |
+| 갈림길 | A=왼쪽, cooldown 3.0 m, v_branch_search .15 [가정], stop_gap .60 [가정] |
+
+## 4. 확정 알고리즘 (실차 확인분, 변경 금지)
+
+| 기능 | 상태 | 근거 기록 |
+|---|---|---|
+| 출발·감속구간·정지선·신호 대기 | [확인] | 051441, 035611 |
+| 코너 원호 추종 | [확인] | 051441 |
+| 장애물 진입(LiDAR 차단 + 카메라 매칭, R3.1d A안) | [확인] | 051441, 035611 |
+| 장애물 회피 경로·충돌 검사 | [확인] (38.55 s 순간 재계획 1회) | 051441 |
+| 갈림길 인식·분기(pair_center / 외곽선 26 cm offset, Hermite 연결) | [확인] | 035611 |
+| SafetySupervisor 정지 기준 | [확인] | 전 기록 |
+| log80 업로드(비공개 Releases) | [확인] | 035611, 051441 |
+
+## 5. 변경 금지 사항
+
+- 기존 충돌 검사·안전 기준 완화, LiDAR 점군 임의 제외 금지
+- LiDAR 유효시간 연장·타임스탬프 갱신만으로 문제 해결 금지
+- 트랙 경로·장애물 배치 암기 주행 금지
+- 시스템 실행과 차량 출발 분리 유지. 검증 중 실제 모터 임의 구동 금지
+- Run78A 및 이전 버전 변경 금지(백업)
+- 불필요한 기능 추가·전체 리팩터링 금지. 새 예외·상태·파라미터보다 기존 함수 재사용 우선
+- 정상 동작 알고리즘(§4) 변경 금지. 최신 로그에서 실제 발생한 문제만 수정
+- 명령 유지: run80, start, stop, status80, log80. BEV/LiDAR 영상 기록 복원 금지
+- 작업 속도 개선을 이유로 주행 알고리즘 변경 금지
+- 공개 저장소에 원본 로그·Run78A 원본·토큰 커밋 금지 (토큰: Jetson `~/.tt02_run80/github_token`, 600)
+- 측정하지 않은 개선율 표기 금지. 단위시험 통과 ≠ 주행 성공
+
+## 6. 최신 주행 결과: run80_20261212_051441 (R3.1f)
+
+상세: `docs/results/R3_1f_real_run_20261212_051441.txt`
+
+| 구간 | 결과 |
+|---|---|
+| 출발·감속·정지선·신호 | 정상 [확인] |
+| 코너 | 정상 [확인] |
+| 장애물 진입·회피 | 정상, 38.55 s 순간 재계획 1회 [확인] |
+| 장애물 종료 | **실패**: 섬 꼭짓점 표지 기둥(LiDAR 군집)이 `road.blocked` 를 유지 → avoid_done 미발생 [확인] |
+| 갈림길 | 미진입(OBSTACLE 유지), odo 7.97 정지 [확인] |
+
+## 7. 문제 목록
+
+### 7-1. 해결됨 (실차 확인)
+- 갈림길 진입·분기 경로 (R3.1d~e, 035611)
+
+### 7-2. 원인 확인·미수정
+| 문제 | 원인 | 상태 |
+|---|---|---|
+| 갈림길 앞 장애물 미션 미종료·정지 (051441) | 종료 판정이 카메라 미매칭 LiDAR 차단(`road.blocked`) 사용, 진입은 카메라 매칭(`obstacle_blocking`) → 표지 기둥이 종료 차단. 035611 성공은 시점 우연 | 수정안 재생 확인 [재생], 승인 대기 |
+
+### 7-3. 수정했으나 실차 미검증
+| 항목 | 버전 | 검증 수준 |
+|---|---|---|
+| 갈림길 종료: 전방 차선쌍 중앙 경로로 일반 주행 복귀 | R3.1f | [재생] 035611, [폐루프] |
+| 외곽선 겹침 기반 추적(.10 m / 20° / .20 m, 연결성) | R3.1f | [재생] 035611·023723, [폐루프] |
+| 역 V 섬 경계 선택(x0에 외곽선 앞끝 포함) | R3.1f | [재생] |
+
+### 7-4. 미해결·미분석
+| 문제 | 상태 |
+|---|---|
+| 짧은 깔때기(fun_L ≤ .65 m) 폐루프 FAIL (035611 실제 꺾임에 해당) | 미해결 [폐루프] |
+| 38.69 s 급조향 k −0.14 → +0.90 (회피 재계획 직후) | 원인 상세 미분석 [추정: 새 회피 경로 승인] |
+| A_way/B_way 동시 검출 시 방향 혼선 | 가능성만 [추정] |
+| Jetson 업데이트 단계별 실측 시간 | 미확보 (업데이트 끝의 `소요 시간` 줄 필요) |
+| CUDA·TensorRT·ROS2·하드웨어 동작 | 이 환경에서 검증 불가 |
+
+## 8. 다음 작업
+1. 장애물 종료 판정을 진입과 같은 `board.obstacle_blocking` 기준으로 통일 (새 파라미터 없음). 승인 후 진행.
+   검증: 051441·035611 재생, test_obstacle·test_branch, 공용 미션 변경이므로 전체 회귀.
+
+## 9. 작업 재개 방법
+
+```bash
+# 로그 받기 (비공개 저장소, gh 인증 필요)
+bash tools/logs/fetch_log80.sh jakeyyy09/tt02-run-logs latest <dir>
+# 코어 빌드·시험
+cmake -S tt02_run80_ws/src/tt02_core -B <build_core> -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=ON
+cmake --build <build_core> -j8 && (cd <build_core> && ctest -j8)
+# 기록 재생 도구
+bash tools/replay/build_replay.sh <build_core> <outdir>
+# MANIFEST 재생성 (소스 변경 후 필수)
+bash tools/install/make_manifest.sh
+```
+
+Jetson 업데이트·업로드:
+```bash
+cd ~/lline- && git pull
+bash ~/lline-/tt02_run80_ws/update_run80.sh
+log80   # 주행 후 로그 업로드
+```
+
+검증 원칙: 소규모 미션 수정 = 관련 로그 재생 + 관련 시험 / 공용·안전 변경 = 전체 회귀. 재생·폐루프·실차를 구분해 기록.
+
+## 10. 갱신 이력
+| 날짜 | 내용 |
+|---|---|
+| 2026-12-12 | 최초 작성 (R3.1f, 051441 분석 반영) |

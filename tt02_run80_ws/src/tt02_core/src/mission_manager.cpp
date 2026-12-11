@@ -84,19 +84,22 @@ std::optional<Polyline> CorridorPath::step(const RoadFrame& road, const PlanCont
   const Pose2& P = c.pose; rf = road;
   const ActivePath* prev = c.active && c.active->source == src && c.active->world.size() > 3 ? c.active : nullptr;
   if (rf.center.size() < 2) { ok = false; return std::nullopt; }   // 도로 모델 무효: 새 경로·기존 경로 재검증 불가 -> 경로 없음(정지)
+  bool drop_prev = false;   // (R3.1c) 복귀 선호 중 기존 경로 끝이 복귀 차로가 아니면 경로 연속성 비용 제외 (복귀 판단을 연속성 비용이 막지 않도록)
   if (prev) {   // 기존 경로 우선 유지 판정
     const AvoidConfig& k = planner.cfg; Polyline lp = to_local(P, prev->world);
     const double ahead = path_ahead(*prev, P);
     std::string why; double mc = kInf;
     // 검증 거리: 남은 경로 - .45 m (추종 법칙 전방주시가 경로 끝을 넘지 않는 범위)
-    const bool fine = lp.size() > 5 && planner.verify(rf, lp, *c.pts, c.k, std::max(c.speed, .2), std::max(.5, ahead - .45), &mc, &why);
+    const bool fine = lp.size() > 5 && planner.verify(rf, lp, obs(c), c.k, std::max(c.speed, .2), std::max(.5, ahead - .45), &mc, &why);
     const bool edge_bad = !fine && why == "road_edge";
     bool end_bad = false;
+    double end_lat = kNaN;
     if (!rf.lanes.empty()) {   // 경로 끝 = 차로 중심 정렬
-      Projection pe = project(rf.center, lp.back()); double b = kInf;
+      Projection pe = project(rf.center, lp.back()); double b = kInf; end_lat = pe.lateral;
       for (double l : rf.lanes) b = std::min(b, std::abs(pe.lateral - l));
       end_bad = b > k.keep_end_tol;
     }
+    drop_prev = std::isfinite(pref_lane) && !(std::abs(end_lat - pref_lane) <= k.keep_end_tol);
     if (c.new_lane) { edge_n_ = edge_bad ? edge_n_ + 1 : 0; end_n_ = end_bad ? end_n_ + 1 : 0; }
     const char* replan = nullptr;
     if (!fine && !edge_bad) replan = "replan_unsafe";                  // 충돌·추종 실패: 즉시
@@ -104,18 +107,23 @@ std::optional<Polyline> CorridorPath::step(const RoadFrame& road, const PlanCont
     else if (ahead < k.keep_ahead) replan = "replan_ahead";
     else if (edge_n_ >= k.keep_noise_n) replan = "replan_road_edge";    // 경계 위반 연속 확인
     else if (end_n_ >= k.keep_noise_n) replan = "replan_end_align";
+    else if (std::isfinite(pref_lane) && c.new_lane && !(std::abs(end_lat - pref_lane) <= k.keep_end_tol)) replan = "replan_return";   // (R3.1c) 복귀 시도 (차선 프레임당 1회)
     if (!replan) {   // 경계 위반이 연속 확인 전이어도 충돌·추종 검증은 통과한 상태 (verify 는 충돌 검사 후 경계 검사)
       ok = true; last = "kept"; if (reason) *reason = "kept"; return std::nullopt;
     }
     last = replan;
   }
   std::vector<Vec2> prev_sd;   // 확정 경로를 현재 도로좌표 (s,d) 로 -> 경로 연속성 비용
-  if (prev) {
+  if (prev && !drop_prev) {
     Projection pv = project(rf.center, {0, 0});
     for (auto& q : to_local(P, prev->world)) { Projection pr = project(rf.center, q); prev_sd.push_back({pr.station - pv.station, pr.lateral}); }
   }
-  AvoidPlan ap = planner.plan(rf, *c.pts, c.k, std::max(c.speed, .2), prev_sd);
+  AvoidPlan ap = planner.plan(rf, obs(c), c.k, std::max(c.speed, .2), prev_sd, pref_lane);
   if (reason) *reason = ap.reason;
+  // (R3.1c) 복귀 시도 재계획이 복귀 차로에 닿지 못하면(장애물 등) 기존 확정 경로 유지 (경로 교체 반복 방지)
+  if (prev && !std::strcmp(last, "replan_return") && (!ap.ok || ap.d.empty() || !(std::abs(ap.d.back() - pref_lane) <= planner.cfg.keep_end_tol))) {
+    ok = true; last = "kept_return_blocked"; if (reason) *reason = "kept"; return std::nullopt;
+  }
   if (ap.ok) { ok = true; if (!prev) last = "new"; return to_world(P, ap.path); }
   last = "fail";
   ok = prev && verify(c, to_local(P, prev->world));   // 기존 확정 경로를 최신 스캔으로 재검증 -> 유효하면 유지, 아니면 경로 없음 (정지)
@@ -123,7 +131,7 @@ std::optional<Polyline> CorridorPath::step(const RoadFrame& road, const PlanCont
 }
 bool CorridorPath::verify(const PlanContext& c, const Polyline& local) const {
   std::string why; double mc;
-  return rf.center.size() > 1 && local.size() > 5 && planner.verify(rf, local, *c.pts, c.k, std::max(c.speed, .2), 1.0, &mc, &why);
+  return rf.center.size() > 1 && local.size() > 5 && planner.verify(rf, local, obs(c), c.k, std::max(c.speed, .2), 1.0, &mc, &why);
 }
 
 // ---------------- DoneMission ----------------

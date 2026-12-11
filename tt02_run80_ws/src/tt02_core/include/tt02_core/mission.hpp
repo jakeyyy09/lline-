@@ -42,6 +42,9 @@ struct MissionConfig {
   double obstacle_match_conf = .30, obstacle_link = .06;   // 카메라-LiDAR 매칭 obstacle 최소 신뢰도, 스캔 군집 연결 거리 [m] (Run78A fusion40)
   double cone_trigger_x = 1.2, cone_trigger_y = .7, cone_search_max_m = 3.0, cone_retry_m = 1.0, cone_stuck_s = 3.0;
   double obstacle_min_conf = .3, obstacle_mem_s = 2.0, obstacle_mem_m = 3.0, obstacle_retry_s = 1.0;
+  // (R3.1c) 원래 차로 복귀 [가정]: 차로 대응 허용 횡차, 차체 앞뒤 통과 여유, 통과 확인 전 회피 종료 보류 상한 거리
+  bool obstacle_return = true;   // (R3.1c) 원래 차로 복귀 선호 사용
+  double obstacle_return_tol = .15, obstacle_return_margin = .10, obstacle_return_max_m = 3.0;
   double parking_trigger_x = .6, parking_front_stop_m = .12;
   std::vector<std::array<double, 3>> parking_steps;   // steer_us, speed, distance
   std::string start_state = "WAIT_START";

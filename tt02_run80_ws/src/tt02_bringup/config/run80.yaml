@@ -153,6 +153,28 @@ tt02_drive:
     obstacle_mem_s: 2.0
     obstacle_mem_m: 1.0
     obstacle_retry_s: 1.0
+    # (R3.1c) 원래 차로 복귀 선호 [가정]: 차로 대응 허용 횡차, 차체 앞뒤 통과 여유, 통과 확인 전 회피 종료 보류 상한
+    obstacle_return: true
+    obstacle_return_tol: 0.15
+    obstacle_return_margin: 0.10
+    obstacle_return_max_m: 3.0
+    # (R3.1c) 카메라 obstacle 가상 점유 (막힘 판정·회피 계획 전용, 안전 제어는 LiDAR만) [가정, 실차 미검증]
+    cam_obs_enable: true
+    cam_obs_conf: 0.50           # obstacle 최소 신뢰도
+    cam_obs_x_min: 0.30          # 사용 범위 (촬영 시각 차량좌표) [m]
+    cam_obs_x_max: 3.0
+    cam_obs_y_max: 1.2
+    cam_obs_gate: 0.25           # 같은 장애물 연결 거리 (+ 위치오차/2) [m]
+    cam_obs_min_hits: 3          # 연속 검출 횟수
+    cam_obs_hit_gap_s: 0.50      # 연속 판정 간격 상한 [s]
+    cam_obs_mem_s: 1.0           # 마지막 관측 후 유지 [s]
+    cam_obs_half_w: 0.15         # 가상 장애물 반폭 [m] (상자 크기 미실측)
+    cam_obs_depth: 0.30          # 가상 장애물 깊이 [m] (상자 크기 미실측)
+    cam_obs_err0: 0.05           # 위치오차 = err0 + err_k * 거리 [m]
+    cam_obs_err_k: 0.06
+    cam_obs_lidar_r: 0.20        # 추정 영역 밖 이 거리 안 LiDAR 점 = 같은 장애물 (실측 갱신, 가상 점 없음) [m]
+    cam_obs_lidar_hold_s: 0.30
+    cam_obs_plan_err_ratio: 0.5  # 경로계획용 오차 = 막힘판정 오차 x 비율 [가정]
     cone_w_min: 0.02             # [실측] 라이다 높이에서 라바콘 폭 범위
     cone_w_max: 0.25
     cone_min_pts: 2

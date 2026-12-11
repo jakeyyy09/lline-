@@ -67,7 +67,8 @@ class DriveCore {
   DriveConfig c_;
   mutable std::mutex in_mu_; Inputs in_; PoseHistory hist_; std::optional<ScanFrame> scan_pend_; InputStats st_;
   // 계획 상태 (plan 스레드 전용): 미션 모듈 + 경로 중재 + 직전 차선 프레임·경로 요청
-  MissionManager missions_; PathArbiter arbiter_; std::optional<LaneFrame> last_lane_; PathRequest last_path_ = PathRequest::None;
+  MissionManager missions_; PathArbiter arbiter_; CamObstacleTracker cam_obs_; std::optional<SignFrame> cam_pend_;   // 계획 스레드 전용 (R3.1c). cam_pend_: 촬영 시각 자세 미도착 검출 대기
+  std::optional<LaneFrame> last_lane_; PathRequest last_path_ = PathRequest::None;
   uint64_t plan_seen_gen_ = 0, plan_epoch_ = 0;
   // 공유 출력 (plan -> steer/control) + 주행 허가 (모두 out_mu_ 보호)
   mutable std::mutex out_mu_; ActivePath active_; MissionPlan plan_; double plan_stamp_ = kNaN;

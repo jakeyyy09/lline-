@@ -12,7 +12,10 @@ namespace tt02 {
 class CorridorPath {
  public:
   CorridorPlanner planner; bool ok = true; RoadFrame rf;   // rf: 이번 주기 계획 기준 도로 (verify 공용)
-  void reset() { ok = true; rf = RoadFrame{}; edge_n_ = end_n_ = 0; }
+  bool use_obs = false;             // (R3.1c) 장애물 점 = LiDAR + 카메라 가상 점유 (PlanContext.obs_pts). 회피 미션만 사용, 라바콘은 LiDAR만
+  double pref_lane = kNaN;          // (R3.1c) 복귀 선호 차로 횡위치 (NaN: 기존 현재 차로). 기존 경로 끝이 다르면 새 차선 프레임마다 재계획 시도
+  void reset() { ok = true; rf = RoadFrame{}; edge_n_ = end_n_ = 0; pref_lane = kNaN; }
+  const Polyline& obs(const PlanContext& c) const { return use_obs && c.obs_pts ? *c.obs_pts : *c.pts; }
   // 기존 확정 경로 우선: 남은 전체 구간을 최신 스캔으로 검증(충돌·추종 실패·근접 이격은 즉시 재계획, 도로 경계·끝 정렬은 연속 프레임 확인)해
   // 유지 가능하면 DP 재계획 없이 유지(ok, nullopt). 아니면 기존 CorridorPlanner DP 로 새 경로 생성 -> world 경로 반환.
   // 새 경로 실패 시 기존 확정 경로를 최신 스캔으로 재검증(ok)
@@ -62,6 +65,9 @@ class ObstacleMission : public PathMission {   // 차로 점유물 회피 (LiDAR
   const DriveConfig& c_; CorridorPath gen_; bool done_ = false;
   double obs_odo_ = kNaN, obs_t_ = -1e18, block_t_ = -1e18;
   double exit_odo_ = -1e18;   // (R3.1) 추종 경로 막힘으로만 진입한 경우: 진입 시 막힘 위치에 도달하기 전에는 회피 종료 금지
+  // (R3.1c) 원래 차로 기억: 진입 시 차로 중심선(world) + 그 기준 차로 횡위치. 차량 전체가 장애물을 지난 뒤(passed_) 복귀 선호
+  Polyline origin_w_; double origin_ld_ = kNaN, enter_odo_ = 0, enter_s_ = kNaN; bool passed_ = false;
+  double origin_d(const PlanContext& c) const;   // 원래 차로의 현재 도로좌표 횡위치 (현재 차로 목록에 대응되지 않으면 NaN)
   mutable double arc_block_t_ = -1e18;   // (R3.1b) 원호 추종 중 막힘(확인됨) 마지막 관측 시각: 막힘 판정 깜빡임에도 감속 유지 (obstacle_mem_s)
   mutable double probe_t_ = kNaN; mutable bool probe_ok_ = false; mutable std::string probe_reason_;   // (R3.1) 추종 경로 막힘 시 회피 경로 사전 계획 결과 (같은 주기 기록용)
 };

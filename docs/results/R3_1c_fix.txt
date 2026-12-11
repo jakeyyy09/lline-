@@ -1,0 +1,96 @@
+R3.1c 수정·검증 기록 (카메라 연속 검출 장애물 반영 A안 + 원래 차로 복귀 우선 B안) - 2026-12-11
+==========================================================================
+기준: R3.1b (사용자 설치본). 원인 분석: R3_1b_real_run_20261211_223520.txt
+ - 223520 정지 원인: 상자 2를 LiDAR가 0.92 m에서 처음 검출(카메라는 약 68 s부터 약 2 m에서 검출).
+   계획기가 현재 차로(3차로) 유지 비용으로 3차로에 남아 no_corridor -> 정지
+
+[소스 변경] (tt02_run80_ws/src)
+ 신규 tt02_core/include/tt02_core/cam_obstacle.hpp, src/cam_obstacle.cpp  CamObstacleTracker
+   - 카메라 obstacle 검출(촬영 시각 자세로 world 고정)을 추적. 연속 min_hits(3)회(간격 <= hit_gap_s .5 s) 확인 시 가상 장애물
+   - 위치오차 err = err0 + err_k * 거리. 가상 장애물 = 카메라 시선 방향 직사각형(반폭 half_w + err, 깊이 depth + 2err)
+     막힘 판정용 : 오차 전체 반영 / 경로계획용 : 오차 x plan_err_ratio(.5)  (계획 공간 과소 방지)
+   - LiDAR 군집과 1:1 연결(추정 영역 + lidar_r 안 군집 중심, 또는 공칭 영역 안 점): 연결되면 추정 위치를 실측(최근접 점)으로 갱신,
+     오차 err0 로 축소, lidar_hold_s(.3 s) 동안 가상 점 생성 안 함 -> 중복 장애물 없음. 인접 상자 군집은 다른 추적에 연결 안 함
+   - 가까운 추적 중복 병합, 차량 뒤로 지난 추적 삭제, mem_s(1.0 s) 미관측 만료, 중심이 도로 밖(d_left/d_right 밖)이면 제외
+ tt02_core drive_core.*  plan_tick: 카메라 프레임 촬영 시각 자세 -> observe, LiDAR 점 + 가상 점으로
+   lane_blocked / path_blocked 재계산, PlanContext.obs_pts(LiDAR+계획용 가상점), cam_obs_n, cam_blocked 전달
+   avoid_reason 열에 " cam=N"(가상 장애물 수) 추가. 재시작·시계 기준 변경 시 추적 초기화
+ tt02_core mission_api.hpp  DriveConfig.cam_obs, PlanContext 3개 필드
+ tt02_core avoid.hpp/.cpp  CorridorPlanner::plan 에 pref_lane 인자(기본 NaN = 기존 동작). 유한값이면 w_stay 기준 차로만 교체
+   (DP·비용항·여유·차체 치수 변경 없음)
+ tt02_core missions.hpp, mission_manager.cpp  CorridorPath
+   - use_obs: 회피 미션은 obs_pts(LiDAR+가상)로 계획·유지검증·verify
+   - pref_lane 이 있고 기존 경로 끝이 pref 차로가 아니면 이전 경로 비용(prev_sd) 미사용, 새 차선 프레임에서 재계획(replan_return)
+   - 복귀 재계획 결과가 pref 차로에 못 미치면 기존 경로 유지(kept_return_blocked) -> 복귀 시도 반복 진동 방지
+ tt02_core mission_paths.cpp  ObstacleMission
+   - 진입 확정: LiDAR obstacle 연결 또는 cam_blocked(가상 점만으로 자기 차로/원호 막힘)
+   - 진입 시 원래 차로 기억: 진입 시점 차로 중심선(world, 3 m 직선 연장) + lane_d -> 현재 프레임 횡위치로 환산(origin_d)
+   - passed_ : 진입 후 주행거리 >= 막힘 거리 이고, 원래 차로 폭 안 [-(rear+margin), front+margin] 구간에 점유 점 없음
+     (차량 전체 통과 + 복귀 차로 비어 있음). 이때만 pref_lane = origin_d (비용 선호. 강제 아님)
+   - 복귀 경로가 막히면 계획기가 다른 차로/현재 차로를 선택(실시간 판단). avoid_reason " ret=±d.dd"
+   - 종료 보류: 원래 차로와 다르면 통과 전 obstacle_return_max_m(3 m) 이내, 또는 통과 후 복귀 경로가 원래 차로로 끝날 때 유지
+   - cam_blocked 진입 시 exit_odo_ 를 막힘 거리까지 연장(1.6 m 경계 판정 깜빡임으로 즉시 종료 방지)
+ mission.hpp  obstacle_return(true), obstacle_return_tol .15, obstacle_return_margin .10, obstacle_return_max_m 3.0
+ tt02_drive drive_node.cpp, tt02_bringup run80.yaml  위 파라미터 + cam_obs_* 16개 (모두 [가정])
+ 시험: test/test_cam_obstacle.cpp(신규 9항목), test/sim_world.hpp(낮은 상자 lidar_r, 카메라 위치오차·편향·시드),
+       test/test_obstacle.cpp(실차 유사 시나리오 6종 + return_origin_lane, 모드 off/cam/ret/on, 시드 인자)
+ VERSION R3.1c, MANIFEST.sha256 재생성
+ 변경 없음: CorridorPlanner DP·비용 구조, 도로 모델(LocalRoad), 코너 추종, SafetySupervisor(LiDAR 전용 그대로),
+   PathArbiter, 횡단보도·갈림길·라바콘·주차 미션, LiDAR 유효시간 0.30 s, 실행 명령, 메시지·기록 열 구성
+
+[검증] (x86, 합성·재생. 실차 아님)
+ ctest: 100% tests passed, 0 tests failed out of 11 (test_cam_obstacle 추가)
+ test_cam_obstacle 9항목 PASS: 연속 확인, 간격 초과 리셋, LiDAR 갱신·중복 방지, LiDAR 소실 후 가상 재개, 인접 군집 미연결,
+   만료·통과 삭제, 도로 밖 제외, 막힘/계획 영역 크기(2.5 m: .35/.25 m), 필터·비활성
+ R3.1b 대비 회귀: test_drive keep path_block branch corner crosswalk 결과 동일
+ test_obstacle: 기존 시나리오 전부 PASS. B안으로 회피 후 원래 차로 복귀하는 것이 의도된 변화
+   single_center 종료 d -0.521 -> 0.001 / noise_lane_single 승인 4 -> 23 / run78a_like_noisy 5 -> 17 (종료 -0.049 m, -1.9°)
+   계획 시간 p95 최대 약 4.7 ms (합성 x86)
+ 실차 유사 합성 (낮은 상자: LiDAR 근거리만 검출, 카메라 오차·편향 가정, 시드 10개) [합성, 배치·센서 모두 가정]
+   시나리오                     R3.1b 동작(off)   R3.1c(on)
+   real_223520_like (간격 .96)  0/10             0/10 (모두 충돌 없이 조기 정지)
+   b1vis_gap096                 0/10             5/10
+   b1vis_gap136                 0/10             9/10
+   gap136                       0/10             2/10
+   gap176                       0/10             9/10
+   gap216                       0/10             9/10
+   충돌 전 시나리오 0. 성공률은 합성 조건 값이며 실차 향상률이 아님
+   참고: LiDAR 완전 검출·카메라 꺼짐에서도 간격 .96 통과 시 최소여유 0.05 m (여유 0)
+ return_origin_lane: off FAIL(옆 차로 종료 -0.52), ret/on PASS(통과 후 원래 차로 -0.08)
+ TSan test_threads 2회: 경고 0, violations 0
+ 노드 모의 컴파일 drive/recorder/perception (-Wall -Wextra): 경고 0. 파라미터 대조 mismatch 0 (cam_obs_plan_err_ratio 포함)
+
+[실차 기록 재생] replay80 (개루프: 기록 센서·차량 운동 그대로, 판정만 비교)
+ run80_20261211_202026, 212459: R3.1b 대비 결정 차이 0 (202026 은 가상 장애물 277주기 생성, 결정 영향 없음)
+ run80_20261211_223520 (이번 정지): 140주기 차이
+   - 가상 장애물 64.06 s부터, OBSTACLE 진입 66.16 s (R3.1b 66.36 s)
+   - 66.41 s부터 no_corridor -> 상자 2 앞이 아니라 상자 1 앞에서 조기 정지 판정
+   - plan_err_ratio 0 으로 해도 통과 공간 없음
+   - 판단: 실제 배치(종방향 약 0.96 m, 횡 약 0.18 m 간격)는 카메라 위치 정밀도(LiDAR 대비 약 .15~.35 m 차이 측정) 밖.
+     이 기록에서는 여전히 정지(실패). 다만 상자 2 앞 근접 정지 대신 더 이른 무충돌 정지 판정
+   - 기록 확인값: 상자 2 카메라 추적 약 66.5 s 시작(LiDAR보다 약 5 s 먼저), 도로 밖 물체 좌측 경계 밖 0.15 m(제외됨),
+     전방 추가 상자 가능성 있음
+   - 개루프 재생이라 조기 정지 이후의 실제 차량 거동은 재현되지 않음
+
+[증분 업데이트 시험] update_run80.sh (가짜 HOME + 가짜 colcon(ELF 산출), R3.1b 설치본 복제에서)
+ R3.1b -> R3.1c: rc 0, 49 s, 변경 17 / 추가 3 / 유지 82, 코어 시험 11 통과, Build ID 검증 OK
+   경고 1: build_core_check 재구성(시험용 경로 복사 때문)
+ --rollback -> R3.1b 복원 OK, 재업데이트 20 s(ccache 19/19), 3회차 "변경 없음"
+ 이후 cam_obs_plan_err_ratio 파라미터 1개 추가(drive_node.cpp, run80.yaml) -> 업데이트 시험 미재실시, ctest·파라미터 대조만 재실시
+
+[가정 파라미터] (실측 필요)
+ cam_obs_err0 .05 / err_k .06 (카메라 위치오차 모델), half_w .15 / depth .30 (상자 치수 미실측), plan_err_ratio .5,
+ min_hits 3, hit_gap_s .5, mem_s 1.0, gate .25, lidar_r .20, lidar_hold_s .30,
+ obstacle_return_tol .15, margin .10, max_m 3.0
+
+[미검증 / 미완료]
+ - Jetson colcon 빌드·실행, ROS2 노드 기동, CUDA·TensorRT YOLO 검출 품질, 카메라·LiDAR·PWM 실동작: 미검증
+ - 실차 폐루프 주행: 미검증. 위 합성 성공률은 실주행 성공을 의미하지 않음
+ - 카메라 거리별 위치오차 실측 없음(기록 3건 비교로 대략값만), 상자 높이·LiDAR 장착 높이/기울기 미확인(C안 미실시)
+ - 223520 배치 통과: 미해결
+
+[위험]
+ - 카메라 오검출 연속 3회 -> 가상 장애물로 감속·회피·정지 가능 (SafetySupervisor 는 LiDAR 전용이라 가상 점으로 비상정지하지 않음)
+ - B안으로 회피 경로 재계획·승인 횟수 증가 (복귀 경로 포함)
+ - cam_obs_enable false, obstacle_return false 로 각각 R3.1b 동작으로 되돌릴 수 있음
+   (단 R3.1c 의 pref 없는 경로에서는 기존 결과와 같음을 시험으로 확인; 두 플래그 모두 false 는 test_obstacle off 모드와 같은 조건)

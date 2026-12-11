@@ -1,4 +1,5 @@
 // 경로 미션: LaneFollow / Obstacle / Cones / Branch / Parking. (R2-A 동작 그대로 이관)
+#include <cstdio>
 #include <cstring>
 #include "tt02_core/fork.hpp"
 #include "tt02_core/g2_join.hpp"
@@ -58,10 +59,12 @@ void LaneFollowMission::finalize(const PlanContext& c, const ActivePath& next, M
 }
 
 // ================= Obstacle =================
-ObstacleMission::ObstacleMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; gen_.planner.fp = c.fp; }
-void ObstacleMission::reset() { gen_.reset(); done_ = false; obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = -1e18; exit_odo_ = -1e18; arc_block_t_ = -1e18; }
+ObstacleMission::ObstacleMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; gen_.planner.fp = c.fp; gen_.use_obs = true; }
+void ObstacleMission::reset() { gen_.reset(); done_ = false; obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = -1e18; exit_odo_ = -1e18; arc_block_t_ = -1e18;
+  origin_w_.clear(); origin_ld_ = enter_s_ = kNaN; enter_odo_ = 0; passed_ = false; }
 void ObstacleMission::observe(const PlanContext& c, MissionBoard& b) {   // 카메라 obstacle 이 LiDAR 군집과 유일 매칭될 때만 기억 (LiDAR 막힘과 함께 진입 조건)
-  if (b.obstacle_matched > 0 && c.t >= block_t_) { obs_odo_ = c.odo; obs_t_ = c.t; }
+  // (R3.1c) LiDAR 미관측 카메라 연속 검출 장애물이 그 자체로 자차 차로를 막을 때도 확인으로 인정 (위치가 다른 카메라 검출은 기존과 같이 미확인)
+  if ((b.obstacle_matched > 0 || c.cam_blocked) && c.t >= block_t_) { obs_odo_ = c.odo; obs_t_ = c.t; }
 }
 bool ObstacleMission::confirmed(const PlanContext& c) const {
   const MissionConfig& m = c_.mission;
@@ -74,7 +77,7 @@ bool ObstacleMission::trigger(const PlanContext& c, const MissionBoard& b) const
   // (R3.1 path_blocked / R3.1b lane_blocked 통일) 코너 원호 추종 중 막힘: 지금 도로 모델로 회피 경로가 계획될 때만 진입.
   // 계획 불가(코너 도중 차선 모델과 차량 방향 불일치 -> vehicle_outside_corridor 등)면 진입하지 않고
   // advise_idle 감속(v_block) + 원호 추종 유지, 근접 정지는 SafetySupervisor (실차 run80_20261211_212459)
-  AvoidPlan ap = gen_.planner.plan(c.road->frame, *c.pts, c.k, std::max(c.speed, .2), {});
+  AvoidPlan ap = gen_.planner.plan(c.road->frame, gen_.obs(c), c.k, std::max(c.speed, .2), {});
   probe_t_ = c.t; probe_ok_ = ap.ok; probe_reason_ = ap.reason;
   return ap.ok;
 }
@@ -82,6 +85,26 @@ void ObstacleMission::enter(const PlanContext& c, MissionBoard&) {
   gen_.reset(); done_ = false;
   // 차로 기준 막힘 없이 추종 경로 기준으로만 진입: 종료 판정(차로 기준)이 진입 직후 성립하지 않도록 막힘 위치까지 종료 보류
   exit_odo_ = !c.road->blocked && c.road->path_blocked && std::isfinite(c.road->path_block_s) ? c.odo + c.road->path_block_s : -1e18;
+  // (R3.1c) 카메라 가상 점유로 진입: 막힘 판정 거리 경계에서 깜빡여 진입 직후 종료되지 않도록 막힘 위치 도달 전 종료 보류 (R3.1 규칙 적용 확대)
+  if (c.cam_blocked && c.road->blocked && std::isfinite(c.road->block_s)) exit_odo_ = std::max(exit_odo_, c.odo + c.road->block_s);
+  // (R3.1c) 원래 차로 기억 (차로 중심선 world + 끝 직선 연장 3 m: 회피 구간이 중심선 관측 범위를 넘어도 횡위치 대응)
+  origin_w_.clear(); origin_ld_ = kNaN; passed_ = false; enter_odo_ = c.odo;
+  enter_s_ = c.road->blocked ? c.road->block_s : c.road->path_block_s;
+  const RoadFrame& f = c.road->frame;
+  if (c.road->ok && f.center.size() > 1) {
+    origin_w_ = to_world(c.pose, f.center); origin_ld_ = c.road->lane_d;
+    Vec2 a = f.center[f.center.size() - 2], e = f.center.back(); double L = std::hypot(e.x - a.x, e.y - a.y);
+    if (L > 1e-6) origin_w_.push_back(c.pose.to_world({e.x + (e.x - a.x) / L * 3.0, e.y + (e.y - a.y) / L * 3.0}));
+  }
+}
+double ObstacleMission::origin_d(const PlanContext& c) const {
+  const RoadFrame& f = c.road->frame;
+  if (origin_w_.size() < 2 || !std::isfinite(origin_ld_) || f.center.size() < 2 || f.lanes.empty()) return kNaN;
+  const Projection po = project(to_local(c.pose, origin_w_), {0, 0}), pv = project(f.center, {0, 0});
+  const double d = pv.lateral - (po.lateral - origin_ld_);   // 원래 차로 중심의 현재 도로좌표 횡위치
+  double best = kNaN, bd = c_.mission.obstacle_return_tol;
+  for (double l : f.lanes) if (std::abs(l - d) <= bd) { bd = std::abs(l - d); best = l; }
+  return best;
 }
 MissionResult ObstacleMission::update(const PlanContext& c, MissionBoard&, MissionPlan& p) {
   const MissionConfig& m = c_.mission;
@@ -108,11 +131,35 @@ std::optional<ActivePath> ObstacleMission::propose(const PlanContext& c, const M
   const LocalRoad& road = *c.road;
   if (!road.ok) tel.avoid_reason = "road_stale";
   std::optional<ActivePath> cand;
+  // (R3.1c) 원래 차로 복귀 선호: 차량 전체(후단 + 여유)가 진입 장애물을 지나 원래 차로의 차체 옆 구간이 비었을 때부터.
+  // 계획기 유지 비용 기준만 바꿈 (점유·경계·검증 제약 동일) -> 복귀 경로가 없으면 현재 상황대로 계획 (강제 아님)
+  const MissionConfig& m = c_.mission;
+  const double od = road.ok && m.obstacle_return ? origin_d(c) : kNaN;
+  if (!passed_ && std::isfinite(od) && (!std::isfinite(enter_s_) || c.odo >= enter_odo_ + enter_s_)) {
+    bool side = false;
+    for (auto& q : gen_.obs(c)) {
+      if (q.x < -(c_.fp.rear + m.obstacle_return_margin) || q.x > c_.fp.front + m.obstacle_return_margin) continue;
+      if (std::abs(project(road.frame.center, q).lateral - od) <= road.frame.lane_width / 2) { side = true; break; }
+    }
+    passed_ = !side;
+  }
+  const bool want_return = passed_ && std::isfinite(od) && std::abs(od - road.lane_d) >= .05;
+  gen_.pref_lane = want_return ? od : kNaN;
   if (auto w = gen_.step(road.frame, c, PathSource::Avoid, &tel.avoid_reason)) cand = make_path(*w, PathSource::Avoid, c);
+  if (want_return) { char b[24]; std::snprintf(b, sizeof b, " ret=%+.2f", od); tel.avoid_reason += b; }   // 기록용
   // 회피 종료: 자차 차로 전방 비어 있음(진입과 같은 막힘 판정 LocalRoad.blocked) + 차로 중심/평행 정렬
+  // (R3.1c) 원래 차로가 다르면: 통과 전(진입 후 obstacle_return_max_m 이내)이거나 복귀 경로가 계획된 동안 종료 보류
   if (road.ok && road.frame.center.size() > 1) {
     Projection pv = project(road.frame.center, {0, 0});
-    if (!road.blocked && c.odo >= exit_odo_ && std::abs(pv.lateral - road.lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) done_ = true;
+    bool hold = false;
+    if (std::isfinite(od) && std::abs(od - road.lane_d) >= .05) {
+      if (!passed_) hold = c.odo - enter_odo_ < m.obstacle_return_max_m;
+      else {
+        const Polyline* pw = cand ? &cand->world : c.active && c.active->source == PathSource::Avoid && c.active->world.size() > 1 ? &c.active->world : nullptr;
+        hold = pw && std::abs(project(road.frame.center, c.pose.to_local(pw->back())).lateral - od) < c_.avoid.keep_end_tol;
+      }
+    }
+    if (!hold && !road.blocked && c.odo >= exit_odo_ && std::abs(pv.lateral - road.lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) done_ = true;
   }
   return cand;
 }

@@ -64,3 +64,9 @@
 - 사용자 지시: A안만. 원호 추종 중 lane_blocked·path_blocked 모두 회피 경로 확보 후 진입, 실패 시 0.25 m/s 감속 + 원호 유지. B·C안 미적용, 다른 알고리즘 변경 금지
 - 변경: LocalRoad.on_arc, ObstacleMission trigger/advise_idle(+깜빡임 감속 유지 obstacle_mem_s), test_path_block M3 개명·M6~M10 추가
 - 결과: docs/results/R3_1b_fix.txt. 기존 회귀 R3.1 과 동일, 실차 2개 기록 재생 확인. 실차 폐루프 미검증
+
+## R3.1c 카메라 연속 검출 장애물 반영(A안) + 원래 차로 복귀 우선(B안)
+
+- 사용자 지시: A·B안 함께. CorridorPlanner·도로 모델·코너·안전·다른 미션 유지, 실차 기록 223520 기반 검증, 증분 업데이트 스크립트 반영. LiDAR 유효시간 연장·배치 암기 금지
+- 변경: CamObstacleTracker(신규), drive_core 가상 점 병합, CorridorPlanner pref_lane 인자, CorridorPath 복귀 재계획, ObstacleMission 원래 차로 기억·통과 판정, 파라미터 20개 [가정]
+- 결과: docs/results/R3_1c_fix.txt. ctest 11/11. 223520 재생은 여전히 정지(더 이른 무충돌 정지 판정). 실차 폐루프·Jetson 미검증

@@ -12,6 +12,7 @@ DriveCore::DriveCore(const DriveConfig& c) : c_(unify(c)), missions_(c_) {
   sup_.cfg = c.safety; sup_.fp = c_.fp; arbiter_.cfg = c.arbiter; pi0_ = pi_ = c.speed;
   speed_plan0_.creep = c.mission.v_creep; speed_plan0_.coast = c.mission.stop_coast_m; speed_plan0_.decel = c.mission.stop_profile_decel;
   speed_plan_ = speed_plan0_;
+  cam_obs_.cfg = c_.cam_obs; cam_obs_.fp = c_.fp; cam_obs_.link = c_.cone.link;
 }
 
 void DriveCore::on_motion(const MotionState& m) {
@@ -132,9 +133,9 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   auto t0 = std::chrono::steady_clock::now();
   PlanTelemetry tel; tel.t = now;
   bool armed, ever; uint64_t gen; { std::lock_guard<std::mutex> l(out_mu_); armed = armed_; ever = ever_armed_; gen = gen_; }
-  if (gen != plan_seen_gen_) { plan_seen_gen_ = gen; if (armed) { missions_.reset(); last_path_ = PathRequest::None; } }   // 재출발: 미션 판단 상태 초기화
+  if (gen != plan_seen_gen_) { plan_seen_gen_ = gen; if (armed) { missions_.reset(); cam_obs_.reset(); cam_pend_.reset(); last_path_ = PathRequest::None; } }   // 재출발: 미션 판단 상태 초기화
   Inputs in; { std::lock_guard<std::mutex> l(in_mu_); in = in_; }   // 스냅샷 (복사 후 잠금 해제)
-  if (in.clock_epoch != plan_epoch_) { plan_epoch_ = in.clock_epoch; last_lane_.reset(); missions_.reset(); last_path_ = PathRequest::None; }   // 시계 초기화: 이전 시간축 차선 폐기
+  if (in.clock_epoch != plan_epoch_) { plan_epoch_ = in.clock_epoch; last_lane_.reset(); missions_.reset(); cam_obs_.reset(); cam_pend_.reset(); last_path_ = PathRequest::None; }   // 시계 초기화: 이전 시간축 차선 폐기
   const MotionState& m = in.motion; const Pose2& P = m.pose;
   const bool new_lane = in.lane && in.lane->seq != in.lane_seq_used && in.lane->pose_ok;
   const bool new_signs = in.signs && in.signs->seq != in.sign_seq_used;
@@ -142,7 +143,23 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   if (new_lane) { last_lane_ = *in.lane; tel.lane_seq = in.lane->seq; tel.new_lane = true; }
   const ScanFrame* scan = in.scan && in.scan->pose_ok ? &*in.scan : nullptr;
   Polyline pts; if (scan) for (auto& q : scan->pts) pts.push_back(P.to_local(scan->pose.to_world(q)));
+  // (R3.1c) 카메라 연속 검출 장애물 중 LiDAR 미관측분을 가상 점유로 추가 -> 막힘 판정·회피 계획 (안전 제어는 LiDAR만)
+  if (new_signs) cam_pend_ = *in.signs;
+  if (cam_pend_) {   // 촬영 시각 자세로 world 변환. 자세 미도착이면 다음 주기까지 대기 (외삽 없음), 0.5 s 넘으면 폐기
+    PoseSample ps; bool ok; double latest; { std::lock_guard<std::mutex> l(in_mu_); ok = hist_.at(cam_pend_->stamp, ps) && ps.valid; latest = hist_.latest_t(); }
+    if (ok) { cam_obs_.observe(cam_pend_->dets, ps.pose, cam_pend_->stamp); cam_pend_.reset(); }
+    else if (latest >= cam_pend_->stamp || now - cam_pend_->stamp > .5) cam_pend_.reset();
+  }
   LocalRoad road = LocalRoad::build(last_lane_ ? &*last_lane_ : nullptr, P, m.odo, now, pts, c_);
+  // blk_pts: 막힘 판정용 (가상 점유 = 공칭 + 위치오차), obs_pts: 회피 계획용 (공칭 + 위치오차 일부, 나머지는 계획기 soft 여유)
+  Polyline vblk, vplan;
+  const int cam_n = cam_obs_.update(P, now, pts, &vblk, &vplan, road.frame.center.size() > 1 ? &road.frame : nullptr);
+  Polyline blk_pts = pts, obs_pts = pts; blk_pts.insert(blk_pts.end(), vblk.begin(), vblk.end()); obs_pts.insert(obs_pts.end(), vplan.begin(), vplan.end());
+  bool cam_blocked = false;   // 가상 점유만으로 자차 차로(또는 추종 원호) 막힘 -> 카메라 단독 확인 (LiDAR 미관측 장애물)
+  if (cam_n > 0 && road.frame.center.size() > 1) {   // 가상 점유 포함 차로 막힘 재판정 (LocalRoad::build 와 같은 판정)
+    road.blocked = CorridorPlanner::lane_blocked(road.frame, blk_pts, road.lane_d, c_.blocked_ahead, c_.blocked_half, &road.block_s);
+    cam_blocked = CorridorPlanner::lane_blocked(road.frame, vblk, road.lane_d, c_.blocked_ahead, c_.blocked_half);
+  }
   tel.lane_blocked = road.blocked;
   PlanContext ctx; ctx.t = now; ctx.odo = m.odo; ctx.speed = m.speed; ctx.k = m.k_applied; ctx.pose = P;
   ctx.new_lane = new_lane ? &*last_lane_ : nullptr; ctx.last_lane = last_lane_ ? &*last_lane_ : nullptr; ctx.new_signs = new_signs ? &*in.signs : nullptr;
@@ -151,14 +168,16 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   // 원호 위 장애물을 차로 기준 판정이 놓칠 수 있음 (실차 run80_20261211_202026). 원호 추종 중에만 적용
   // (차선 경로는 같은 차선 프레임에서 생성되어 차로 기준 판정과 같은 대상 -> 적용하지 않음, 기존 직선 동작 유지)
   road.on_arc = cur.world.size() > 1 && cur.source == PathSource::Arc;
-  if (road.on_arc)
-    road.path_blocked = CorridorPlanner::path_blocked(to_local(P, cur.world), pts, c_.blocked_ahead, c_.blocked_half, &road.path_block_s);
+  if (road.on_arc) {
+    road.path_blocked = CorridorPlanner::path_blocked(to_local(P, cur.world), blk_pts, c_.blocked_ahead, c_.blocked_half, &road.path_block_s);
+    if (cam_n > 0) cam_blocked = cam_blocked || CorridorPlanner::path_blocked(to_local(P, cur.world), vblk, c_.blocked_ahead, c_.blocked_half);
+  }
   tel.path_blocked = road.path_blocked; tel.block_s = road.block_s; tel.path_block_s = road.path_block_s;
   if (road.frame.center.size() > 1) {
     Projection pv = project(road.frame.center, {0, 0});
     tel.road_dl = road.frame.d_left; tel.road_dr = road.frame.d_right; tel.veh_d = pv.lateral; tel.veh_h = wrap(-pv.heading);
   }
-  ctx.scan = scan; ctx.pts = &pts; ctx.road = &road; ctx.hist = &hist_; ctx.last_path = last_path_; ctx.active = &cur;
+  ctx.scan = scan; ctx.pts = &pts; ctx.obs_pts = &obs_pts; ctx.cam_obs_n = cam_n; ctx.cam_blocked = cam_blocked; ctx.road = &road; ctx.hist = &hist_; ctx.last_path = last_path_; ctx.active = &cur;
   missions_.perceive(ctx, tel);
   MissionPlan plan;
   if (armed) plan = missions_.update(ctx, tel);
@@ -169,6 +188,7 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   std::optional<ActivePath> cand; if (prov) cand = prov->propose(ctx, plan, tel);
   ArbiterResult ar = arbiter_.decide(ctx, plan, cur, cand, prov);
   tel.arb_reject = ar.reject; tel.arb_dev = ar.dev;
+  if (cam_n > 0) tel.avoid_reason += (tel.avoid_reason.empty() ? "cam=" : " cam=") + std::to_string(cam_n);   // (R3.1c) 기록용
   ActivePath next = ar.next; bool path_ok = ar.ok;
   if (!armed) { next = ActivePath{}; path_ok = false; }
   else if (!path_ok) { next = ActivePath{}; plan.v_cap = 0; plan.cap_source = road.ok ? "path_lost" : "road_stale"; }

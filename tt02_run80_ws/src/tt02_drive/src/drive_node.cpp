@@ -112,6 +112,16 @@ class DriveNode : public rclcpp::Node {
     m.branch_veto_s = d("branch_veto_s", m.branch_veto_s); m.branch_veto_m = d("branch_veto_m", m.branch_veto_m);
     m.obstacle_match_conf = d("obstacle_match_conf", m.obstacle_match_conf); m.obstacle_link = d("obstacle_link", m.obstacle_link);
     c.obstacle_stop_gap = d("obstacle_stop_gap", c.obstacle_stop_gap);
+    m.obstacle_return = declare_parameter<bool>("obstacle_return", m.obstacle_return);
+    m.obstacle_return_tol = d("obstacle_return_tol", m.obstacle_return_tol); m.obstacle_return_margin = d("obstacle_return_margin", m.obstacle_return_margin);
+    m.obstacle_return_max_m = d("obstacle_return_max_m", m.obstacle_return_max_m);
+    CamObsConfig& co = c.cam_obs;   // (R3.1c) 카메라 obstacle 가상 점유
+    co.enable = declare_parameter<bool>("cam_obs_enable", co.enable); co.conf = d("cam_obs_conf", co.conf);
+    co.x_min = d("cam_obs_x_min", co.x_min); co.x_max = d("cam_obs_x_max", co.x_max); co.y_max = d("cam_obs_y_max", co.y_max);
+    co.gate = d("cam_obs_gate", co.gate); co.min_hits = declare_parameter<int>("cam_obs_min_hits", co.min_hits); co.hit_gap_s = d("cam_obs_hit_gap_s", co.hit_gap_s);
+    co.mem_s = d("cam_obs_mem_s", co.mem_s); co.half_w = d("cam_obs_half_w", co.half_w); co.depth = d("cam_obs_depth", co.depth);
+    co.err0 = d("cam_obs_err0", co.err0); co.err_k = d("cam_obs_err_k", co.err_k); co.lidar_r = d("cam_obs_lidar_r", co.lidar_r); co.lidar_hold_s = d("cam_obs_lidar_hold_s", co.lidar_hold_s);
+    co.plan_err_ratio = d("cam_obs_plan_err_ratio", co.plan_err_ratio);
     c.branch_min_m = d("branch_min_m", c.branch_min_m); c.branch_max_m = d("branch_max_m", c.branch_max_m);
     ConeConfig& k = c.cone;   // Run78A obstacle_gap cone_* 값
     k.w_min = d("cone_w_min", k.w_min); k.w_max = d("cone_w_max", k.w_max); k.min_pts = declare_parameter<int>("cone_min_pts", k.min_pts);

@@ -59,7 +59,7 @@ bool CorridorPlanner::verify(const RoadFrame& road, const Polyline& path, const 
   return true;
 }
 
-AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, double k0, double speed, const std::vector<Vec2>& prev) const {
+AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, double k0, double speed, const std::vector<Vec2>& prev, double pref_lane) const {
   AvoidPlan out; const AvoidConfig& c = cfg;
   if (road.center.size() < 2) { out.reason = "no_road"; return out; }
   std::vector<double> cs(road.center.size(), 0.);
@@ -101,7 +101,8 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
   };
   (void)prev_at_end;
   auto lane_cost = [&](double d) { double b = kInf; for (double l : road.lanes) b = std::min(b, std::abs(d - l)); return std::isfinite(b) ? b * b : 0.; };
-  const double cur_lane = [&] { double b = 0, bd = kInf; for (double l : road.lanes) if (std::abs(l - d0) < bd) { bd = std::abs(l - d0); b = l; } return b; }();
+  const double cur_lane = std::isfinite(pref_lane) ? pref_lane   // (R3.1c) 원래 차로 복귀 선호 (비용만, 점유·경계 제약은 동일)
+    : [&] { double b = 0, bd = kInf; for (double l : road.lanes) if (std::abs(l - d0) < bd) { bd = std::abs(l - d0); b = l; } return b; }();
   // DP
   const double INF = 1e18; std::vector<double> cost(size_t(ND) * NSL, INF), next(size_t(ND) * NSL, INF);
   std::vector<int> back(size_t(NS) * ND * NSL, -1);

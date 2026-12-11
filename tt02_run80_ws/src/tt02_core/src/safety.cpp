@@ -13,11 +13,12 @@ double SafetySupervisor::free_distance(const std::vector<Pose2>& poses, const Po
                                        double margin, double* min_clear) {
   double clear = kInf, s = 0;
   if (poses.empty()) { if (min_clear) *min_clear = 0; return 0; }
-  // 현재 이미 여유 안쪽인 점: 더 가까워지지 않는 한 허용 (기존 retreat 규칙)
+  // 차체 내부 점: 무조건 정지. 여유 안쪽 점: 지금보다 가까워지면 침범 (수치 허용 1 mm)
   std::vector<double> need(pts.size());
   for (size_t i = 0; i < pts.size(); ++i) {
     double now = box_dist(pts[i], poses[0], f);
-    need[i] = (now < margin && pts[i].x <= f.front) ? now - .01 : margin;
+    if (now <= 0) { if (min_clear) *min_clear = 0; return 0; }
+    need[i] = now < margin ? now - 1e-3 : margin;
   }
   // 도달 가능한 점만 (궤적 bounding box + 차체 대각)
   double x0 = kInf, x1 = -kInf, y0 = kInf, y1 = -kInf;
@@ -50,9 +51,31 @@ SafetyResult SafetySupervisor::check(const SafetyInput& in) const {
   if (!in.scan || !std::isfinite(in.scan->stamp) || !in.scan->pose_ok) { r.reason = "scan_missing"; r.brake = v_now > .05; return r; }
   r.scan_age = in.now - in.scan->stamp;
   if (r.scan_age > cfg.max_scan_age || r.scan_age < -.10) { r.reason = "scan_expired"; r.brake = v_now > .05; return r; }
+  if (!scan_valid(*in.scan)) { r.reason = "scan_invalid"; r.brake = v_now > .05; return r; }
   r.sensors_ok = true;
   if (!std::isfinite(in.planner_stamp) || in.now - in.planner_stamp > cfg.planner_timeout) {
     r.reason = "planner_timeout"; r.brake = v_now > .05; return r;
+  }
+  auto vmax = [&](double d) {  // v*lat + v^2/2a <= d
+    if (d <= 0) return 0.;
+    double a = cfg.decel, L = cfg.latency; return -a * L + std::sqrt(a * a * L * L + 2 * a * d);
+  };
+  auto scan_local = [&] { Polyline pts; pts.reserve(in.scan->pts.size());
+    for (auto& p : in.scan->pts) pts.push_back(in.pose.to_local(in.scan->pose.to_world(p)));
+    return pts; };
+  if (in.open_loop_steer_us) {   // 주차 개루프 단계: 고정 조향 + 진행 방향(전/후진) kinematic rollout
+    const double vabs = std::abs(in.v_request), dir = in.v_request < 0 ? -1. : 1.;
+    Polyline pts = scan_local(); r.n_points = int(pts.size());
+    double v_plan = std::max(.10, std::min(vabs, .8));
+    double dist = std::min(cfg.horizon, std::max(v_plan * cfg.latency + v_plan * v_plan / (2 * cfg.decel) + cfg.buffer + .25, .45));
+    std::vector<Pose2> poses; Pose2 q{}; double kk = sm.curvature(in.open_loop_steer_us);
+    for (double s = 0; s <= dist + 1e-9; s += .02) { poses.push_back(q); kinematic_step(q, kk, dir, .02); }
+    r.n_poses = int(poses.size()); r.path_ok = true;
+    double clear = kInf; r.s_free = free_distance(poses, pts, fp, cfg.margin, &clear); r.clear = clear;
+    r.v_allow = std::min(vabs, vmax(r.s_free - cfg.buffer));
+    if (r.s_free < kInf && r.s_free < stop_dist_now) { r.brake = v_now > .05; r.reason = "collision_envelope"; r.v_allow = 0; return r; }
+    r.reason = r.s_free < kInf ? "obstacle_limit" : "clear";
+    return r;
   }
   // 2) 경로를 현재 자세 지역좌표로 (차량 좌표 rollout)
   Reference ref; ArcModel arc; const ArcModel* arcp = nullptr;
@@ -64,8 +87,7 @@ SafetyResult SafetySupervisor::check(const SafetyInput& in) const {
   double ahead = arcp ? kInf : ref.end() - std::max(0., project(local, {0, 0}).station);
   if (!arcp && ahead < cfg.min_path_ahead) { r.reason = "path_end"; return r; }
   // 3) 최신 스캔을 현재 차량 좌표로 (스캔 시각 자세 -> 현재 자세, 움직임 보상)
-  Polyline pts; pts.reserve(in.scan->pts.size());
-  for (auto& p : in.scan->pts) pts.push_back(in.pose.to_local(in.scan->pose.to_world(p)));
+  Polyline pts = scan_local();
   r.n_points = int(pts.size());
   // 4) 실제 제어 법칙 rollout: 요청 속도로 (정지거리 + 여유) 만큼
   double v_plan = std::max(.10, std::min(in.v_request, .8));
@@ -82,10 +104,6 @@ SafetyResult SafetySupervisor::check(const SafetyInput& in) const {
   r.clear = clear;
   // 5) 허용 속도: 충돌 전 정지 가능 + 경로 끝 전 정지 가능
   double room = std::min(r.s_free, arcp ? kInf : ahead) - cfg.buffer;
-  auto vmax = [&](double d) {  // v*lat + v^2/2a <= d
-    if (d <= 0) return 0.;
-    double a = cfg.decel, L = cfg.latency; return -a * L + std::sqrt(a * a * L * L + 2 * a * d);
-  };
   r.v_allow = std::min(in.v_request, vmax(room));
   if (r.s_free < kInf && r.s_free < stop_dist_now) { r.brake = v_now > .05; r.reason = "collision_envelope"; r.v_allow = 0; return r; }
   r.reason = r.s_free < kInf ? "obstacle_limit" : "clear";

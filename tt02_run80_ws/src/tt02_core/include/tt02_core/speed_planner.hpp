@@ -13,6 +13,13 @@ class SpeedPlanner {
   double creep = .12, coast = .03, decel = .8;
   SpeedPlanOut update(const MissionPlan& p, double odo, double path_cap, double safety_v, bool safety_brake) {
     SpeedPlanOut o; o.target = p.v_cap; o.source = "mission";
+    if (p.v_cap < 0) {   // 후진: 주차 단계만. 크기 = min(요청, 안전 허용). 정지 유지·안전 정지·허용 0 이면 제동 (PI 후진 분기 우회 금지)
+      latched_ = false; track_odo_ = kNaN;
+      double v = p.path == PathRequest::Parking ? std::min(-p.v_cap, safety_v) : 0.;
+      o.target = -v; o.source = "parking_reverse";
+      if (p.hold_brake || safety_brake || v <= 0) { o.target = 0; o.brake = true; o.source = safety_brake ? "safety_stop" : p.hold_brake ? "mission_hold" : "safety"; }
+      return o;
+    }
     auto lim = [&](double v, const char* s) { if (v < o.target) { o.target = v; o.source = s; } };
     if (p.stop.active && !p.stop.hold) {
       double rem = p.stop.stop_odo - odo; o.stop_rem = rem;
@@ -28,7 +35,6 @@ class SpeedPlanner {
     if (o.target > 0) lim(path_cap, "path_curvature");
     if (o.target > 0) lim(safety_v, "safety");
     if (safety_brake) { o.target = 0; o.brake = true; o.source = "safety_stop"; }
-    if (o.target < 0 && p.path != PathRequest::Parking) o.target = 0;   // 후진은 주차 단계만
     return o;
   }
  private:

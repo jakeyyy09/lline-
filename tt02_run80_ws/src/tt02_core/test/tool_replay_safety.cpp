@@ -15,14 +15,14 @@ int main(int argc, char** argv) {
   int n = 0, blocked_old = 0, allowed_new_on_blocked = 0, old_allow = 0, new_allow = 0, old_tgt = 0;
   std::map<std::string, int> reasons, reasons_blocked;
   struct C { int i; double ros, mono; int seq; double tgt, v, k, pst, px, py, pyaw; int pok; double plan, sst, sx, sy, syaw; int sok; double amin, ainc, oldage; int us, auth; } c{};
-  Polyline path; std::vector<float> rng;
+  Polyline path; std::vector<float> rng; int min_beams = 1 << 30, min_valid = 1 << 30, max_self = 0;
   auto eval = [&]() {
     ScanFrame sf; sf.stamp = c.sst; sf.pose = {c.sx, c.sy, c.syaw}; sf.pose_ok = c.sok;
     convert_scan(lc, fp, rng.data(), int(rng.size()), c.amin, c.ainc, sf);
     SafetyInput in; in.now = c.ros; in.pose = {c.px, c.py, c.pyaw}; in.pose_stamp = c.pst; in.pose_ok = c.pok;
     in.k = c.k; in.speed = c.v; in.scan = &sf; in.path_world = &path; in.planner_stamp = c.plan; in.v_request = c.tgt;
     auto r = sup.check(in);
-    ++n;
+    ++n; min_beams = std::min(min_beams, sf.n_beams); min_valid = std::min(min_valid, sf.n_valid); max_self = std::max(max_self, sf.n_self);
     bool newok = c.tgt > 0 && r.v_allow >= .03 && !r.brake;
     if (c.tgt > 0) ++old_tgt;
     if (c.auth) ++old_allow;
@@ -50,4 +50,5 @@ int main(int argc, char** argv) {
   std::printf("old blocked by plan-scan-age>300ms with target>0: %d, new supervisor allows: %d\n", blocked_old, allowed_new_on_blocked);
   for (auto& kv : reasons_blocked) std::printf("  blocked-sample new reason %-20s %d\n", kv.first.c_str(), kv.second);
   for (auto& kv : reasons) std::printf("  all-sample new reason %-20s %d\n", kv.first.c_str(), kv.second);
+  std::printf("scan stats: min n_beams=%d (기준 %d) min n_valid=%d (기준 %d) max n_self=%d\n", min_beams, sup.cfg.min_beams, min_valid, sup.cfg.min_valid, max_self);
 }

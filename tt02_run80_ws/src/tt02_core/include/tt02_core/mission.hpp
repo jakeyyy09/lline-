@@ -114,10 +114,8 @@ struct MissionInput {
 class MissionSequencer {
  public:
   explicit MissionSequencer(const MissionConfig& c);
+  // 주행 허가(start/stop)는 DriveCore 가 관리. 미션은 허가된 동안에만 update 됨 (start_state 는 초기 모드만 정함)
   MissionPlan update(const MissionInput& in);
-  bool start();               // 출발 명령 (start 서비스)
-  void force_done(const std::string& why);
-  bool started() const { return started_; }
   // 기록용 상태
   std::string path_mode() const { return path_mode_; }
   const StopTracker& stop_tracker() const { return stop_trk_; }
@@ -129,7 +127,6 @@ class MissionSequencer {
   void set_path(const std::string& m, const std::string& why, const MissionInput& in);
   void cap(MissionPlan& p, double v, const char* src) { if (v < p.v_cap) { p.v_cap = v; p.cap_source = src; } }
   MissionConfig c_; Debouncer deb_; std::vector<Detection> dets_;
-  bool started_ = false;
   // speed
   std::string speed_mode_ = "NORMAL"; double slow_cool_ = -1e18, slow_t0_ = 0, slow_mark_station_ = kNaN;
   StopTracker slow_exit_; double slow_pending_w_ = kNaN, slow_pending_t_ = -1e18; int slow_pending_n_ = 0;

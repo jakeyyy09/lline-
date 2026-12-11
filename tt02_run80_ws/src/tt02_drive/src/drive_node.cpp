@@ -1,6 +1,7 @@
 // Run80 tt02_drive: DriveCore(ROS 비의존, 폐루프 시험과 동일 코드)를 ROS2 에 연결.
 // 콜백 그룹: 입력(재진입) / 계획 20 Hz / 조향 30 Hz / 제어 50 Hz 를 분리 -> 계획 지연이 안전·속도 제어를 막지 않음.
 // 출발(start)과 시스템 실행을 분리: /run80/start 서비스 전에는 스로틀 중립(1500)·조향 중앙만 발행.
+// start 는 센서·차선·YOLO 준비와 dry_run 여부를 확인해 거부 사유를 응답한다. stop 후 start 재출발 허용(새 세대, 이전 허가 폐기).
 #include <atomic>
 #include <chrono>
 #include "rclcpp/rclcpp.hpp"
@@ -46,10 +47,13 @@ class DriveNode : public rclcpp::Node {
     pub_thr_ = create_publisher<std_msgs::msg::Int32>("/cmd/throttle_us", rclcpp::QoS(5));
     pub_state_ = create_publisher<tt02_msgs::msg::DriveState>("/run80/drive_state", rclcpp::QoS(20));
     pub_ctrl_ = create_publisher<tt02_msgs::msg::ControlState>("/run80/control_state", rclcpp::QoS(50));
+    dry_run_ = declare_parameter<bool>("dry_run", false);   // hw_driver 와 같은 값 (launch 인자). true 면 출발 거부
+    if (dry_run_) core_->set_start_block("dry_run");
     srv_start_ = create_service<std_srvs::srv::Trigger>("/run80/start", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>, std::shared_ptr<std_srvs::srv::Trigger::Response> r) {
-      r->success = core_->start(); r->message = r->success ? "started" : "already started"; RCLCPP_WARN(get_logger(), "START requested: %s", r->message.c_str()); });
+      StartResult s = core_->start(now_s()); r->success = s.ok; r->message = s.reason;
+      RCLCPP_WARN(get_logger(), "START requested: %s (%s)", s.ok ? "accepted" : "refused", s.reason.c_str()); });
     srv_stop_ = create_service<std_srvs::srv::Trigger>("/run80/stop", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>, std::shared_ptr<std_srvs::srv::Trigger::Response> r) {
-      core_->stop("stop_service"); r->success = true; r->message = "stopping (DONE, hold)"; RCLCPP_WARN(get_logger(), "STOP requested"); });
+      core_->stop("stop_service"); r->success = true; r->message = "stopped (drive permission revoked; start again to restart)"; RCLCPP_WARN(get_logger(), "STOP requested"); });
     tm_plan_ = create_wall_timer(50ms, [this] { plan(); }, cg_plan_);
     tm_steer_ = create_wall_timer(std::chrono::microseconds(int64_t(1e6 / kSteerRate)), [this] { steer(); }, cg_steer_);
     tm_ctrl_ = create_wall_timer(20ms, [this] { control(); }, cg_ctrl_);
@@ -81,6 +85,8 @@ class DriveNode : public rclcpp::Node {
     SafetyConfig& s = c.safety;
     s.max_scan_age = d("safety_max_scan_age", s.max_scan_age); s.max_pose_age = d("safety_max_pose_age", s.max_pose_age); s.margin = d("safety_margin", s.margin);
     s.decel = d("safety_decel", s.decel); s.latency = d("safety_latency", s.latency); s.planner_timeout = d("planner_timeout", s.planner_timeout);
+    s.min_beams = declare_parameter<int>("safety_min_beams", s.min_beams); s.min_valid = declare_parameter<int>("safety_min_valid", s.min_valid);
+    c.road_max_age = d("road_max_age", c.road_max_age); c.road_max_m = d("road_max_m", c.road_max_m); c.start_sign_max_age = d("start_sign_max_age", c.start_sign_max_age);
     c.lane_width = d("lane_width_m", c.lane_width); c.lane_hold_m = d("lane_hold_m", c.lane_hold_m); c.lane_hold_s = d("lane_hold_s", c.lane_hold_s);
     c.path_lat_accel = d("path_lat_accel", c.path_lat_accel); c.path_decel = d("path_decel", c.path_decel); c.k_rate_max = d("k_rate_max", c.k_rate_max);
     c.steer_center_us = declare_parameter<int>("steer_center_us", c.steer_center_us);
@@ -106,12 +112,9 @@ class DriveNode : public rclcpp::Node {
     if (m.data.size() < 11 || m.data[0] != 71.) return;
     MotionState s; s.stamp = m.data[1]; s.odo = m.data[3]; s.pose = {m.data[4], m.data[5], m.data[6]}; s.k_applied = m.data[7]; s.speed = m.data[8]; s.ok = m.data[9] > .5;
     core_->on_motion(s); last_odo_ = s.odo;
-    PoseSample p; p.t = s.stamp; p.odo = s.odo; p.pose = s.pose; p.k = s.k_applied; p.speed = s.speed; p.valid = s.ok; hist_.push(p);
   }
   void on_scan(const sensor_msgs::msg::LaserScan& m) {
-    ScanFrame f; f.stamp = stamp_s(m.header.stamp);
-    PoseSample p; f.pose_ok = hist_.at(f.stamp, p) && p.valid;   // 스캔 시각 자세 (보간만, 외삽 금지)
-    if (f.pose_ok) { f.pose = p.pose; f.odo = p.odo; }
+    ScanFrame f; f.stamp = stamp_s(m.header.stamp);   // 스캔 시각 자세 결합은 DriveCore (보간만, 미도착 시 대기)
     convert_scan(lidar_, fp_, m.ranges.data(), int(m.ranges.size()), m.angle_min, m.angle_increment, f);
     core_->on_scan(f);
   }
@@ -133,6 +136,7 @@ class DriveNode : public rclcpp::Node {
     tt02_msgs::msg::DriveState s; s.header.stamp = rclcpp::Time(int64_t(t * 1e9)); s.path_mode = p.path_mode; s.speed_mode = p.speed_mode; s.stop_mode = p.stop_mode;
     s.reason = p.reason; s.info = p.info; s.cap_source = p.cap_source; s.path_source = p.source; s.corner_status = p.corner_status; s.avoid_reason = p.avoid_reason;
     s.v_cap = float(p.v_cap); s.plan_ms = float(p.ms); s.corner_dir = int8_t(p.corner_dir); s.lane_blocked = p.lane_blocked; s.path_ok = p.path_ok; s.started = core_->started();
+    s.ready = core_->readiness(t); if (s.ready.empty()) s.ready = "ready"; s.dry_run = dry_run_;
     s.stop_odo = p.stop_odo; s.lane_seq = p.lane_seq; s.path_seq = p.path_seq; s.cone_n = p.cone_n; s.cone_passed = p.cone_passed; s.cone_width = float(p.cone_width); s.odo = last_odo_.load();
     pub_state_->publish(std::move(s));
   }
@@ -150,7 +154,7 @@ class DriveNode : public rclcpp::Node {
     c.control_ms = float(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     pub_ctrl_->publish(std::move(c));
   }
-  std::unique_ptr<DriveCore> core_; PoseHistory hist_; LidarConfig lidar_; Footprint fp_; int steer_center_ = 1730; std::atomic<int> last_steer_{1730}; std::atomic<double> last_odo_{0.};
+  std::unique_ptr<DriveCore> core_; bool dry_run_ = false; LidarConfig lidar_; Footprint fp_; int steer_center_ = 1730; std::atomic<int> last_steer_{1730}; std::atomic<double> last_odo_{0.};
   rclcpp::CallbackGroup::SharedPtr cg_in_, cg_plan_, cg_steer_, cg_ctrl_;
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr sub_motion_; rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr sub_scan_;
   rclcpp::Subscription<tt02_msgs::msg::LaneObservation>::SharedPtr sub_lane_; rclcpp::Subscription<tt02_msgs::msg::SignDetections>::SharedPtr sub_sign_;

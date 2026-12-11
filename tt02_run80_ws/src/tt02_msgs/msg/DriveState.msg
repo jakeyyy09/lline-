@@ -15,7 +15,9 @@ float32 plan_ms
 int8 corner_dir
 bool lane_blocked
 bool path_ok
-bool started
+bool started            # 주행 허가 상태 (start 수락 ~ stop)
+string ready            # 출발 준비: 'ready' 또는 거부 사유 (motion/lidar/lane/yolo_sign_not_ready, dry_run)
+bool dry_run
 float64 stop_odo
 uint32 lane_seq
 uint32 path_seq

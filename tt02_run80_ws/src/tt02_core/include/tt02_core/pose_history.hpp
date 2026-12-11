@@ -22,6 +22,7 @@ class PoseHistory {
     out = q_.back();
     return true;
   }
+  double latest_t() const { std::lock_guard<std::mutex> l(m_); return q_.empty() ? -1e18 : q_.back().t; }
   // t 시각 자세. 이력 범위를 벗어나거나 간격이 gap 초과면 실패.
   bool at(double t, PoseSample& out) const {
     std::lock_guard<std::mutex> l(m_);

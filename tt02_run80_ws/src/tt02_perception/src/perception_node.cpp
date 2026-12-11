@@ -28,7 +28,7 @@ using Clock = std::chrono::steady_clock;
 static double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
 struct Frame { cv::Mat bgr; std::vector<uchar> jpeg; double stamp = 0; uint64_t seq = 0; };
-struct LaneJob { Frame f; cv::Mat bev; std::vector<cv::Mat> raw_masks; std::vector<int> cls; double bev_ms = 0, infer_ms = 0; Clock::time_point t0; };
+struct LaneJob { Frame f; cv::Mat bev; std::vector<cv::Mat> raw_masks; std::vector<std::string> names; double bev_ms = 0, infer_ms = 0; Clock::time_point t0; };
 
 class PerceptionNode : public rclcpp::Node {
  public:
@@ -167,7 +167,8 @@ class PerceptionNode : public rclcpp::Node {
       const float* meta = reinterpret_cast<const float*>(shm_ + tt02ipc::kLaneMeta);
       for (uint32_t i = 0; i < rep.n; ++i) {
         job.raw_masks.emplace_back(cv::Mat(int(rep.mh), int(rep.mw), CV_8U, shm_ + tt02ipc::kLaneMask + uint64_t(i) * rep.mh * rep.mw).clone());
-        job.cls.push_back(int(meta[2 * i]));
+        int c = int(meta[2 * i]);   // 클래스명은 추론 스레드(ensure_ipc 와 같은 스레드)에서 확정해 작업에 복사 -> 재연결 중 후처리 스레드와 공유 없음
+        job.names.push_back((c >= 0 && c < (int)lane_names_.size()) ? lane_names_[c] : "");
       }
       { std::lock_guard<std::mutex> l(mu_post_); if (post_pending_) ++post_dropped_; post_job_ = std::move(job); post_pending_ = true; }
       cv_post_.notify_one();
@@ -215,7 +216,7 @@ class PerceptionNode : public rclcpp::Node {
       for (size_t i = 0; i < job.raw_masks.size(); ++i) {
         cv::Mat m = raster_lane_mask(job.raw_masks[i], g.h, g.w); cv::bitwise_and(m, valid, m);
         inst.push_back(m);
-        int c = job.cls[i]; std::string name = (c >= 0 && c < (int)lane_names_.size()) ? lane_names_[c] : "";
+        const std::string& name = job.names[i];
         if (std::find(yellow_classes_.begin(), yellow_classes_.end(), name) != yellow_classes_.end()) cv::bitwise_or(ymask, m, ymask);
       }
       LaneResult r = extractor_->extract(inst, ymask, "center", job.f.stamp, true);   // TT02_UNIFIED_TRACKING=1 과 동일 (geometry_only)
@@ -242,7 +243,7 @@ class PerceptionNode : public rclcpp::Node {
   }
 
   std::string dev_, sock_path_, shm_name_; double fps_, max_age_, sign_period_, sign_conf_, obstacle_conf_, max_ground_x_, raw_period_;
-  int stop_thresh_; double stop_fill_, stop_band_, stop_thick_; std::vector<std::string> yellow_classes_, lane_names_, sign_names_;
+  int stop_thresh_; double stop_fill_, stop_band_, stop_thick_; std::vector<std::string> yellow_classes_, lane_names_, sign_names_;   // lane/sign_names_: 추론 스레드 전용
   BevProjector proj_; std::unique_ptr<LaneExtractor> extractor_; PoseHistory hist_;
   rclcpp::Publisher<tt02_msgs::msg::LaneObservation>::SharedPtr pub_lane_; rclcpp::Publisher<tt02_msgs::msg::SignDetections>::SharedPtr pub_sign_;
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr pub_raw_;

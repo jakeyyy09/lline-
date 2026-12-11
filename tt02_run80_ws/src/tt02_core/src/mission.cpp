@@ -52,7 +52,6 @@ MissionSequencer::MissionSequencer(const MissionConfig& c) : c_(c), deb_(c.confi
   stop_trk_.reset();
   slow_exit_.front = c.front_x; slow_exit_.margin = 0; slow_exit_.gate = .08; slow_exit_.min_first = .48; slow_exit_.fwd = .04; slow_exit_.reset();
   const std::string& s = c.start_state;
-  started_ = s != "WAIT_START";
   if (s == "BRANCH") { path_mode_ = "BRANCH"; choice_ = c.branch_default; }
   else if (s == "CONES") { path_mode_ = "CONES"; phase_ = "search"; }
   else if (s == "PARKING" || s == "PARKING_MANEUVER") path_mode_ = "PARKING";
@@ -60,8 +59,6 @@ MissionSequencer::MissionSequencer(const MissionConfig& c) : c_(c), deb_(c.confi
   if (s.rfind("SLOW", 0) == 0) { speed_mode_ = "SLOW"; slow_t0_ = 0; slow_mark_station_ = -1e9; }
 }
 
-bool MissionSequencer::start() { if (started_) return false; started_ = true; return true; }
-void MissionSequencer::force_done(const std::string& why) { started_ = true; path_mode_ = "DONE"; why_ = why; }
 
 void MissionSequencer::filter(const MissionInput& in) {   // Mission._filter_dets
   std::set<std::string> present; dets_.clear();
@@ -266,7 +263,6 @@ void MissionSequencer::path_update(const MissionInput& in, MissionPlan& p) {
 MissionPlan MissionSequencer::update(const MissionInput& in) {
   MissionPlan p; deb_.now = in.t;
   if (in.new_det_frame) filter(in);
-  if (!started_) { p.v_cap = 0; p.cap_source = "wait_start"; p.hold_brake = true; p.path_mode = "WAIT"; p.reason = "wait_start"; p.path = PathRequest::Lane; return p; }
   p.v_cap = c_.v_cruise; p.cap_source = "cruise";
   path_update(in, p);
   slow_update(in, p);

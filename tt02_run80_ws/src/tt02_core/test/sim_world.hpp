@@ -28,6 +28,7 @@ struct Road {
 struct Options {
   double lane_latency = .08, lane_hz = 15, sign_latency = .10, scan_latency = .03;
   bool scan_drop = false; double scan_drop_t = 1e9;      // 이 시각 이후 스캔 중단
+  double scan_blind_t = 1e9;                             // 이 시각 이후 스캔은 오지만 반사 없음 (센서 차폐·이상)
   bool motion_drop = false; double motion_drop_t = 1e9;
   double lane_drop_t0 = 1e9, lane_drop_t1 = -1;          // 차선 인식 공백 구간
   double inner_hide_s0 = 1e9, inner_hide_s1 = -1;        // 이 station 구간에서 차선 경계 관측 가림 (코너 blind)
@@ -40,7 +41,7 @@ struct Options {
 struct Metrics {
   bool collided = false, offroad = false, reached = false; double min_clear = kInf, max_lat_err = 0, t_end = 0; Pose2 end;
   int brakes = 0, stops = 0; double stop_gap = kNaN; std::vector<double> plan_ms, lat_err; std::string last_mode;
-  double stopped_t = -1; std::string last_safety; int arc_ticks = 0, hold_ticks = 0;
+  double stopped_t = -1; std::string last_safety; int arc_ticks = 0, hold_ticks = 0; double start_t_ok = 0;
 };
 
 inline double body_clear(const Pose2& p, const Box& b) {
@@ -66,7 +67,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
   struct Pend { double avail; LaneFrame f; }; std::vector<Pend> lanes; struct PS { double avail; ScanFrame f; }; std::vector<PS> scans;
   struct Hist { double t; Pose2 p; double odo; }; std::vector<Hist> hist;
   double next_lane = 0, next_scan = 0, next_sign = 0, next_plan = 0, next_steer = 0; uint32_t seq = 0, sseq = 0;
-  PlanTelemetry pt; ControlTelemetry ct; bool prev_brake = false; core.start(); int steer_us = 1730;
+  PlanTelemetry pt; ControlTelemetry ct; bool prev_brake = false; int steer_us = 1730;
   for (int it = 0; it * .02 < o.t_max; ++it) {
     double t = it * .02;
     if (o.popup_t >= 0 && t >= o.popup_t && !popped) { boxes.push_back(o.popup); popped = true; }
@@ -95,12 +96,13 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     for (auto itl = lanes.begin(); itl != lanes.end();) { if (itl->avail <= t) { core.on_lane(itl->f); itl = lanes.erase(itl); } else ++itl; }
     // LiDAR
     if (t >= next_scan && !(o.scan_drop && t >= o.scan_drop_t)) {
-      next_scan += .1; ScanFrame s; s.stamp = t; s.pose = pose; s.pose_ok = true; s.odo = car.odo;
+      next_scan += .1; ScanFrame s; s.stamp = t; s.odo = car.odo;   // 자세는 DriveCore 가 PoseHistory 로 결합
+      const bool blind = t >= o.scan_blind_t; s.n_beams = 360; s.n_valid = blind ? 0 : 360;   // [합성] 장애물 없는 광선은 rmax 밖 벽 반사
       Vec2 org{pose.x + lc.lx * std::cos(pose.yaw), pose.y + lc.lx * std::sin(pose.yaw)};
       for (int a = 0; a < 360; ++a) {
         double ang = a * kPi / 180; Vec2 d{std::cos(ang), std::sin(ang)}; double best = lc.rmax, tt;
         for (auto& b : boxes) if (ray_box(org, d, b, tt) && tt < best) best = tt;
-        if (best >= lc.rmax) continue;
+        if (best >= lc.rmax || blind) continue;
         Vec2 q = pose.to_local({org.x + d.x * best, org.y + d.y * best});
         if (q.x < lc.roi_x0 || q.x > lc.roi_x1 || q.y < lc.roi_y0 || q.y > lc.roi_y1 || in_self(lc, fp, q)) continue;
         s.pts.push_back(q);
@@ -118,6 +120,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
       if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s + .25, 0)); if (q.x > 0 && q.x <= 1.25 && std::abs(q.y) < .35) sf.dets.push_back({"crosswalk", .9, q.x, q.y, t}); }
       core.on_signs(sf);
     }
+    if (!M.start_t_ok && core.start(t).ok) M.start_t_ok = t;   // 운용자 start: 준비(센서·차선·표지판) 완료 시 수락
     if (t >= next_plan) { next_plan += .05; pt = core.plan_tick(t); M.plan_ms.push_back(pt.ms); M.last_mode = pt.path_mode;
       if (!std::strcmp(pt.source, "arc")) ++M.arc_ticks;
       if (!std::strcmp(pt.source, "hold")) ++M.hold_ticks; }

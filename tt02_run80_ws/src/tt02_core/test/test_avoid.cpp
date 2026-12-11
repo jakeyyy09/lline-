@@ -46,11 +46,11 @@ static Result run(const Scenario& sc, bool verbose) {
   Pose2 pose{0, sc.y0, 0}; double k = 0, kcmd = 0; car.v = 0;
   ScanFrame scan; bool have_scan = false; Polyline path_w; double plan_stamp = -1; MissionPlan plan; bool avoid_path_ok = true, avoid_done = false;
   Result R; bool prev_brake = false; double next_scan = 0, next_plan = 0, next_steer = 0;
-  std::vector<Vec2> prev_sd; Polyline avoid_w; bool start_sent = false;
+  std::vector<Vec2> prev_sd; Polyline avoid_w;
   for (int it = 0; it < 50 * 60; ++it) {
     double t = it * .02;
     if (t >= next_scan) {   // LiDAR
-      next_scan += .1; scan.stamp = t; scan.pose = pose; scan.pose_ok = true; scan.pts.clear();
+      next_scan += .1; scan.stamp = t; scan.pose = pose; scan.pose_ok = true; scan.pts.clear(); scan.n_beams = scan.n_valid = 360;   // [합성] 장애물 없는 광선은 rmax 밖 벽 반사
       Vec2 o{pose.x + lc.lx * std::cos(pose.yaw), pose.y + lc.lx * std::sin(pose.yaw)};
       for (int a = 0; a < 360; ++a) {
         double ang = a * kPi / 180; Vec2 d{std::cos(ang), std::sin(ang)}; double best = lc.rmax, tt;
@@ -72,7 +72,6 @@ static Result run(const Scenario& sc, bool verbose) {
       double lane_d = 0, bd = kInf; for (double l : road.lanes) if (std::abs(l - pv.lateral) < bd) { bd = std::abs(l - pv.lateral); lane_d = l; }
       in.lane_blocked = CorridorPlanner::lane_blocked(road, pts_now, lane_d, 1.6, .20);
       in.avoid_path_ok = avoid_path_ok; in.avoid_done = avoid_done;
-      if (!start_sent) { ms.start(); start_sent = true; }
       plan = ms.update(in); avoid_done = false;
       if (plan.path == PathRequest::Avoid) {
         // 이전 계획 -> 현재 도로좌표

@@ -49,6 +49,22 @@ int main(int argc, char** argv) {
     char e[96]; std::snprintf(e, sizeof e, "end_d=%.3f yaw=%.1fdeg aligned=%d", pe.lateral, m.end.yaw * 180 / kPi, aligned);
     report(a.n, ok, m, e);
   }
+  if (want("avoid_lane_lost")) {   // 회피 중 차선 관측 3 s 소실 -> 도로 모델 유효시간·거리 초과 후 경로 없음(정지), 충돌 없음
+    Road r; r.build({{16, 0}}); Options o = vo; o.boxes = {{4.0, 0, .15, .15}}; o.s_end = 13; o.t_max = 30; o.lane_drop_t0 = 0; o.lane_drop_t1 = -1;
+    bool in_avoid = false; double t_lost = -1; std::string cap_after;
+    auto m = run(r, base(), o, [&](double t, const PlanTelemetry& p, const ControlTelemetry&, const Pose2&) {
+      if (p.path_mode == "OBSTACLE" && !in_avoid) { in_avoid = true; t_lost = t; }
+      if (in_avoid && t > t_lost + 2.0) cap_after = p.cap_source; });
+    (void)m;
+    Options o2 = o; o2.lane_drop_t0 = t_lost + .05; o2.lane_drop_t1 = 1e9;
+    double s_lost = kNaN, s_last = 0;
+    auto m2 = run(r, base(), o2, [&](double t, const PlanTelemetry& p, const ControlTelemetry&, const Pose2& q) {
+      double st = r.proj({q.x, q.y}).station; if (t >= o2.lane_drop_t0 && !std::isfinite(s_lost)) s_lost = st; s_last = st;
+      if (t > o2.lane_drop_t0 + 2.0) cap_after = p.cap_source; });
+    double moved = s_last - s_lost; DriveConfig dc = base();
+    char e[160]; std::snprintf(e, sizeof e, "lane_lost_at=%.2f moved_after=%.2f m (기준 <= road_max_m %.1f + 0.3) cap_after=%s", o2.lane_drop_t0, moved, dc.road_max_m, cap_after.c_str());
+    report("avoid_lane_lost", in_avoid && !m2.collided && !m2.offroad && !m2.reached && m2.stopped_t > 0 && moved <= dc.road_max_m + .3 && cap_after == "road_stale", m2, e);
+  }
   // --- C2. 라바콘 통로 (두 줄, 차로 중심에서 횡이동된 통로 / 곡선 통로)
   struct CS { const char* n; double shift, bend; };
   for (auto& cs : std::vector<CS>{{"cones_straight_shift", -.15, 0.}, {"cones_curved", 0., .06}}) {
@@ -98,6 +114,7 @@ int main(int argc, char** argv) {
   struct FS { const char* n; std::function<void(Options&)> set; bool expect_stop; };
   std::vector<FS> fs = {
     {"fault_scan_drop", [](Options& o) { o.scan_drop = true; o.scan_drop_t = 4.0; }, true},
+    {"fault_scan_no_returns", [](Options& o) { o.scan_blind_t = 4.0; }, true},
     {"fault_motion_drop", [](Options& o) { o.motion_drop = true; o.motion_drop_t = 4.0; }, true},
     {"fault_lane_gap_0.4s", [](Options& o) { o.lane_drop_t0 = 4.0; o.lane_drop_t1 = 4.4; }, false},
     {"fault_lane_lost_3s", [](Options& o) { o.lane_drop_t0 = 4.0; o.lane_drop_t1 = 30; }, true},

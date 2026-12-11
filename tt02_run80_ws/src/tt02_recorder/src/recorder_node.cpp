@@ -39,8 +39,11 @@ class Recorder : public rclcpp::Node {
     if (!pf.empty()) { std::error_code ec; fs::copy_file(pf, dir_ / "run80.yaml", fs::copy_options::overwrite_existing, ec);
       if (ec) RCLCPP_WARN(get_logger(), "params snapshot failed: %s", ec.message().c_str()); }
     header("drive", "t,odo,started,ready,dry_run,path_mode,speed_mode,stop_mode,path_source,path_arbiter,cap_source,v_cap,plan_ms,corner_dir,corner_status,lane_blocked,path_ok,stop_odo,lane_seq,path_seq,cone_n,cone_passed,cone_width,avoid_reason,reason,info,path_x,path_y");
-    header("control", "t,v_target,v_allow,speed,k_cmd,stop_rem,scan_age,pose_age,s_free,throttle_us,steer_us,brake,speed_source,safety_reason,control_ms");
-    header("lane", "t_rx,stamp,seq,pose_ok,odo,x,y,yaw,has_left,has_right,left_yellow,right_yellow,n_center,n_observed,stop_line_x,fork_x,capture_age_ms,bev_ms,infer_ms,extract_ms,total_ms,frames_dropped,center_x,center_y");
+    header("control", "t,v_target,v_allow,speed,k_cmd,stop_rem,scan_age,pose_age,s_free,throttle_us,steer_us,brake,speed_source,safety_reason,control_ms,"
+                      "thr_pub_t,gen,path_seq,scan_stamp,motion_stamp,steer_pub_t,steer_pub_us,steer_path_seq,steer_motion_stamp,"
+                      "motion_stale,clock_reset,scan_stale,scan_no_pose,scan_wait_timeout,scan_replaced,"
+                      "diag_scan_stamp,scan_n_beams,scan_n_valid,scan_n_out,scan_n_self,scan_n_band");
+    header("lane", "t_rx,stamp,seq,pose_ok,odo,x,y,yaw,has_left,has_right,left_yellow,right_yellow,n_center,n_observed,stop_line_x,fork_x,capture_age_ms,bev_ms,infer_ms,extract_ms,total_ms,frames_dropped,center_x,center_y,left_x,left_y,right_x,right_y,observed");
     header("signs", "t_rx,stamp,seq,infer_ms,capture_age_ms,cls,conf,x,y");
     header("motion", "t_rx,stamp,seq,odo,x,y,h,applied_k,speed,ok");
     header("cmd", "t_rx,topic,us");
@@ -53,12 +56,21 @@ class Recorder : public rclcpp::Node {
     s2_ = create_subscription<tt02_msgs::msg::ControlState>("/run80/control_state", qos, [this](tt02_msgs::msg::ControlState::ConstSharedPtr m) {
       std::ostringstream o; o.precision(4); o << std::fixed << ts(m->header.stamp) << ',' << m->v_target << ',' << m->v_allow << ',' << m->speed << ',' << m->k_cmd << ',' << m->stop_rem << ','
         << m->scan_age << ',' << m->pose_age << ',' << m->s_free << ',' << m->throttle_us << ',' << m->steer_us << ',' << m->brake << ',' << m->speed_source << ',' << q(m->safety_reason) << ',' << m->control_ms;
+      o.precision(6);
+      o << ',' << m->thr_pub_t << ',' << m->gen << ',' << m->path_seq << ',' << m->scan_stamp << ',' << m->motion_stamp << ',' << m->steer_pub_t << ',' << m->steer_pub_us << ','
+        << m->steer_path_seq << ',' << m->steer_motion_stamp << ',' << m->motion_stale << ',' << m->clock_reset << ',' << m->scan_stale << ',' << m->scan_no_pose << ','
+        << m->scan_wait_timeout << ',' << m->scan_replaced << ',' << m->scan_rx_stamp << ',' << m->scan_n_beams << ',' << m->scan_n_valid << ',' << m->scan_n_out << ','
+        << m->scan_n_self << ',' << m->scan_n_band;
       push("control", o.str()); });
     s3_ = create_subscription<tt02_msgs::msg::LaneObservation>("/run80/lane", rclcpp::QoS(10), [this](tt02_msgs::msg::LaneObservation::ConstSharedPtr m) {
       std::ostringstream o; o.precision(4); o << std::fixed << now_s() << ',' << ts(m->header.stamp) << ',' << m->seq << ',' << m->pose_ok << ',' << m->odo << ',' << m->pose_x << ',' << m->pose_y << ','
         << m->pose_yaw << ',' << m->has_left << ',' << m->has_right << ',' << int(m->left_yellow) << ',' << int(m->right_yellow) << ',' << m->center.x.size() << ',' << m->observed.size() << ','
         << m->stop_line_x << ',' << m->fork_x << ',' << m->capture_age_ms << ',' << m->bev_ms << ',' << m->infer_ms << ',' << m->extract_ms << ',' << m->total_ms << ',' << m->frames_dropped << ','
-        << join(m->center.x) << ',' << join(m->center.y); push("lane", o.str()); });
+        << join(m->center.x) << ',' << join(m->center.y) << ',' << join(m->left.x) << ',' << join(m->left.y) << ',' << join(m->right.x) << ',' << join(m->right.y) << ',';
+      // 관측선: kind(0 미상, 1 노란 실선, 2 흰 점선) x1 y1 x2 y2 ... 를 '|' 로 구분
+      for (size_t i = 0; i < m->observed.size(); ++i) { const auto& l = m->observed[i]; if (i) o << '|'; o << int(l.kind);
+        for (size_t j = 0; j < std::min(l.x.size(), l.y.size()); ++j) o << ' ' << l.x[j] << ' ' << l.y[j]; }
+      push("lane", o.str()); });
     s4_ = create_subscription<tt02_msgs::msg::SignDetections>("/run80/signs", rclcpp::QoS(10), [this](tt02_msgs::msg::SignDetections::ConstSharedPtr m) {
       double t = now_s();
       if (m->dets.empty()) { std::ostringstream o; o.precision(4); o << std::fixed << t << ',' << ts(m->header.stamp) << ',' << m->seq << ',' << m->infer_ms << ',' << m->capture_age_ms << ",,,,"; push("signs", o.str()); }

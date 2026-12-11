@@ -28,13 +28,16 @@ double SafetySupervisor::free_distance(const std::vector<Pose2>& poses, const Po
   std::vector<int> near;
   for (size_t i = 0; i < pts.size(); ++i)
     if (pts[i].x > x0 - r && pts[i].x < x1 + r && pts[i].y > y0 - r && pts[i].y < y1 + r) near.push_back(int(i));
+  // 반환 = 침범 직전(마지막 비침범) 예측 자세까지의 주행거리: 이산 rollout 간격(1틱)만큼 보수적. 침범 자세까지 거리로 반환하면 접촉 지점을 지나침
+  double s_safe = 0;
   for (size_t j = 0; j < poses.size(); ++j) {
     if (j) s += std::hypot(poses[j].x - poses[j - 1].x, poses[j].y - poses[j - 1].y);
     for (int i : near) {
       double d = box_dist(pts[i], poses[j], f);
       clear = std::min(clear, d);
-      if (d <= 0 || d < need[i]) { if (min_clear) *min_clear = clear; return s; }
+      if (d <= 0 || d < need[i]) { if (min_clear) *min_clear = clear; return s_safe; }
     }
+    s_safe = s;
   }
   if (min_clear) *min_clear = clear;
   return kInf;

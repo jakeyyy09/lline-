@@ -30,7 +30,8 @@ struct LaneFrame {                    // 인식 1프레임 (촬영 시각 차량
   double stop_line_x = kNaN, fork_x = kNaN;
 };
 struct SignFrame { double stamp = kNaN; uint32_t seq = 0; std::vector<Detection> dets; };
-struct MotionState { double stamp = kNaN; Pose2 pose; double odo = 0, speed = 0, k_applied = 0; bool ok = false; };
+struct MotionState { double stamp = kNaN; Pose2 pose; double odo = 0, speed = 0, k_applied = 0; bool ok = false;
+  double rx = kNaN; };   // rx: 노드 수신 시각 (ROS 시계). 시계 초기화와 늦게 도착한 메시지 구분용 (없으면 stamp 순서만 사용)
 
 // ---------------- 설정 ----------------
 // PathArbiter 경로 전환 기준. Run78A path_arbiter.select 의 구조(.55 s/.18 m 유지, .24 m 공통구간, .12 m 같은 통로)를 따르고,
@@ -46,6 +47,8 @@ struct ArbiterConfig {
 };
 
 struct DriveConfig {
+  Footprint fp;                       // 차량 외곽 단일 출처: LiDAR 자기차체 필터·SafetySupervisor·CorridorPlanner·미션 앞/뒤 기준 공용
+                                      // (조향 응답·곡률 한계는 vehicle_model.hpp 단일 출처 SteerModel 공용)
   MissionConfig mission; SafetyConfig safety; AvoidConfig avoid; ArbiterConfig arbiter;
   SpeedPI speed;                      // 속도 PI 이득 (Run78A speed_controller 값 기본)
   ConeConfig cone;                    // 라바콘 인식 (Run78A obstacle_gap cone_* 값)
@@ -56,6 +59,8 @@ struct DriveConfig {
   double obstacle_stop_gap = .15;     // [Run80][가정] 차로 점유물(회피 미확정) 앞 앞범퍼 정지 여유 [m]
   double road_max_age = 1.2, road_max_m = 1.0;   // [가정] 도로 모델(최근 차선 관측) 유효시간 [s]·유효거리 [m]: 모든 미션 공통
   double start_sign_max_age = 1.0;    // [가정] 출발 조건: YOLO 표지판 프레임 최신성 [s]
+  double scan_wait_max = .10;         // [가정] 스캔 시각 자세 대기 상한 [s] (초과 시 폐기 scan_wait_timeout. 스캔 유효 0.30 s 와 별개)
+  double motion_late_max = .50;       // [가정] 수신 시각 대비 자세 stamp 지연 상한 [s]: 시계 초기화 판정 (stamp≈수신시각인데 이력이 더 새로우면 초기화)
   int steer_center_us = 1730;
 };
 

@@ -22,7 +22,7 @@ struct AvoidConfig {
   double horizon = 2.6, ds = .20, dd = .015;
   double max_slope = .50;          // |dd/ds| (≈26.6°)
   int max_dslope_cells = 2;        // 구간당 기울기 변화 (곡률 ≤ 2*dd/ds^2 = 0.75 1/m)
-  double half = .09, front = .31, rear = .08, margin = .05;
+  double margin = .05;             // 차체 외곽(half/front/rear)은 CorridorPlanner::fp (DriveConfig.fp 단일 출처)
   double edge_margin = .02;        // 차체 측면 ~ 도로 경계선 여유
   double soft = .12;               // 추가 여유(비용)
   double w_lane = 4, w_stay = .6, w_soft = 60, w_prev = 3, w_slope = .4, w_curv = .8, w_end = 10;

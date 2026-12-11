@@ -1,0 +1,9 @@
+R3_free_distance_future_body_contact         FAIL s_free=inf clear=0.0000 (기준 s_free<=0.0005)
+R3_free_distance_side_contact_turning        FAIL s_free=inf (기준 유한)
+R3_free_distance_side_parallel_allowed       PASS s_free=inf (기준 inf: 평행 진행은 가까워지지 않음)
+R3_self_filter_keeps_side_1cm                FAIL 
+R3_self_filter_keeps_rear_1cm                FAIL 
+R3_self_filter_drops_interior                PASS 
+R3_scan_absurd_range_invalid                 FAIL n_valid=720 pts=0 valid=1 (기준 n_valid 0, 무효)
+R3_old_motion_keeps_history                  FAIL scan_age=nan reason=scan_missing (기준 0.02)
+R3_clock_reset_accepted_and_stops            FAIL pose_age=-9.810 started=1 (기준: 새 시간축 자세 사용, 허가 해제)

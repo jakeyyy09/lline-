@@ -57,11 +57,11 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
   std::vector<SD> ob;
   for (auto& p : pts) {
     Projection q = project(road.center, p); double s = q.station - s0;
-    if (s < -c.rear - .3 || s > c.horizon + c.front + .3) continue;
+    if (s < -fp.rear - .3 || s > c.horizon + fp.front + .3) continue;
     if (q.lateral > road.d_left + .4 || q.lateral < road.d_right - .4) continue;
     ob.push_back({s, q.lateral});
   }
-  const double lo = road.d_right + c.half + c.edge_margin, hi = road.d_left - c.half - c.edge_margin;
+  const double lo = road.d_right + fp.half + c.edge_margin, hi = road.d_left - fp.half - c.edge_margin;
   if (hi <= lo) { out.reason = "road_narrow"; return out; }
   const int ND = int((hi - lo) / c.dd) + 1, NS = int(c.horizon / c.ds) + 1;
   const int MS = int(std::floor(c.max_slope * c.ds / c.dd)), NSL = 2 * MS + 1;
@@ -71,9 +71,9 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
     double best = kInf, sec = std::sqrt(1 + m * m);
     for (auto& o : ob) {
       double u = o.s - s;
-      if (u < -c.rear - c.margin - c.ds * .5 || u > c.front + c.margin + c.ds * .5) continue;
-      double uc = clip(u, -c.rear, c.front);                  // 차체 위 가장 가까운 종위치
-      double off = std::abs(o.d - (d + m * uc)) / sec - c.half;   // 차축 기울기 반영 측면 거리
+      if (u < -fp.rear - c.margin - c.ds * .5 || u > fp.front + c.margin + c.ds * .5) continue;
+      double uc = clip(u, -fp.rear, fp.front);                  // 차체 위 가장 가까운 종위치
+      double off = std::abs(o.d - (d + m * uc)) / sec - fp.half;   // 차축 기울기 반영 측면 거리
       best = std::min(best, off);
     }
     return best;

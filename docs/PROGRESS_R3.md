@@ -1,0 +1,36 @@
+# Run80 R3 (독립 검토 결함 1~7 수정) 진행 기록 — 중단 후 재개용
+
+사용자 확정 (2026-12-11): 1~7 수정 방향 전체 동의, 중간 확인 없이 연속 진행, 최종 R3 통합본 1회 제공.
+- b4d5500(WIP) 검토 후 활용/교체. 최종본에서 모든 결함 시험 통과.
+- 주의: (1) 자기차체 필터는 과거 741프레임 결과를 현재 차량에 단정하지 말 것 -> 차체 주변 원본·필터 결과 기록
+  (2) stop 과 PWM 계산·게시 동기화, 긴 잠금 금지. 노드 게시 순서 보장과 하드웨어 출력 순서 보장 구분
+  (3) 기존 경로 우선 유지: 차선 잡음으로 경계/끝 정렬 조건 반복 붕괴 금지, 실제 장애물·충돌 위험 시 재계획·정지 지연 금지
+  (4) G2 실패 + 기존 경로 무효: 신규 경로 안전성·추종 가능성·조향 전환 검증 후 승인, 없으면 정지
+  (5) CorridorPlanner, 차선 생성, 코너 안쪽선, 횡단보도, C++ 아키텍처 유지 (6) 추가 리팩터링·알고리즘 교체 금지
+- 실행 방식 유지: run80 / start / stop / status80 / log80. MANIFEST·설치 스크립트 갱신.
+
+## 단계 상태
+| 항목 | 상태 | 비고 |
+|---|---|---|
+| 1 free_distance | 완료 | |
+| 2 자기차체 필터 | 완료(기록·분석 도구 F 단계) | |
+| 3 LiDAR 유효성 | 완료 | |
+| 4 자세 동기화 | 완료 | |
+| 5 stop-PWM 게시 | 완료 | |
+| 6 재계획·Arbiter | 대기 | |
+| 7 공통 설정·시험·기록 | 설정·기록 완료, 갈림길 완주 시험 대기 | |
+
+## 작업 로그
+
+### 1~5, 7(설정·기록) — 체크포인트
+- 수정 전(6391abc) 실패: docs/results/R3_pre_safety_6391abc.txt (1~4번 9항목 중 7 FAIL), R3_pre_threads_6391abc.txt (stop 이후 >1500 게시 3~8건/4 s)
+- 1: need >= 0, 모든 예측 자세 d<=0 충돌, 반환값 = 침범 직전 자세까지 거리(이산 rollout 1틱 보수)
+- 2: in_self = 실제 외곽 내부만(self_tol 삭제), n_band 진단(외곽 밖 3 cm). self_boxes 빈 값 유지
+- 3: LaserScan range_min/range_max 측정범위 밖(inf·NaN·1000 m)은 무효 n_out. 노드가 msg 범위값 전달(무효 시 lidar_range_max_fallback)
+- 4: MotionState.rx(노드 수신 시각). 역행 stamp: rx 도 크게 과거 + stamp≈rx -> 시계 초기화(이력·입력 전부 초기화, 허가 해제), 그 외 폐기.
+     이력 삽입은 순서 검사 후. 스캔 자세 대기 상한 scan_wait_max .10 s [가정], 폐기 사유 누계(InputStats)
+- 5: 계산은 잠금 밖, 게시만 cmd_mu_ 안에서 세대 확인 (불일치 -> 중립). stop 은 래치 후 같은 잠금에서 중립 즉시 게시.
+     test_threads: 겹친 주기 포함, 게시 순서 기준 불변조건, 계산-게시 사이 무작위 지연. TSan 0
+- 7: DriveConfig.fp 단일 출처 (LiDAR·Safety·CorridorPlanner·미션 front_x/rear_x). AvoidConfig half/front/rear, yaml front_x/rear_x/self_tol 삭제.
+     ControlState: 게시 시각·세대·경로 ID·센서 stamp·조향 게시·폐기 누계·스캔 진단. lane.csv: 좌우 경계·관측선
+- 회귀: ctest 8/8, test_drive/obstacle/branch/crosswalk 0 FAIL (수치 변화 2건: 정지 위치 7~8 mm 앞당김 = 1번 보수화)

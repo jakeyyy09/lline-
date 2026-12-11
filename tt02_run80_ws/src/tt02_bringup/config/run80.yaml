@@ -57,8 +57,11 @@ tt02_drive:
     lidar_y: 0.0
     angle_offset_deg: 180.0
     lidar_inverted: false
+    lidar_range_max_fallback: 6.0  # LaserScan.range_max 가 무효일 때만 쓰는 측정 상한 [m] (정상 시 센서 게시값 사용)
+    self_boxes: [0.0]              # 차체 밖 돌출 부착물 [x0,x1,y0,y1]*N. 실측 전 미설정 (4개 미만 = 없음, 임의 설정 금지)
+    # 차량 외곽 단일 출처: LiDAR 자기차체 필터·SafetySupervisor·CorridorPlanner·미션 앞범퍼/후륜 기준 공용
     front_m: 0.31
-    rear_m: 0.08                 # [실측] 가정값
+    rear_m: 0.08                 # [가정] 실측 필요
     half_width: 0.09
     # 속도 제어 (Run78A speed_controller)
     neutral_us: 1500
@@ -116,9 +119,7 @@ tt02_drive:
     crosswalk_trigger_x: 1.25
     slow_ground_trigger_x: 1.5
     crosswalk_max_y: 0.35
-    front_x: 0.31
     stop_ref_x: 0.31
-    rear_x: 0.08
     crosswalk_margin: 0.05       # 앞범퍼-정지선 5 cm
     stop_margin: 0.15
     stop_approach_v: 0.25

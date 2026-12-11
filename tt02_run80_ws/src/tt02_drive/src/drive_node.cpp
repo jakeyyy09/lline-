@@ -4,6 +4,7 @@
 // start 는 센서·차선·YOLO 준비와 dry_run 여부를 확인해 거부 사유를 응답한다. stop 후 start 재출발 허용(새 세대, 이전 허가 폐기).
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
@@ -26,14 +27,14 @@ class DriveNode : public rclcpp::Node {
  public:
   DriveNode() : Node("tt02_drive") {
     DriveConfig c = load_config();
+    fp_ = c.fp;   // 차량 외곽 단일 출처 (LiDAR 자기차체 필터 = SafetySupervisor = CorridorPlanner)
     core_ = std::make_unique<DriveCore>(c);
     steer_center_ = c.steer_center_us;
     lidar_.lx = declare_parameter<double>("lidar_x", 0.17); lidar_.ly = declare_parameter<double>("lidar_y", 0.0);
     lidar_.angle_offset = declare_parameter<double>("angle_offset_deg", 180.0) * kPi / 180.;
     lidar_.inverted = declare_parameter<bool>("lidar_inverted", false);
-    lidar_.self_tol = declare_parameter<double>("self_tol", 0.02);
-    lidar_.self_boxes = declare_parameter<std::vector<double>>("self_boxes", std::vector<double>{});
-    fp_.front = declare_parameter<double>("front_m", 0.31); fp_.rear = declare_parameter<double>("rear_m", 0.08); fp_.half = declare_parameter<double>("half_width", 0.09);
+    lidar_.self_boxes = declare_parameter<std::vector<double>>("self_boxes", std::vector<double>{});   // 실측 전 빈 값 (임의 설정 금지)
+    lidar_.sensor_range_max = declare_parameter<double>("lidar_range_max_fallback", lidar_.sensor_range_max);   // LaserScan.range_max 무효일 때만
     cg_in_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     cg_plan_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     cg_steer_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -47,6 +48,10 @@ class DriveNode : public rclcpp::Node {
     pub_thr_ = create_publisher<std_msgs::msg::Int32>("/cmd/throttle_us", rclcpp::QoS(5));
     pub_state_ = create_publisher<tt02_msgs::msg::DriveState>("/run80/drive_state", rclcpp::QoS(20));
     pub_ctrl_ = create_publisher<tt02_msgs::msg::ControlState>("/run80/control_state", rclcpp::QoS(50));
+    // 명령 게시는 DriveCore 명령 잠금 안에서 (세대 확인 후). stop 서비스도 같은 경로로 중립 즉시 게시
+    core_->set_command_sinks(
+        [this](int us) { std_msgs::msg::Int32 m; m.data = us; pub_steer_->publish(m); last_steer_ = us; steer_pub_t_ = now_s(); },
+        [this](int us) { std_msgs::msg::Int32 m; m.data = us; pub_thr_->publish(m); thr_pub_t_ = now_s(); });
     dry_run_ = declare_parameter<bool>("dry_run", false);   // hw_driver 와 같은 값 (launch 인자). true 면 출발 거부
     if (dry_run_) core_->set_start_block("dry_run");
     srv_start_ = create_service<std_srvs::srv::Trigger>("/run80/start", [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>, std::shared_ptr<std_srvs::srv::Trigger::Response> r) {
@@ -65,13 +70,14 @@ class DriveNode : public rclcpp::Node {
   DriveConfig load_config() {
     DriveConfig c; MissionConfig& m = c.mission;
     auto d = [this](const char* n, double v) { return declare_parameter<double>(n, v); };
+    c.fp.front = d("front_m", c.fp.front); c.fp.rear = d("rear_m", c.fp.rear); c.fp.half = d("half_width", c.fp.half);
     m.start_state = declare_parameter<std::string>("start_state", "WAIT_START");
     m.v_cruise = d("v_cruise", m.v_cruise); m.v_obstacle = d("v_obstacle", m.v_obstacle); m.v_cone = d("v_cone", m.v_cone); m.v_branch = d("v_branch", m.v_branch);
     m.v_creep = d("v_creep", m.v_creep); m.v_block = d("v_block", m.v_block); m.slow_ratio = d("slow_ratio", m.slow_ratio); m.slow_ramp_s = d("slow_ramp_s", m.slow_ramp_s);
     m.slow_cooldown_m = d("slow_cooldown_m", m.slow_cooldown_m); m.min_conf = d("min_conf", m.min_conf);
     m.confirm_frames = declare_parameter<int>("confirm_frames", m.confirm_frames); m.confirm_window = declare_parameter<int>("confirm_window", m.confirm_window);
     m.cue_trigger_x = d("cue_trigger_x", m.cue_trigger_x); m.crosswalk_trigger_x = d("crosswalk_trigger_x", m.crosswalk_trigger_x); m.slow_ground_trigger_x = d("slow_ground_trigger_x", m.slow_ground_trigger_x);
-    m.crosswalk_max_y = d("crosswalk_max_y", m.crosswalk_max_y); m.front_x = d("front_x", m.front_x); m.stop_ref_x = d("stop_ref_x", m.stop_ref_x);
+    m.crosswalk_max_y = d("crosswalk_max_y", m.crosswalk_max_y); m.stop_ref_x = d("stop_ref_x", m.stop_ref_x);   // front_x/rear_x = front_m/rear_m (단일 출처)
     m.crosswalk_margin = d("crosswalk_margin", m.crosswalk_margin); m.stop_margin = d("stop_margin", m.stop_margin); m.stop_approach_v = d("stop_approach_v", m.stop_approach_v);
     m.stop_profile_decel = d("stop_profile_decel", m.stop_profile_decel); m.stop_coast_m = d("stop_coast_m", m.stop_coast_m); m.stop_line_smooth = d("stop_line_smooth", m.stop_line_smooth);
     m.stop_line_fwd_m = d("stop_line_fwd_m", m.stop_line_fwd_m); m.stop_line_relock_m = d("stop_line_relock_m", m.stop_line_relock_m); m.stop_line_relock_tol = d("stop_line_relock_tol", m.stop_line_relock_tol);
@@ -105,7 +111,6 @@ class DriveNode : public rclcpp::Node {
     m.v_branch_search = d("v_branch_search", m.v_branch_search); m.branch_stop_gap = d("branch_stop_gap", m.branch_stop_gap);
     m.branch_veto_s = d("branch_veto_s", m.branch_veto_s); m.branch_veto_m = d("branch_veto_m", m.branch_veto_m);
     m.obstacle_match_conf = d("obstacle_match_conf", m.obstacle_match_conf); m.obstacle_link = d("obstacle_link", m.obstacle_link);
-    m.rear_x = d("rear_x", m.rear_x);
     c.obstacle_stop_gap = d("obstacle_stop_gap", c.obstacle_stop_gap);
     c.branch_min_m = d("branch_min_m", c.branch_min_m); c.branch_max_m = d("branch_max_m", c.branch_max_m);
     ConeConfig& k = c.cone;   // Run78A obstacle_gap cone_* 값
@@ -116,12 +121,13 @@ class DriveNode : public rclcpp::Node {
   }
   void on_motion(const std_msgs::msg::Float64MultiArray& m) {
     if (m.data.size() < 11 || m.data[0] != 71.) return;
-    MotionState s; s.stamp = m.data[1]; s.odo = m.data[3]; s.pose = {m.data[4], m.data[5], m.data[6]}; s.k_applied = m.data[7]; s.speed = m.data[8]; s.ok = m.data[9] > .5;
+    MotionState s; s.rx = now_s(); s.stamp = m.data[1]; s.odo = m.data[3]; s.pose = {m.data[4], m.data[5], m.data[6]}; s.k_applied = m.data[7]; s.speed = m.data[8]; s.ok = m.data[9] > .5;
     core_->on_motion(s); last_odo_ = s.odo;
   }
   void on_scan(const sensor_msgs::msg::LaserScan& m) {
-    ScanFrame f; f.stamp = stamp_s(m.header.stamp);   // 스캔 시각 자세 결합은 DriveCore (보간만, 미도착 시 대기)
-    convert_scan(lidar_, fp_, m.ranges.data(), int(m.ranges.size()), m.angle_min, m.angle_increment, f);
+    ScanFrame f; f.stamp = stamp_s(m.header.stamp); f.rx = now_s();   // 스캔 시각 자세 결합은 DriveCore (보간만, 미도착 시 대기, 상한 scan_wait_max)
+    convert_scan(lidar_, fp_, m.ranges.data(), int(m.ranges.size()), m.angle_min, m.angle_increment, f, m.range_min, m.range_max);
+    { std::lock_guard<std::mutex> l(diag_mu_); diag_ = {f.stamp, f.n_beams, f.n_valid, f.n_out, f.n_self, f.n_band}; }
     core_->on_scan(f);
   }
   void on_lane(const tt02_msgs::msg::LaneObservation& m) {
@@ -148,20 +154,29 @@ class DriveNode : public rclcpp::Node {
     pub_state_->publish(std::move(s));
   }
   void steer() {
-    int us = core_->steer_tick(now_s(), nullptr);
-    std_msgs::msg::Int32 m; m.data = us; pub_steer_->publish(m); last_steer_ = us;
+    SteerTelemetry st; core_->steer_tick(now_s(), nullptr, &st);   // 게시는 DriveCore sink
+    steer_path_seq_ = st.path_seq; steer_motion_stamp_ = st.motion_stamp;
   }
   void control() {
     auto t0 = std::chrono::steady_clock::now(); double t = now_s(); ControlTelemetry ct;
-    int us = core_->control_tick(t, &ct);
-    std_msgs::msg::Int32 m; m.data = us; pub_thr_->publish(m);
+    int us = core_->control_tick(t, &ct);   // 게시는 DriveCore sink (세대 확인)
     tt02_msgs::msg::ControlState c; c.header.stamp = rclcpp::Time(int64_t(t * 1e9)); c.v_target = float(ct.v_target); c.v_allow = float(ct.v_allow); c.speed = float(ct.speed);
     c.k_cmd = float(ct.k_cmd); c.stop_rem = float(ct.stop_rem); c.scan_age = float(ct.scan_age); c.pose_age = float(ct.pose_age); c.s_free = float(ct.s_free);
     c.throttle_us = us; c.steer_us = last_steer_; c.brake = ct.brake; c.speed_source = ct.speed_source; c.safety_reason = ct.safety_reason;
+    c.thr_pub_t = thr_pub_t_; c.gen = ct.gen; c.path_seq = ct.path_seq; c.scan_stamp = ct.scan_stamp; c.motion_stamp = ct.motion_stamp;
+    c.steer_pub_t = steer_pub_t_; c.steer_pub_us = last_steer_; c.steer_path_seq = steer_path_seq_; c.steer_motion_stamp = steer_motion_stamp_;
+    InputStats is = core_->input_stats();
+    c.motion_stale = is.motion_stale; c.clock_reset = is.clock_reset; c.scan_stale = is.scan_stale; c.scan_no_pose = is.scan_no_pose;
+    c.scan_wait_timeout = is.scan_wait_timeout; c.scan_replaced = is.scan_replaced;
+    { std::lock_guard<std::mutex> l(diag_mu_); c.scan_rx_stamp = diag_.stamp; c.scan_n_beams = diag_.beams; c.scan_n_valid = diag_.valid;
+      c.scan_n_out = diag_.out; c.scan_n_self = diag_.self; c.scan_n_band = diag_.band; }
     c.control_ms = float(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     pub_ctrl_->publish(std::move(c));
   }
   std::unique_ptr<DriveCore> core_; bool dry_run_ = false; LidarConfig lidar_; Footprint fp_; int steer_center_ = 1730; std::atomic<int> last_steer_{1730}; std::atomic<double> last_odo_{0.};
+  std::atomic<double> thr_pub_t_{kNaN}, steer_pub_t_{kNaN}, steer_motion_stamp_{kNaN}; std::atomic<uint32_t> steer_path_seq_{0};
+  struct ScanDiag { double stamp = kNaN; int beams = 0, valid = 0, out = 0, self = 0, band = 0; };
+  std::mutex diag_mu_; ScanDiag diag_;
   rclcpp::CallbackGroup::SharedPtr cg_in_, cg_plan_, cg_steer_, cg_ctrl_;
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr sub_motion_; rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr sub_scan_;
   rclcpp::Subscription<tt02_msgs::msg::LaneObservation>::SharedPtr sub_lane_; rclcpp::Subscription<tt02_msgs::msg::SignDetections>::SharedPtr sub_sign_;

@@ -3,21 +3,47 @@
 #include <chrono>
 
 namespace tt02 {
-DriveCore::DriveCore(const DriveConfig& c) : c_(c), missions_(c_) {
-  sup_.cfg = c.safety; arbiter_.cfg = c.arbiter; pi0_ = pi_ = c.speed;
+namespace {
+DriveConfig unify(DriveConfig c) {   // 차량 외곽 단일 출처: 미션 앞범퍼/후륜 기준도 fp 에서
+  c.mission.front_x = c.fp.front; c.mission.rear_x = c.fp.rear; return c;
+}
+}  // namespace
+DriveCore::DriveCore(const DriveConfig& c) : c_(unify(c)), missions_(c_) {
+  sup_.cfg = c.safety; sup_.fp = c_.fp; arbiter_.cfg = c.arbiter; pi0_ = pi_ = c.speed;
   speed_plan0_.creep = c.mission.v_creep; speed_plan0_.coast = c.mission.stop_coast_m; speed_plan0_.decel = c.mission.stop_profile_decel;
   speed_plan_ = speed_plan0_;
 }
 
 void DriveCore::on_motion(const MotionState& m) {
-  PoseSample s; s.t = m.stamp; s.odo = m.odo; s.pose = m.pose; s.k = m.k_applied; s.speed = m.speed; s.valid = m.ok; hist_.push(s);
-  std::lock_guard<std::mutex> l(in_mu_);
-  if (std::isfinite(in_.motion.stamp) && !(m.stamp >= in_.motion.stamp)) return;   // 역행 시각 무시
-  in_.motion = m;
-  if (scan_pend_ && hist_.latest_t() >= scan_pend_->stamp) {   // 대기 중 스캔: 그 시각 자세가 도착하면 결합
-    ScanFrame f = std::move(*scan_pend_); scan_pend_.reset();
-    if (bind_scan(f)) { in_.scan = std::move(f); ++st_.scan_waited; } else ++st_.scan_no_pose;
+  bool reset = false;
+  {
+    std::lock_guard<std::mutex> l(in_mu_);
+    const double last = in_.motion.stamp;
+    if (!std::isfinite(m.stamp)) { ++st_.motion_stale; return; }
+    if (std::isfinite(last) && !(m.stamp > last)) {
+      // 역행·중복 stamp. 시계 초기화 = 노드 수신 시각(rx)도 직전 수신보다 크게 과거이고, 새 stamp 가 rx 와 일치 (새 시간축)
+      // 그 외(rx 는 현재인데 stamp 만 과거) = 늦게 도착한 오래된 메시지 -> 버림 (이력·현재 자세 유지)
+      reset = std::isfinite(m.rx) && std::isfinite(last_motion_rx_) && m.rx < last_motion_rx_ - c_.motion_late_max &&
+              std::abs(m.rx - m.stamp) <= c_.motion_late_max;
+      if (!reset) { ++st_.motion_stale; return; }
+      ++st_.clock_reset; hist_.clear(); scan_pend_.reset();
+      Inputs fresh; fresh.clock_epoch = in_.clock_epoch + 1; in_ = std::move(fresh);   // 이전 시간축 입력(스캔·차선·표지판) 전부 폐기
+    }
+    PoseSample s; s.t = m.stamp; s.odo = m.odo; s.pose = m.pose; s.k = m.k_applied; s.speed = m.speed; s.valid = m.ok;
+    hist_.push(s);                                   // 순서 검사 통과한 자세만 이력에 넣음
+    in_.motion = m; if (std::isfinite(m.rx)) last_motion_rx_ = m.rx;
+    if (scan_pend_ && pend_expired(m.rx, m.stamp)) { scan_pend_.reset(); ++st_.scan_wait_timeout; }
+    if (scan_pend_ && hist_.latest_t() >= scan_pend_->stamp) {   // 대기 중 스캔: 그 시각 자세가 도착하면 결합
+      ScanFrame f = std::move(*scan_pend_); scan_pend_.reset();
+      if (bind_scan(f)) { in_.scan = std::move(f); ++st_.scan_waited; } else ++st_.scan_no_pose;
+    }
   }
+  if (reset) stop("clock_reset");                   // 시간축 변경: 주행 허가 해제 (운용자 재start 필요)
+}
+bool DriveCore::pend_expired(double rx, double stamp) const {   // 자세 대기 상한: 수신 시각 기준 (없으면 stamp 기준)
+  if (!scan_pend_) return false;
+  if (std::isfinite(rx) && std::isfinite(scan_pend_->rx)) return rx - scan_pend_->rx > c_.scan_wait_max;
+  return stamp - scan_pend_->stamp > c_.scan_wait_max;
 }
 bool DriveCore::bind_scan(ScanFrame& f) const {
   PoseSample ps; f.pose_ok = hist_.at(f.stamp, ps) && ps.valid;
@@ -29,8 +55,9 @@ void DriveCore::on_scan(ScanFrame f) {
   double newest = in_.scan ? in_.scan->stamp : -kInf;
   if (scan_pend_) newest = std::max(newest, scan_pend_->stamp);
   if (!std::isfinite(f.stamp) || f.stamp <= newest) { ++st_.scan_stale; return; }
-  if (hist_.latest_t() < f.stamp) { scan_pend_ = std::move(f); return; }   // 자세 미도착: 대기 (외삽 없음, 직전 정상 스캔 유지)
-  if (bind_scan(f)) { in_.scan = std::move(f); scan_pend_.reset(); }
+  if (scan_pend_) { ++st_.scan_replaced; scan_pend_.reset(); }            // 더 새 스캔 도착: 대기 중이던 스캔 폐기 (사유 기록)
+  if (hist_.latest_t() < f.stamp) { scan_pend_ = std::move(f); return; }   // 자세 미도착: 대기 (외삽 없음, 직전 정상 스캔 유지, 상한 scan_wait_max)
+  if (bind_scan(f)) in_.scan = std::move(f);
   else ++st_.scan_no_pose;                                                 // 이력 공백 등: 버리고 직전 정상 스캔 유지
 }
 void DriveCore::on_lane(const LaneFrame& f) {
@@ -65,14 +92,37 @@ StartResult DriveCore::start(double now) {
   if (r.reason.empty() && armed_) r.reason = "already_started";
   if (!r.reason.empty()) return r;
   r.reason = ever_armed_ ? "restarted" : "started";
-  ++gen_; armed_ = true; ever_armed_ = true;   // 새 세대: 이전 경로·계획 허가 폐기, 첫 계획 게시 전까지 중립
+  ++gen_; gen_pub_.store(gen_); armed_ = true; ever_armed_ = true;   // 새 세대: 이전 경로·계획 허가 폐기, 첫 계획 게시 전까지 중립
   active_ = ActivePath{}; plan_ = MissionPlan{}; plan_.hold_brake = true; plan_stamp_ = kNaN; stop_why_.clear();
   r.ok = true; return r;
 }
 void DriveCore::stop(const std::string& why) {
-  std::lock_guard<std::mutex> l(out_mu_);
-  armed_ = false; ++gen_; stop_why_ = why;
-  active_ = ActivePath{}; plan_ = MissionPlan{}; plan_.hold_brake = true; plan_stamp_ = kNaN;
+  {
+    std::lock_guard<std::mutex> l(out_mu_);
+    armed_ = false; ++gen_; gen_pub_.store(gen_); stop_why_ = why;
+    active_ = ActivePath{}; plan_ = MissionPlan{}; plan_.hold_brake = true; plan_stamp_ = kNaN;
+  }
+  // 정지 래치 후 즉시 중립 게시. 이 잠금 이후 게시되는 제어·조향 주기는 새 세대를 보므로 이전 허가 명령이 나오지 않음
+  std::lock_guard<std::mutex> l(cmd_mu_);
+  if (sink_thr_) sink_thr_(1500);
+  if (sink_steer_) sink_steer_(c_.steer_center_us);
+}
+void DriveCore::set_command_sinks(CmdSink steer, CmdSink throttle) {
+  std::lock_guard<std::mutex> l(cmd_mu_); sink_steer_ = std::move(steer); sink_thr_ = std::move(throttle);
+}
+int DriveCore::publish_cmd(bool throttle, int us, uint64_t gen_snap) {
+  if (pre_publish_hook_) pre_publish_hook_();
+  std::lock_guard<std::mutex> l(cmd_mu_);
+  if (gen_pub_.load() != gen_snap) us = throttle ? 1500 : c_.steer_center_us;   // 계산 중 stop/start: 이전 세대 명령 폐기, 중립
+  const CmdSink& s = throttle ? sink_thr_ : sink_steer_;
+  if (s) s(us);
+  return us;
+}
+int DriveCore::steer_tick(double now, double* k_out, SteerTelemetry* tel) { uint64_t g = 0; int us = steer_compute(now, k_out, &g, tel); return publish_cmd(false, us, g); }
+int DriveCore::control_tick(double now, ControlTelemetry* tel) {
+  uint64_t g = 0; int us = control_compute(now, tel, &g); int out = publish_cmd(true, us, g);
+  if (tel && out != us) { tel->throttle_us = out; tel->safety_reason = "generation_changed"; }
+  return out;
 }
 void DriveCore::set_start_block(const std::string& reason) { std::lock_guard<std::mutex> l(out_mu_); block_ = reason; }
 bool DriveCore::started() const { std::lock_guard<std::mutex> l(out_mu_); return armed_; }
@@ -84,6 +134,7 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   bool armed, ever; uint64_t gen; { std::lock_guard<std::mutex> l(out_mu_); armed = armed_; ever = ever_armed_; gen = gen_; }
   if (gen != plan_seen_gen_) { plan_seen_gen_ = gen; if (armed) { missions_.reset(); last_path_ = PathRequest::None; } }   // 재출발: 미션 판단 상태 초기화
   Inputs in; { std::lock_guard<std::mutex> l(in_mu_); in = in_; }   // 스냅샷 (복사 후 잠금 해제)
+  if (in.clock_epoch != plan_epoch_) { plan_epoch_ = in.clock_epoch; last_lane_.reset(); missions_.reset(); last_path_ = PathRequest::None; }   // 시계 초기화: 이전 시간축 차선 폐기
   const MotionState& m = in.motion; const Pose2& P = m.pose;
   const bool new_lane = in.lane && in.lane->seq != in.lane_seq_used && in.lane->pose_ok;
   const bool new_signs = in.signs && in.signs->seq != in.sign_seq_used;
@@ -123,11 +174,13 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   return tel;
 }
 
-int DriveCore::steer_tick(double now, double* k_out) {
+int DriveCore::steer_compute(double now, double* k_out, uint64_t* gen_out, SteerTelemetry* tel) {
   (void)now;
   MotionState m; { std::lock_guard<std::mutex> l(in_mu_); m = in_.motion; }
   ActivePath a; MissionPlan p; bool armed; uint64_t g, pg;
   { std::lock_guard<std::mutex> l(out_mu_); a = active_; p = plan_; armed = armed_; g = gen_; pg = plan_gen_; }
+  *gen_out = g;
+  if (tel) { tel->gen = g; tel->path_seq = a.seq; tel->motion_stamp = m.stamp; }
   if (g != steer_gen_) { steer_gen_ = g; last_k_cmd_ = 0; }   // 세대 변경: 이전 조향 명령 폐기
   if (!armed || pg != g) { k_state_ = 0; if (k_out) *k_out = 0; return c_.steer_center_us; }
   if (p.steer_override_us) { k_state_ = sm_.curvature(p.steer_override_us); return p.steer_override_us; }   // 주차 개루프 단계
@@ -141,13 +194,15 @@ int DriveCore::steer_tick(double now, double* k_out) {
   last_k_cmd_ = cmd; int us = c_.steer_center_us;
   k_state_ = sm_.response(k_state_, cmd, 1. / kSteerRate, &us);
   if (k_out) *k_out = cmd;
+  if (tel) tel->k_cmd = cmd;
   return us;
 }
 
-int DriveCore::control_tick(double now, ControlTelemetry* tel) {
+int DriveCore::control_compute(double now, ControlTelemetry* tel, uint64_t* gen_out) {
   MotionState m; std::optional<ScanFrame> scan; { std::lock_guard<std::mutex> l(in_mu_); m = in_.motion; scan = in_.scan; }
   ActivePath a; MissionPlan p; double pst; bool armed, ever; uint64_t g, pg;
   { std::lock_guard<std::mutex> l(out_mu_); a = active_; p = plan_; pst = plan_stamp_; armed = armed_; ever = ever_armed_; g = gen_; pg = plan_gen_; }
+  *gen_out = g;
   if (g != ctrl_gen_) { ctrl_gen_ = g; if (armed) { pi_ = pi0_; speed_plan_ = speed_plan0_; last_ctrl_t_ = kNaN; } }   // 재출발: 속도 계획·PI 초기화 (stop 은 PI 유지 -> 제동 펄스)
   double dt = std::isfinite(last_ctrl_t_) ? clip(now - last_ctrl_t_, 0., .1) : .02; last_ctrl_t_ = now;
   const bool parking = p.path == PathRequest::Parking;
@@ -159,6 +214,7 @@ int DriveCore::control_tick(double now, ControlTelemetry* tel) {
     if (!tel) return;
     tel->t = now; tel->v_target = vt; tel->v_allow = sr.v_allow; tel->speed = m.speed; tel->stop_rem = stop_rem; tel->scan_age = sr.scan_age;
     tel->pose_age = sr.pose_age; tel->s_free = sr.s_free; tel->throttle_us = us; tel->brake = brake; tel->speed_source = src; tel->safety_reason = sr.reason; tel->k_cmd = last_k_cmd_;
+    tel->gen = g; tel->path_seq = a.seq; tel->scan_stamp = scan ? scan->stamp : kNaN; tel->motion_stamp = m.stamp;
   };
   if (!armed) {   // 출발 전: 중립. stop 이후: 전진 중이면 제동 펄스 후 중립 (PI 제동 규칙)
     int us = 1500;

@@ -1,6 +1,7 @@
 // R2-A 안전 결함 회귀 시험 (수정 전 FAIL 재현 -> 수정 후 PASS). 합성 입력, 모터 미사용.
 #include <cstdio>
 #include <cstring>
+#include <vector>
 #include "tt02_core/drive_core.hpp"
 #include "tt02_core/scan.hpp"
 using namespace tt02;
@@ -167,10 +168,10 @@ int main() {
     SafetySupervisor sup; char b[96]; std::snprintf(b, sizeof b, "n_valid=%d pts=%zu valid=%d (기준 n_valid 0, 무효)", f.n_valid, f.pts.size(), int(sup.scan_valid(f)));
     check("R3_scan_absurd_range_invalid", f.n_valid == 0 && !sup.scan_valid(f), b);
   }
-  {  // R3-4: 10.00, 10.02 이후 오래된 8.00 자세 -> 이력 유지 (10.01 스캔 결합)
+  {  // R3-4: 10.00, 10.02 이후 오래된 8.00 자세(수신 시각은 현재 10.03) -> 늦게 도착한 메시지로 폐기, 이력 유지 (10.01 스캔 결합)
     DriveCore d(cfg());
-    for (double t = 9.0; t <= 10.02 + 1e-9; t += .02) d.on_motion({t, {0, 0, 0}, 0, 0, 0, true});
-    d.on_motion({8.0, {0, 0, 0}, 0, 0, 0, true});
+    for (double t = 9.0; t <= 10.02 + 1e-9; t += .02) d.on_motion({t, {0, 0, 0}, 0, 0, 0, true, t});
+    d.on_motion({8.0, {0, 0, 0}, 0, 0, 0, true, 10.03});
     d.on_scan(scan_at(10.01, {}));
     ControlTelemetry ct; d.control_tick(10.03, &ct);
     char b[96]; std::snprintf(b, sizeof b, "scan_age=%.3f reason=%s (기준 0.02)", ct.scan_age, ct.safety_reason.c_str());
@@ -178,11 +179,43 @@ int main() {
   }
   {  // R3-4: 실제 시계 초기화(연속된 새 시간축) -> 인정. 주행 허가 중이면 정지
     DriveCore d(cfg()); feed_ready(d, 1.0); d.start(1.0);
-    for (double t = 1.02; t <= 10.0; t += .02) d.on_motion({t, {0, 0, 0}, 0, 0, 0, true});
-    for (int i = 0; i < 10; ++i) d.on_motion({.02 * i, {0, 0, 0}, 0, 0, 0, true});
+    for (double t = 1.02; t <= 10.0; t += .02) d.on_motion({t, {0, 0, 0}, 0, 0, 0, true, t});
+    for (int i = 0; i < 10; ++i) d.on_motion({.02 * i, {0, 0, 0}, 0, 0, 0, true, .02 * i});   // 노드 시계도 0 부근으로 (시계 초기화)
+    d.on_scan(scan_at(.17, {}));                       // 새 시간축 스캔도 수용되어야 함
     ControlTelemetry ct; d.control_tick(.19, &ct);
-    char b[96]; std::snprintf(b, sizeof b, "pose_age=%.3f started=%d (기준: 새 시간축 자세 사용, 허가 해제)", ct.pose_age, int(d.started()));
-    check("R3_clock_reset_accepted_and_stops", std::abs(ct.pose_age - .01) < 1e-6 && !d.started(), b);
+    char b[128]; std::snprintf(b, sizeof b, "pose_age=%.3f scan_age=%.3f started=%d resets=%lu (기준: 새 시간축 자세·스캔 사용, 허가 해제)",
+                               ct.pose_age, ct.scan_age, int(d.started()), (unsigned long)d.input_stats().clock_reset);
+    check("R3_clock_reset_accepted_and_stops", std::abs(ct.pose_age - .01) < 1e-6 && std::abs(ct.scan_age - .02) < 1e-6 && !d.started() &&
+                                               d.input_stats().clock_reset == 1, b);
+  }
+  {  // R3-4: 수신 시각 없는 역행 자세는 시계 초기화로 보지 않음 (stamp 만으로는 구분 불가 -> 폐기)
+    DriveCore d(cfg()); feed_ready(d, 1.0);
+    d.on_motion({.5, {0, 0, 0}, 0, 0, 0, true});
+    check("R3_backward_without_rx_dropped", d.input_stats().clock_reset == 0 && d.input_stats().motion_stale == 1);
+  }
+  {  // R3-4: 스캔 자세 대기 상한 (.10 s): 자세 공백 후 늦게 온 자세로 오래된 스캔을 결합하지 않음, 사유 기록
+    DriveCore d(cfg()); feed_ready(d, 1.0);
+    ScanFrame s = scan_at(1.05, {}); s.pose_ok = false; s.rx = 1.05; d.on_scan(s);   // 1.05 자세 미도착 -> 대기
+    d.on_motion({1.06, {0, 0, 0}, 0, 0, 0, true, 1.30});                               // 수신은 .25 s 뒤 -> 대기 상한 초과
+    ControlTelemetry ct; d.control_tick(1.07, &ct);
+    char b[128]; std::snprintf(b, sizeof b, "timeout=%lu scan_age=%.3f (기준: 폐기 1, 직전 정상 스캔 1.00 유지 -> 0.07)", (unsigned long)d.input_stats().scan_wait_timeout, ct.scan_age);
+    check("R3_scan_wait_timeout_dropped", d.input_stats().scan_wait_timeout == 1 && std::abs(ct.scan_age - .07) < 1e-6, b);
+  }
+  {  // R3-5: 제어 계산 후·게시 전 stop -> 게시는 중립, stop 이후 마지막 게시 명령은 정지 측
+    DriveCore d(cfg()); feed_ready(d, 1.0); d.start(1.0);
+    std::vector<int> thr, steer; bool after_stop = false; int bad = 0;
+    d.set_command_sinks([&](int us) { steer.push_back(us); if (after_stop && us != cfg().steer_center_us) ++bad; },
+                        [&](int us) { thr.push_back(us); if (after_stop && us > 1500) ++bad; });
+    int drive_us = 0;
+    for (int i = 0; i < 10; ++i) { double t = 1.0 + .02 * i; d.on_motion({t, {0, 0, 0}, 0, 0, 0, true, t}); d.on_scan(scan_at(t, {})); d.on_lane(lane_at(t, 10 + i));
+                                   if (i % 2 == 0) d.plan_tick(t); drive_us = std::max(drive_us, d.control_tick(t)); d.steer_tick(t); }
+    bool fired = false;
+    d.set_pre_publish_hook([&] { if (!fired) { fired = true; d.stop("overlap"); after_stop = true; } });
+    int us = d.control_tick(1.20);
+    d.set_pre_publish_hook(nullptr);
+    int us_s = d.steer_tick(1.21); for (int i = 0; i < 5; ++i) d.control_tick(1.22 + .02 * i);
+    char b[128]; std::snprintf(b, sizeof b, "drive_before=%d overlapped_pub=%d steer_after=%d bad=%d (기준: 계산 중 stop -> 1500, 이후 위반 0)", drive_us, us, us_s, bad);
+    check("R3_stop_during_control_compute_publishes_neutral", drive_us > 1500 && us == 1500 && bad == 0 && !thr.empty() && thr.back() <= 1500, b);
   }
   std::printf("fails=%d\n", fails); return fails ? 1 : 0;
 }

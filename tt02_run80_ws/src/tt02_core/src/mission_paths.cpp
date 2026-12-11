@@ -58,7 +58,7 @@ void LaneFollowMission::finalize(const PlanContext& c, const ActivePath& next, M
 }
 
 // ================= Obstacle =================
-ObstacleMission::ObstacleMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; }
+ObstacleMission::ObstacleMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; gen_.planner.fp = c.fp; }
 void ObstacleMission::reset() { gen_.reset(); done_ = false; obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = -1e18; }
 void ObstacleMission::observe(const PlanContext& c, MissionBoard& b) {   // 카메라 obstacle 이 LiDAR 군집과 유일 매칭될 때만 기억 (LiDAR 막힘과 함께 진입 조건)
   if (b.obstacle_matched > 0 && c.t >= block_t_) { obs_odo_ = c.odo; obs_t_ = c.t; }
@@ -94,7 +94,7 @@ std::optional<ActivePath> ObstacleMission::propose(const PlanContext& c, const M
 }
 
 // ================= Cones =================
-ConeMission::ConeMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; cones_.cfg = c.cone; }
+ConeMission::ConeMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; gen_.planner.fp = c.fp; cones_.cfg = c.cone; }
 void ConeMission::reset() { gen_.reset(); prior_.reset(); corridor_ = exit_ = false; passed0_ = 0; clear_odo_ = kNaN; odo0_ = 0; block_ = -1e18; }   // 콘 추적기(인식)는 유지
 void ConeMission::perceive(const PlanContext& c, MissionBoard& b) {
   // 카메라 cone 지면점(촬영 시각 자세로 world 고정) + 스캔 군집 추적 -> 통로 기하
@@ -272,7 +272,7 @@ MissionResult ParkingMission::update(const PlanContext& c, MissionBoard&, Missio
     if (c.t - pause_t_ >= .5 && c.speed <= m.stopped_speed) { pause_t_ = kNaN; ++step_; step_odo0_ = c.odo; }
     return {};
   }
-  double fx = kInf; const double half = Footprint{}.half;   // 전진 단계: 차폭 띠 전방 최근접 점
+  double fx = kInf; const double half = c_.fp.half;   // 전진 단계: 차폭 띠 전방 최근접 점
   for (auto& q : *c.pts) if (q.x > 0 && std::abs(q.y) <= half + .03) fx = std::min(fx, q.x);
   bool done = std::abs(c.odo - step_odo0_) >= std::abs(st[2]);
   if (st[1] > 0 && std::isfinite(fx) && fx < m.front_x + m.parking_front_stop_m) done = true;

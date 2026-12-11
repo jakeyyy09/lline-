@@ -1,0 +1,249 @@
+// 경로 미션: LaneFollow / Obstacle / Cones / Branch / Parking. (R2-A 동작 그대로 이관)
+#include <cstring>
+#include "tt02_core/missions.hpp"
+
+namespace tt02 {
+namespace {
+bool is_active(const MissionBoard& b, const char* n) { return !std::strcmp(b.active, n); }
+}  // namespace
+
+// ================= LaneFollow =================
+LaneFollowMission::LaneFollowMission(const DriveConfig& c) : c_(c) { corner_.width = c.lane_width; }
+void LaneFollowMission::reset() { good_t_ = -1e18; good_odo_ = 0; }   // 코너 추적기(인식)는 유지
+void LaneFollowMission::perceive(const PlanContext& c, MissionBoard& b) {
+  cand_.reset(); arc_cand_.reset();
+  if (!c.new_lane) return;
+  const LaneFrame& f = *c.new_lane; const Pose2& P = c.pose;
+  CornerOutput co = corner_.update(f.has_left ? &f.left : nullptr, f.has_right ? &f.right : nullptr, f.center, f.pose, f.odo, f.stamp,
+                                   f.left_yellow != 0, f.right_yellow != 0);
+  if (b.tel) { b.tel->corner_status = co.status; b.tel->corner_dir = co.direction; }
+  if (co.use_arc && corner_.arc_allowed(P, c.odo, c.t)) {
+    arc_cand_ = co.arc_world;
+    cand_ = to_world(P, co.arc_world.moved(P).sample(-.05, co.arc_world.radius * co.arc_world.angle + .6, .025));
+  } else if (co.reference_valid) cand_ = to_world(f.pose, co.reference);
+}
+MissionResult LaneFollowMission::update(const PlanContext&, MissionBoard&, MissionPlan& p) { p.path = PathRequest::Lane; return {}; }
+std::optional<ActivePath> LaneFollowMission::propose(const PlanContext& c, const MissionPlan&, PlanTelemetry&) {
+  if (!cand_ || !usable_path(to_local(c.pose, *cand_), .50, 6)) return std::nullopt;
+  good_t_ = c.t; good_odo_ = c.odo;
+  return make_path(*cand_, arc_cand_ ? PathSource::Arc : PathSource::Lane, c, arc_cand_);
+}
+bool LaneFollowMission::keep(const PlanContext& c, const MissionPlan&, ActivePath& cur) const {
+  if (cur.world.size() < 2 || !(cur.source == PathSource::Lane || cur.source == PathSource::Arc || cur.source == PathSource::Hold)) return false;
+  bool arc_keep = cur.arc && corner_.arc_allowed(c.pose, c.odo, c.t);
+  bool hold_ok = c.t - good_t_ <= c_.lane_hold_s && std::abs(c.odo - good_odo_) <= c_.lane_hold_m && path_ahead(cur, c.pose) >= .25;
+  if (!arc_keep && !hold_ok) return false;
+  // 새 프레임이 없을 때는 기존 승인 경로 그대로 (라벨 유지). 새 프레임이 거부된 경우만 Hold
+  if (!arc_keep && (c.new_lane || cur.source == PathSource::Hold)) { cur.source = PathSource::Hold; cur.arc.reset(); }
+  else if (!arc_keep) cur.arc.reset();
+  return true;
+}
+void LaneFollowMission::finalize(const PlanContext& c, const ActivePath& next, MissionPlan& p) const {
+  if (c.last_lane && c.t - c.last_lane->stamp > c_.lane_max_age && !(next.arc && corner_.arc_allowed(c.pose, c.odo, c.t))) {
+    p.v_cap = std::min(p.v_cap, 0.); p.cap_source = "lane_stale";
+  }
+}
+
+// ================= Obstacle =================
+ObstacleMission::ObstacleMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; }
+void ObstacleMission::reset() { gen_.reset(); done_ = false; obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = -1e18; }
+void ObstacleMission::observe(const PlanContext& c, MissionBoard&) {   // YOLO obstacle 기억 (LiDAR 막힘과 함께 진입 조건)
+  const MissionConfig& m = c_.mission; bool seen = false;
+  if (c.new_signs) for (auto& d : c.new_signs->dets) if (has_cls(m.obstacle_cues, d.cls) && d.conf >= m.obstacle_min_conf && c.t - d.t <= m.det_max_age_s) seen = true;
+  if (seen && c.t >= block_t_) { obs_odo_ = c.odo; obs_t_ = c.t; }
+}
+bool ObstacleMission::confirmed(const PlanContext& c) const {
+  const MissionConfig& m = c_.mission;
+  return c.t >= block_t_ && std::isfinite(obs_odo_) && c.odo - obs_odo_ <= m.obstacle_mem_m && c.t - obs_t_ <= m.obstacle_mem_s;
+}
+bool ObstacleMission::trigger(const PlanContext& c, const MissionBoard& b) const { return c.road->blocked && confirmed(c) && !b.cone_corridor; }
+void ObstacleMission::enter(const PlanContext&, MissionBoard&) { gen_.reset(); done_ = false; }
+MissionResult ObstacleMission::update(const PlanContext& c, MissionBoard&, MissionPlan& p) {
+  const MissionConfig& m = c_.mission;
+  p.path = PathRequest::Avoid; cap(p, m.v_obstacle, "obstacle");
+  if (!gen_.ok) { cap(p, 0, "avoid_no_path"); p.info = "no safe avoid path: stop and replan"; }
+  bool done = done_; done_ = false;
+  if (done) { obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = c.t + m.obstacle_retry_s; p.path = PathRequest::Lane; return {MissionNext::Lane, "avoid_done"}; }
+  return {};
+}
+void ObstacleMission::advise_idle(const PlanContext& c, const MissionBoard&, MissionPlan& p) const {
+  if (c.road->blocked && !confirmed(c)) cap(p, c_.mission.v_block, "lane_blocked_unconfirmed");   // 확인 전 감속
+}
+std::optional<ActivePath> ObstacleMission::propose(const PlanContext& c, const MissionPlan&, PlanTelemetry& tel) {
+  const LocalRoad& road = *c.road;
+  if (!road.ok) tel.avoid_reason = "road_stale";
+  std::optional<ActivePath> cand;
+  if (auto w = gen_.step(road.frame, c, &tel.avoid_reason)) cand = make_path(*w, PathSource::Avoid, c);
+  // 회피 종료: 자차 차로 전방 비어 있음 + 차로 중심/평행 정렬
+  if (road.frame.center.size() > 1) {
+    Projection pv = project(road.frame.center, {0, 0});
+    bool free = !CorridorPlanner::lane_blocked(road.frame, *c.pts, road.lane_d, 1.4, c_.blocked_half);
+    if (free && std::abs(pv.lateral - road.lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) { done_ = true; gen_.world.clear(); }
+  }
+  return cand;
+}
+
+// ================= Cones =================
+ConeMission::ConeMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; cones_.cfg = c.cone; }
+void ConeMission::reset() { gen_.reset(); prior_.reset(); corridor_ = exit_ = false; passed0_ = 0; clear_odo_ = kNaN; odo0_ = 0; block_ = -1e18; }   // 콘 추적기(인식)는 유지
+void ConeMission::perceive(const PlanContext& c, MissionBoard& b) {
+  // 카메라 cone 지면점(촬영 시각 자세로 world 고정) + 스캔 군집 추적 -> 통로 기하
+  const ConeConfig& cc = c_.cone; const Pose2& P = c.pose;
+  if (c.new_signs) for (auto& d : c.new_signs->dets) {
+    PoseSample ps;
+    if (d.cls == "cone" && d.conf >= cc.auth_conf && std::isfinite(d.x) && std::isfinite(d.y) && c.hist->at(c.new_signs->stamp, ps) && ps.valid)
+      auth_.push_back({c.new_signs->stamp, ps.pose.to_world({d.x, d.y})});
+  }
+  auth_.erase(std::remove_if(auth_.begin(), auth_.end(), [&](auto& a) { return c.t - a.first > cc.auth_age; }), auth_.end());
+  if (c.scan && c.scan->stamp != scan_stamp_) {
+    scan_stamp_ = c.scan->stamp; std::vector<Vec2> aw; for (auto& a : auth_) aw.push_back(a.second);
+    cones_.update(cluster_scan(c.scan->pts, cc.link, 1), c.scan->pose, aw, P, c_.mission.rear_x);
+  }
+  const bool in_cones = c.last_path == PathRequest::Cones;
+  if (!in_cones) { prior_.reset(); exit_ = false; }
+  std::optional<ConeGeometry> prior_l;
+  if (prior_) { const Pose2& w = prior_->first; Vec2 q = P.to_local({w.x, w.y}); double h = wrap(w.yaw - P.yaw);
+    prior_l = ConeGeometry{h, -q.x * std::sin(h) + q.y * std::cos(h), prior_->second, false}; }
+  Polyline cones_l = cones_.confirmed_local(P);
+  std::optional<ConeGeometry> geo = cone_geometry(cones_l, in_cones, prior_l ? &*prior_l : nullptr);
+  if (geo) { double nx = -std::sin(geo->heading), ny = std::cos(geo->heading); Vec2 w = P.to_world({geo->mid * nx, geo->mid * ny});
+    prior_ = std::make_pair(Pose2{w.x, w.y, wrap(P.yaw + geo->heading)}, geo->width); if (b.tel) b.tel->cone_width = geo->width; }
+  int ahead = 0; for (auto& q : cones_l) if (q.x > -.05 && q.x < 2.3) ++ahead;
+  if (b.tel) { b.tel->cone_n = ahead; b.tel->cone_passed = cones_.passed(); }
+  if (in_cones) {   // 완료: 진입 후 1개 이상 통과 + 전방 확정 콘 없음이 clear_m 지속 + 차선 관측 있음
+    if (cones_.passed() > passed0_ && ahead == 0) { if (!std::isfinite(clear_odo_)) clear_odo_ = c.odo; }
+    else clear_odo_ = kNaN;
+    exit_ = std::isfinite(clear_odo_) && c.odo - clear_odo_ >= cc.clear_m && c.road->frame.center.size() > 1;
+  }
+  // 진입 후: 이번 적합 실패여도 직전 통로(world 고정)가 있고 전방 확정 콘이 남아 있으면 통로 유지 (마지막 한 쌍 구간)
+  corridor_ = in_cones ? (geo.has_value() || (prior_ && ahead > 0)) : (geo && !geo->single_row);
+  b.cone_corridor = corridor_;
+}
+bool ConeMission::trigger(const PlanContext& c, const MissionBoard& b) const { return b.cues.confirmed(c_.mission.cone_cues) && c.odo >= block_ && corridor_; }
+void ConeMission::enter(const PlanContext& c, MissionBoard&) { gen_.reset(); passed0_ = cones_.passed(); clear_odo_ = kNaN; odo0_ = c.odo; }
+MissionResult ConeMission::update(const PlanContext& c, MissionBoard& b, MissionPlan& p) {
+  const MissionConfig& m = c_.mission;
+  p.path = PathRequest::Cones; cap(p, m.v_cone, "cones");
+  if (!gen_.ok) cap(p, 0, "cone_no_path");
+  if (exit_ || (!corridor_ && c.odo - odo0_ > m.cone_search_max_m)) {
+    block_ = c.odo + m.cone_retry_m; b.cues.drop(m.cone_cues); p.path = PathRequest::Lane;
+    return {MissionNext::Lane, exit_ ? "cone_exit" : "cone_not_found"};
+  }
+  return {};
+}
+std::optional<ActivePath> ConeMission::propose(const PlanContext& c, const MissionPlan&, PlanTelemetry& tel) {
+  const RoadFrame* rf = &c.road->frame; RoadFrame cone_road;
+  if (prior_) {   // 두 콘 줄 = 주행 경계, 통로 중앙 = 기준선
+    const Pose2& w = prior_->first; Vec2 q = c.pose.to_local({w.x, w.y}); Pose2 L{q.x, q.y, wrap(w.yaw - c.pose.yaw)};
+    for (double u = -.6; u <= 2.8; u += .05) cone_road.center.push_back(L.to_world({u, 0}));
+    cone_road.lanes = {0.}; cone_road.lane_width = prior_->second; cone_road.d_left = prior_->second / 2; cone_road.d_right = -prior_->second / 2;
+    rf = &cone_road;
+  } else if (!c.road->ok) tel.avoid_reason = "road_stale";
+  if (auto w = gen_.step(*rf, c, &tel.avoid_reason)) return make_path(*w, PathSource::Cones, c);
+  return std::nullopt;
+}
+
+// ================= Branch =================
+BranchMission::BranchMission(const DriveConfig& c) : c_(c) {}
+void BranchMission::reset() { phase_ = "armed"; choice_ = 0; choice_why_.clear(); fork_cnt_ = 0; cool_ = -1e18; fork_ready_ = false; commit_odo_ = exit_odo_ = 0; pair_n_ = 0; exit_ = false; }
+void BranchMission::perceive(const PlanContext& c, MissionBoard&) {
+  // 종료 판정: 진입 후 branch_min_m 이상 + 정상 차로쌍(간격 = 차로폭 ±0.08 m) 3프레임, 또는 branch_max_m 초과
+  exit_ = false;
+  if (c.last_path != PathRequest::Branch) return;
+  if (c.new_lane) {
+    const LaneFrame& f = *c.new_lane; bool pair = false;
+    if (f.has_left && f.has_right) {
+      auto med_y = [](const Polyline& l) { std::vector<double> v; for (auto& q : l) if (q.x > .45 && q.x < 1.1) v.push_back(q.y);
+        if (v.size() < 3) return kNaN;
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; };
+      double w = med_y(f.left) - med_y(f.right); pair = std::isfinite(w) && std::abs(w - c_.lane_width) <= .08;
+    }
+    pair_n_ = pair ? pair_n_ + 1 : 0;
+  }
+  double gone = c.odo - commit_odo_;
+  exit_ = (gone >= c_.branch_min_m && pair_n_ >= 3) || gone >= c_.branch_max_m;
+}
+void BranchMission::observe(const PlanContext& c, MissionBoard& b) {
+  const MissionConfig& m = c_.mission; const bool self = is_active(b, "BRANCH");
+  std::string sa = b.cues.which(m.sign_a), sb = b.cues.which(m.sign_b);
+  std::string sign = (!sa.empty() && !sb.empty()) ? "" : (!sa.empty() ? sa : sb);   // A/B 충돌 시 새 선택 금지
+  if (!sign.empty() && c.odo >= cool_ && !(self && (phase_ == "committed" || phase_ == "exit"))) {
+    char nw = has_cls(m.sign_a, sign) ? 'A' : 'B';
+    if (nw != choice_ || choice_why_.empty()) { choice_ = nw; choice_why_ = det_str(b.cues.dets(), {sign}); if (choice_why_.empty()) choice_why_ = sign; fork_cnt_ = 0; }
+  }
+  bool has_choice = choice_ && !choice_why_.empty();
+  bool armed_mode = c.odo >= cool_ && (is_active(b, "LANE") || self);
+  double fork_x = c.new_lane ? c.new_lane->fork_x : kNaN;
+  if (!armed_mode || c.road->blocked) fork_cnt_ = 0;
+  else if (c.new_lane) fork_cnt_ = std::isfinite(fork_x) ? fork_cnt_ + 1 : 0;
+  bool fork_ok = armed_mode && std::isfinite(fork_x) && fork_cnt_ >= m.fork_confirm;
+  // 표지판 누락 대응: V 가 확정되면 기본 방향 사용 (기록에 default_no_sign 표시)
+  if (fork_ok && !has_choice && m.branch_fallback_default) { choice_ = m.branch_default; choice_why_ = "default_no_sign"; has_choice = true; }
+  fork_ready_ = fork_ok && has_choice && c.last_lane && (c.last_lane->has_left || c.last_lane->has_right);
+}
+bool BranchMission::trigger(const PlanContext& c, const MissionBoard&) const { return fork_ready_ && !c.road->blocked; }
+void BranchMission::commit(const PlanContext& c) { phase_ = "committed"; commit_odo_ = c.odo; pair_n_ = 0; }
+void BranchMission::enter(const PlanContext& c, MissionBoard&) { exit_odo_ = c.odo; commit(c); }
+void BranchMission::annotate(const PlanContext&, const MissionBoard&, MissionPlan& p) const {
+  p.branch_side = choice_ ? (((choice_ == 'A') == c_.mission.branch_a_left) ? 1 : -1) : 0;
+}
+MissionResult BranchMission::update(const PlanContext& c, MissionBoard& b, MissionPlan& p) {
+  const MissionConfig& m = c_.mission;
+  if (phase_ == "armed" || phase_ == "approach") {
+    p.path = PathRequest::Lane; phase_ = (c.new_lane && std::isfinite(c.new_lane->fork_x)) ? "approach" : "armed";
+    if (fork_ready_ && !c.road->blocked) { commit(c); b.reason = "fork_seen"; }
+  }
+  if (phase_ == "committed") {
+    p.path = PathRequest::Branch; cap(p, m.v_branch, "branch");
+    if (exit_) { phase_ = "exit"; exit_odo_ = c.odo; b.reason = "branch_merge"; }
+  }
+  if (phase_ == "exit") {
+    p.path = PathRequest::Lane; cap(p, m.v_branch, "branch_exit");
+    if (c.odo - exit_odo_ >= .30) {
+      cool_ = c.odo + m.branch_cooldown_m; choice_ = 0; choice_why_.clear(); b.cues.drop(cat_cls(m.sign_a, m.sign_b)); phase_ = "armed";
+      return {MissionNext::Lane, "branch_done"};
+    }
+  }
+  return {};
+}
+std::optional<ActivePath> BranchMission::propose(const PlanContext& c, const MissionPlan& p, PlanTelemetry&) {
+  if (!c.last_lane || !c.new_lane) return std::nullopt;
+  const LaneFrame& f = *c.last_lane;   // 선택 방향 경계선을 따라 차로 중앙 (경계선 기준 lane_width/2 안쪽)
+  const Polyline* edge = p.branch_side > 0 ? (f.has_left ? &f.left : nullptr) : (f.has_right ? &f.right : nullptr);
+  if (!edge) return std::nullopt;
+  Polyline q = inner_reference(*edge, p.branch_side, c_.lane_width / 2);
+  if (!usable_path(q, .5, 6)) return std::nullopt;
+  return make_path(to_world(f.pose, q), PathSource::Branch, c);
+}
+bool BranchMission::keep(const PlanContext& c, const MissionPlan&, ActivePath& cur) const {
+  return cur.world.size() > 1 && path_ahead(cur, c.pose) >= .25 && c.t - cur.stamp <= c_.lane_hold_s;
+}
+
+// ================= Parking =================
+ParkingMission::ParkingMission(const DriveConfig& c) : c_(c) {}
+void ParkingMission::reset() { seen_ = false; step_ = 0; step_odo0_ = 0; pause_t_ = kNaN; }
+void ParkingMission::observe(const PlanContext&, MissionBoard& b) {
+  const MissionConfig& m = c_.mission; seen_ = false;
+  if (b.cues.confirmed(m.parking_cues))
+    for (auto& d : b.cues.dets()) if (has_cls(m.parking_cues, d.cls) && std::isfinite(d.x) && d.x <= m.parking_trigger_x && d.conf >= m.min_conf) seen_ = true;
+}
+void ParkingMission::enter(const PlanContext& c, MissionBoard&) { step_ = 0; step_odo0_ = c.odo; pause_t_ = kNaN; }
+MissionResult ParkingMission::update(const PlanContext& c, MissionBoard&, MissionPlan& p) {
+  const MissionConfig& m = c_.mission;
+  p.path = PathRequest::Parking;
+  if (step_ >= m.parking_steps.size()) return {MissionNext::Done, "parking_done"};
+  auto st = m.parking_steps[step_]; p.steer_override_us = int(st[0]);
+  if (std::isfinite(pause_t_)) {
+    cap(p, 0, "parking_pause"); p.hold_brake = true;
+    if (c.t - pause_t_ >= .5 && c.speed <= m.stopped_speed) { pause_t_ = kNaN; ++step_; step_odo0_ = c.odo; }
+    return {};
+  }
+  double fx = kInf; const double half = Footprint{}.half;   // 전진 단계: 차폭 띠 전방 최근접 점
+  for (auto& q : *c.pts) if (q.x > 0 && std::abs(q.y) <= half + .03) fx = std::min(fx, q.x);
+  bool done = std::abs(c.odo - step_odo0_) >= std::abs(st[2]);
+  if (st[1] > 0 && std::isfinite(fx) && fx < m.front_x + m.parking_front_stop_m) done = true;
+  if (done) { cap(p, 0, "parking_step_done"); p.hold_brake = st[1] > 0; pause_t_ = c.t; }
+  else { p.v_cap = st[1]; p.cap_source = "parking_step"; }   // 후진(음수) 허용: 주차 단계만 (안전검사·속도계획은 공통)
+  return {};
+}
+}  // namespace tt02

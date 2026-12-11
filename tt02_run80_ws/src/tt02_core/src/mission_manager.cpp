@@ -1,0 +1,165 @@
+// 공통 플랫폼 일부(LocalRoad, CueFilter, CorridorPath) + MissionManager.
+#include <cstring>
+#include "tt02_core/missions.hpp"
+
+namespace tt02 {
+const char* to_string(PathSource s) {
+  switch (s) { case PathSource::Lane: return "lane"; case PathSource::Arc: return "arc"; case PathSource::Hold: return "hold";
+    case PathSource::Avoid: return "avoid"; case PathSource::Cones: return "cones"; case PathSource::Branch: return "branch";
+    case PathSource::Parking: return "parking"; default: return "none"; }
+}
+
+// ---------------- LocalRoad ----------------
+namespace {
+// 인식 프레임 -> 현재 차량좌표 도로 모델 (최신 관측 1프레임, 장거리 world 지도 사용 안 함)
+RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width) {
+  RoadFrame r; r.lane_width = lane_width;
+  Polyline ctr = f.center;
+  if (ctr.size() < 2) return r;
+  // 중심선을 차량 뒤 0.4 m 까지 접선 연장
+  Vec2 a = ctr[0], b = ctr[std::min<size_t>(3, ctr.size() - 1)]; Vec2 t = b - a; double L = norm(t);
+  if (L > 1e-6) { t = t * (1 / L); Polyline ext; for (double u = .40 + a.x; u > .02; u -= .05) ext.push_back(a - t * u); ext.insert(ext.end(), ctr.begin(), ctr.end()); ctr = ext; }
+  r.center = to_local(now, to_world(f.pose, ctr));
+  // 관측 차선의 횡위치 (촬영 좌표에서 계산: 형상 동일)
+  std::vector<double> offs;
+  auto line_off = [&](const Polyline& ln) {
+    std::vector<double> v; for (auto& p : ln) if (p.x > .45 && p.x < 1.3) { Projection q = project(f.center.size() > 1 ? ctr : f.center, p); v.push_back(q.lateral); }
+    if (v.size() < 3) return kNaN;
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+  };
+  for (auto& o : f.observed) { double d = line_off(o.xy); if (std::isfinite(d)) offs.push_back(d); }
+  if (f.has_left) { double d = line_off(f.left); if (std::isfinite(d)) offs.push_back(d); }
+  if (f.has_right) { double d = line_off(f.right); if (std::isfinite(d)) offs.push_back(d); }
+  double dl = lane_width / 2, dr = -lane_width / 2;
+  for (double d : offs) { dl = std::max(dl, d); dr = std::min(dr, d); }
+  r.d_left = dl; r.d_right = dr;   // 관측된 가장 바깥 차선까지만 주행 가능 (보수적)
+  for (double l = 0; l <= dl - lane_width / 2 + .05; l += lane_width) r.lanes.push_back(l);
+  for (double l = -lane_width; l >= dr + lane_width / 2 - .05; l -= lane_width) r.lanes.push_back(l);
+  return r;
+}
+}  // namespace
+
+LocalRoad LocalRoad::build(const LaneFrame* last, const Pose2& P, double odo, double now, const Polyline& pts, const DriveConfig& c) {
+  LocalRoad r;
+  r.ok = last && now - last->stamp <= c.road_max_age && std::abs(odo - last->odo) <= c.road_max_m;
+  if (r.ok) r.frame = road_from_lane(*last, P, c.lane_width);
+  if (r.frame.center.size() > 1) {
+    Projection pv = project(r.frame.center, {0, 0}); double bd = kInf;
+    for (double l : r.frame.lanes) if (std::abs(l - pv.lateral) < bd) { bd = std::abs(l - pv.lateral); r.lane_d = l; }
+    r.blocked = CorridorPlanner::lane_blocked(r.frame, pts, r.lane_d, c.blocked_ahead, c.blocked_half);
+  }
+  return r;
+}
+
+// ---------------- CueFilter (Mission._filter_dets) ----------------
+CueFilter::CueFilter(const MissionConfig& c) : c_(&c), deb_(c.confirm_frames, c.confirm_hold_s, c.confirm_window, c.class_confirm) {}
+void CueFilter::update(double t, const std::vector<Detection>* in) {
+  deb_.now = t;
+  if (!in) return;
+  const MissionConfig& c = *c_;
+  std::set<std::string> present; dets_.clear();
+  for (auto& d : *in) {
+    if (d.cls == "slow_down" || d.cls == "no_speed_limit" || d.cls == "track_A" || d.cls == "track_B") continue;
+    auto it = c.class_min_conf.find(d.cls);
+    if (d.conf < (it == c.class_min_conf.end() ? c.min_conf : it->second)) continue;
+    if (t - d.t > c.det_max_age_s) continue;
+    if (has_cls(c.cone_cues, d.cls) && !(std::isfinite(d.x) && std::isfinite(d.y) && d.x > 0 && d.x <= c.cone_trigger_x && std::abs(d.y) <= c.cone_trigger_y)) continue;
+    if (has_cls(c.ground_cues, d.cls)) {
+      double lim = d.cls == "road_slow" ? c.slow_ground_trigger_x : has_cls(c.crosswalk_cues, d.cls) ? c.crosswalk_trigger_x : c.cue_trigger_x;
+      if (!std::isfinite(d.x) || d.x <= 0 || d.x > lim) continue;
+    }
+    if (d.cls == "road_slow" && std::isfinite(d.y) && std::abs(d.y) > .35) continue;
+    if (has_cls(c.crosswalk_cues, d.cls) && std::isfinite(d.y) && std::abs(d.y) > c.crosswalk_max_y) continue;
+    present.insert(d.cls); dets_.push_back(d);
+  }
+  deb_.update(present, t);
+}
+
+// ---------------- CorridorPath (회피·라바콘 공통 경로 생성) ----------------
+std::optional<Polyline> CorridorPath::step(const RoadFrame& rf, const PlanContext& c, std::string* reason) {
+  const Pose2& P = c.pose; const Polyline& pts = *c.pts;
+  std::vector<Vec2> prev_sd;   // 이전 경로를 현재 도로좌표 (s,d) 로 -> 경로 연속성 비용
+  if (world.size() > 3 && rf.center.size() > 1) {
+    Projection pv = project(rf.center, {0, 0});
+    for (auto& q : to_local(P, world)) { Projection pr = project(rf.center, q); prev_sd.push_back({pr.station - pv.station, pr.lateral}); }
+  }
+  if (rf.center.size() < 2) { ok = false; return std::nullopt; }   // 도로 모델 무효: 새 경로·기존 경로 재검증 불가 -> 경로 없음(정지)
+  const double v = std::max(c.speed, .2);
+  AvoidPlan ap = planner.plan(rf, pts, c.k, v, prev_sd);
+  if (reason) *reason = ap.reason;
+  if (ap.ok) { world = to_world(P, ap.path); ok = true; return world; }
+  std::string why; double mc;   // 기존 경로를 최신 스캔으로 재검증 -> 유효하면 유지, 아니면 경로 없음 (정지)
+  ok = world.size() > 5 && planner.verify(rf, to_local(P, world), pts, c.k, v, 1.0, &mc, &why);
+  return std::nullopt;
+}
+
+// ---------------- DoneMission ----------------
+MissionResult DoneMission::update(const PlanContext&, MissionBoard&, MissionPlan& p) {
+  p.path = PathRequest::None; cap(p, 0, "done"); p.hold_brake = true; return {};
+}
+
+// ---------------- MissionManager ----------------
+MissionManager::MissionManager(const DriveConfig& c)
+    : c_(c), board_(c.mission), lane_(c), obstacle_(c), cones_(c), branch_(c), parking_(c), slow_(c), stop_(c) { apply_start_state(); }
+
+void MissionManager::apply_start_state() {   // start_state 는 초기 모드만 정함 (출발 허가는 DriveCore start)
+  const std::string& s = c_.mission.start_state;
+  active_ = &lane_;
+  if (s == "BRANCH") { active_ = &branch_; branch_.start_armed(); }
+  else if (s == "CONES") active_ = &cones_;
+  else if (s == "PARKING" || s == "PARKING_MANEUVER") active_ = &parking_;
+  else if (s == "DONE") active_ = &done_;
+  if (s.rfind("SLOW", 0) == 0) slow_.start_slow();
+  board_.active = active_->name();
+}
+
+void MissionManager::reset() {
+  board_ = MissionBoard(c_.mission);
+  for (PathMission* m : std::initializer_list<PathMission*>{&lane_, &obstacle_, &cones_, &branch_, &parking_, &done_}) m->reset();
+  slow_.reset(); stop_.reset();
+  apply_start_state();
+}
+
+void MissionManager::switch_to(PathMission* m, const PlanContext& c, const std::string& why, bool call_enter) {
+  board_.reason = why; active_ = m; board_.active = m->name();
+  if (call_enter) m->enter(c, board_);
+}
+
+void MissionManager::perceive(const PlanContext& c, PlanTelemetry& tel) {
+  board_.tel = &tel;
+  lane_.perceive(c, board_); cones_.perceive(c, board_); branch_.perceive(c, board_);
+}
+
+PathMission* MissionManager::provider(PathRequest r) {
+  switch (r) { case PathRequest::Lane: return &lane_; case PathRequest::Avoid: return &obstacle_; case PathRequest::Cones: return &cones_;
+    case PathRequest::Branch: return &branch_; default: return nullptr; }
+}
+
+MissionPlan MissionManager::update(const PlanContext& c, PlanTelemetry& tel) {
+  board_.tel = &tel;
+  MissionPlan p;
+  board_.cues.update(c.t, c.new_signs ? &c.new_signs->dets : nullptr);
+  p.v_cap = c_.mission.v_cruise; p.cap_source = "cruise";
+  // 1) 단서 기억 (비활성 미션 포함)
+  board_.active = active_->name();
+  branch_.observe(c, board_); obstacle_.observe(c, board_); parking_.observe(c, board_);
+  // 2) 진입: 우선순위가 활성 미션 잠금 수준보다 높고 진입 조건 충족 (주차 > 라바콘 > 갈림길 > 장애물)
+  if (active_ != &parking_ && active_ != &done_)
+    for (PathMission* m : std::initializer_list<PathMission*>{&parking_, &cones_, &branch_, &obstacle_})
+      if (m != active_ && m->priority() > active_->lock() && m->trigger(c, board_)) { switch_to(m, c, m->entry_reason()); break; }
+  // 3) 계획 주석 + 활성 미션 갱신 (종료 시 기본 주행/완료로 전환)
+  for (PathMission* m : std::initializer_list<PathMission*>{&lane_, &obstacle_, &cones_, &branch_, &parking_}) m->annotate(c, board_, p);
+  const bool lane_tick = active_ == &lane_;
+  MissionResult r = active_->update(c, board_, p);
+  if (r.next == MissionNext::Lane) switch_to(&lane_, c, r.why);
+  else if (r.next == MissionNext::Done) { switch_to(&done_, c, r.why); done_.update(c, board_, p); }
+  if (lane_tick) for (PathMission* m : std::initializer_list<PathMission*>{&obstacle_}) m->advise_idle(c, board_, p);
+  // 4) 속도 미션 (서행 -> 정지선; 주차·완료 중 정지선 미션 정지)
+  slow_.update(c, board_, p);
+  if (active_ != &parking_ && active_ != &done_) stop_.update(c, board_, p);
+  board_.stop_pending = stop_.mode() != "NONE";
+  p.speed_mode = slow_.mode(); p.stop_mode = stop_.mode(); p.path_mode = active_->mode(); p.reason = board_.reason;
+  return p;
+}
+}  // namespace tt02

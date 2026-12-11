@@ -1,0 +1,161 @@
+// Run80 R2 미션 모듈 (각 미션 = 독립 클래스, 자체 상태). 동작은 R2-A 시점 MissionSequencer + DriveCore 미션 분기와 동일하게 이관.
+//   경로 미션: LaneFollow(기본) / Obstacle / Cones / Branch / Parking / Done
+//   속도 미션: SlowZone / StopLine (경로와 무관하게 속도 상한·정지 목표만)
+// MissionManager: 표지판 필터(CueFilter) + 진입 우선순위·잠금 + 활성 미션 갱신 + 속도 미션 + 경로 제공 미션 조회.
+#pragma once
+#include <memory>
+#include "tt02_core/mission_api.hpp"
+
+namespace tt02 {
+// 회피·라바콘 공통: CorridorPlanner 경로 생성 + 실패 시 기존 경로 최신 스캔 재검증 (유효하면 유지, 아니면 경로 없음)
+class CorridorPath {
+ public:
+  CorridorPlanner planner; Polyline world; bool ok = true;
+  void reset() { world.clear(); ok = true; }
+  // rf: 계획 기준 도로(차량좌표). 새 경로가 생성되면 world 경로 반환
+  std::optional<Polyline> step(const RoadFrame& rf, const PlanContext& c, std::string* reason);
+};
+
+class LaneFollowMission : public PathMission {   // 기본 주행: 차선 기준경로 / 코너 원호 / 일시 유지(Hold)
+ public:
+  explicit LaneFollowMission(const DriveConfig& c);
+  const char* name() const override { return "LANE"; }
+  void reset() override;
+  int lock() const override { return 0; }
+  void perceive(const PlanContext&, MissionBoard&) override;
+  MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
+  std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
+  bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override;
+  void finalize(const PlanContext&, const ActivePath& next, MissionPlan&) const override;
+ private:
+  const DriveConfig& c_; CornerTracker corner_;
+  std::optional<Polyline> cand_; std::optional<ArcModel> arc_cand_;   // 이번 주기 후보 (새 프레임에서만)
+  double good_t_ = -1e18, good_odo_ = 0;                             // 마지막 승인 차선 경로
+};
+
+class ObstacleMission : public PathMission {   // 차로 점유물 회피 (LiDAR 막힘 + YOLO obstacle)
+ public:
+  explicit ObstacleMission(const DriveConfig& c);
+  const char* name() const override { return "OBSTACLE"; }
+  void reset() override;
+  void observe(const PlanContext&, MissionBoard&) override;
+  bool trigger(const PlanContext&, const MissionBoard&) const override;
+  const char* entry_reason() const override { return "lidar_block+yolo"; }
+  void enter(const PlanContext&, MissionBoard&) override;
+  MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
+  void advise_idle(const PlanContext&, const MissionBoard&, MissionPlan&) const override;
+  std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
+  bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override { return gen_.ok && cur.world.size() > 1; }
+ private:
+  bool confirmed(const PlanContext& c) const;
+  const DriveConfig& c_; CorridorPath gen_; bool done_ = false;
+  double obs_odo_ = kNaN, obs_t_ = -1e18, block_t_ = -1e18;
+};
+
+class ConeMission : public PathMission {   // 라바콘 통로 (카메라 승인 + LiDAR 추적, 두 콘 줄 = 주행 경계)
+ public:
+  explicit ConeMission(const DriveConfig& c);
+  const char* name() const override { return "CONES"; }
+  void reset() override;
+  void perceive(const PlanContext&, MissionBoard&) override;
+  bool trigger(const PlanContext&, const MissionBoard&) const override;
+  const char* entry_reason() const override { return "cone_yolo_lidar"; }
+  void enter(const PlanContext&, MissionBoard&) override;
+  MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
+  std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
+  bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override { return gen_.ok && cur.world.size() > 1; }
+  int lock() const override { return 1; }
+ private:
+  const DriveConfig& c_; CorridorPath gen_;
+  ConeTracker cones_; double scan_stamp_ = kNaN; std::vector<std::pair<double, Vec2>> auth_;   // 인식 (유지)
+  std::optional<std::pair<Pose2, double>> prior_;   // 통로 중앙선 (world 점+방향, 폭)
+  bool corridor_ = false, exit_ = false; int passed0_ = 0; double clear_odo_ = kNaN, odo0_ = 0, block_ = -1e18;
+};
+
+class BranchMission : public PathMission {   // 갈림길: 표지판 방향 + V(갈림) 확인 후 선택 방향 경계선 추종
+ public:
+  explicit BranchMission(const DriveConfig& c);
+  const char* name() const override { return "BRANCH"; }
+  std::string mode() const override { return "BRANCH:" + phase_; }
+  void reset() override;
+  void perceive(const PlanContext&, MissionBoard&) override;
+  void observe(const PlanContext&, MissionBoard&) override;
+  bool trigger(const PlanContext&, const MissionBoard&) const override;
+  const char* entry_reason() const override { return "fork_seen"; }
+  void enter(const PlanContext&, MissionBoard&) override;
+  int lock() const override { return phase_ == "armed" || phase_ == "approach" ? 0 : 3; }
+  MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
+  void annotate(const PlanContext&, const MissionBoard&, MissionPlan&) const override;
+  std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
+  bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override;
+  void start_armed() { phase_ = "armed"; choice_ = c_.mission.branch_default; }
+ private:
+  void commit(const PlanContext&);
+  const DriveConfig& c_; std::string phase_ = "armed";
+  char choice_ = 0; std::string choice_why_; int fork_cnt_ = 0; double cool_ = -1e18; bool fork_ready_ = false;
+  double commit_odo_ = 0, exit_odo_ = 0; int pair_n_ = 0; bool exit_ = false;
+};
+
+class ParkingMission : public PathMission {   // 주차 표지판 -> 개루프 조향 단계 (전·후진, 안전검사는 공통)
+ public:
+  explicit ParkingMission(const DriveConfig& c);
+  const char* name() const override { return "PARKING"; }
+  void reset() override;
+  void observe(const PlanContext&, MissionBoard&) override;
+  int priority() const override { return 2; }
+  bool trigger(const PlanContext&, const MissionBoard&) const override { return seen_; }
+  const char* entry_reason() const override { return "parking_sign"; }
+  void enter(const PlanContext&, MissionBoard&) override;
+  MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
+ private:
+  const DriveConfig& c_; bool seen_ = false; size_t step_ = 0; double step_odo0_ = 0, pause_t_ = kNaN;
+};
+
+class DoneMission : public PathMission {   // 완료: 정지 유지
+ public:
+  const char* name() const override { return "DONE"; }
+  void reset() override {}
+  int lock() const override { return 99; }
+  MissionResult update(const PlanContext&, MissionBoard&, MissionPlan& p) override;
+};
+
+class SlowZoneMission {   // 서행 구간 (road_slow 지면표시 -> 종료선 통과까지 v_cruise*slow_ratio)
+ public:
+  explicit SlowZoneMission(const DriveConfig& c);
+  void reset();
+  void update(const PlanContext&, MissionBoard&, MissionPlan&);
+  const std::string& mode() const { return mode_; }
+  void start_slow() { mode_ = "SLOW"; t0_ = 0; mark_station_ = -1e9; }
+ private:
+  const DriveConfig& c_; std::string mode_ = "NORMAL"; double cool_ = -1e18, t0_ = 0, mark_station_ = kNaN;
+  StopTracker exit_; double pend_w_ = kNaN, pend_t_ = -1e18; int pend_n_ = 0;
+};
+
+class StopLineMission {   // 횡단보도·신호 정지선 (촬영 시각 odo 기준 정지선 -> odo 정지 목표)
+ public:
+  explicit StopLineMission(const DriveConfig& c);
+  void reset();
+  void update(const PlanContext&, MissionBoard&, MissionPlan&);
+  const std::string& mode() const { return mode_; }
+  const StopTracker& tracker() const { return trk_; }
+ private:
+  const DriveConfig& c_; std::string mode_ = "NONE"; StopTracker trk_;
+  double cool_ = -1e18, arm_odo_ = 0, t_stop_ = 0, stopped_t_ = kNaN; bool light_seen_ = false;
+};
+
+class MissionManager {
+ public:
+  explicit MissionManager(const DriveConfig& c);
+  void reset();                                         // 재출발: 모든 미션 판단 상태 초기화 (인식 추적 유지)
+  void perceive(const PlanContext& c, PlanTelemetry& tel);   // 매 주기 (허가 무관)
+  MissionPlan update(const PlanContext& c, PlanTelemetry& tel);   // 주행 허가 중에만
+  PathMission* provider(PathRequest r);                 // 이 경로 요청을 담당하는 미션 (Parking/None: nullptr)
+ private:
+  void apply_start_state();
+  void switch_to(PathMission* m, const PlanContext& c, const std::string& why, bool call_enter = true);
+  const DriveConfig& c_; MissionBoard board_;
+  LaneFollowMission lane_; ObstacleMission obstacle_; ConeMission cones_; BranchMission branch_; ParkingMission parking_; DoneMission done_;
+  SlowZoneMission slow_; StopLineMission stop_;
+  PathMission* active_ = nullptr;
+};
+}  // namespace tt02

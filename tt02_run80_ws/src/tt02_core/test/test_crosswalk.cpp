@@ -1,9 +1,9 @@
-// 횡단보도 정지 폐루프 (합성 시뮬레이션): 미션(20 Hz) + 속도계획/속도PI(50 Hz) + 근사 종방향 모델.
+// 횡단보도 정지 폐루프 (합성 시뮬레이션): 정지선 미션 모듈 StopLineMission 단독(20 Hz) + 속도계획/속도PI(50 Hz) + 근사 종방향 모델.
 // 정지선 관측: 15 Hz, BEV 0.45~1.80 m, 잡음 sd 0.01 m, 촬영->미션 지연 0.10~0.25 s.
 // run80 : 촬영시각 odo 로 관측 고정 + 제어주기마다 남은거리 갱신 + 단일 연속 프로파일
 #include <cstdio>
 #include <random>
-#include "tt02_core/mission.hpp"
+#include "tt02_core/missions.hpp"
 #include "tt02_core/sim_plant.hpp"
 #include "tt02_core/speed_control.hpp"
 #include "tt02_core/speed_planner.hpp"
@@ -12,8 +12,8 @@ using namespace tt02;
 struct Res { double gap; int brakes, zero_before, accel_events; double t_stop; };
 static double g_brake = .9, g_coast = .5;
 static Res run(bool legacy, double line_world, double v0, unsigned seed, double lat_lo, double lat_hi, bool verbose = false) {
-  MissionConfig cfg; cfg.start_state = "LANE"; cfg.v_cruise = .5;
-  MissionSequencer ms(cfg); SpeedPlanner sp; sp.decel = cfg.stop_profile_decel; sp.creep = cfg.v_creep; sp.coast = cfg.stop_coast_m;
+  DriveConfig dc; dc.mission.start_state = "LANE"; dc.mission.v_cruise = .5; const MissionConfig& cfg = dc.mission;
+  MissionBoard board(cfg); StopLineMission stop(dc); SpeedPlanner sp; sp.decel = cfg.stop_profile_decel; sp.creep = cfg.v_creep; sp.coast = cfg.stop_coast_m;
   SpeedPI pi; LongPlant car; car.v = v0; car.brake = g_brake; car.coast = g_coast;
   std::mt19937 rng(seed); std::normal_distribution<double> noise(0, .01); std::uniform_real_distribution<double> lat(lat_lo, lat_hi);
   struct Obs { double t_avail, x, odo; }; std::vector<Obs> q;
@@ -28,18 +28,21 @@ static Res run(bool legacy, double line_world, double v0, unsigned seed, double 
     }
     if (t >= next_mission) {
       next_mission += .05;
-      MissionInput in; in.t = t; in.odo = car.odo; in.speed = car.v;
-      // 횡단보도 표지(지면): 정지선 1.25 m 앞에서 인식
-      double cw = line_world + .25 - car.odo;
-      if (cw <= 1.25 && cw > 0 && !cross_sent) { in.new_det_frame = true; in.dets.push_back({"crosswalk", .9, cw, 0, t}); }
-      else in.new_det_frame = true;
-      // 도착한 관측
+      PlanContext ctx; ctx.t = t; ctx.odo = car.odo; ctx.speed = car.v;
+      // 횡단보도 표지(지면): 정지선 1.25 m 앞에서 인식 (매 주기 새 표지판 프레임)
+      std::vector<Detection> dets; double cw = line_world + .25 - car.odo;
+      if (cw <= 1.25 && cw > 0 && !cross_sent) dets.push_back({"crosswalk", .9, cw, 0, t});
+      board.cues.update(t, &dets);
+      // 도착한 관측 (촬영 시각 odo 와 함께)
+      LaneFrame lf; bool have = false;
       for (auto it = q.begin(); it != q.end();) {
-        if (it->t_avail <= t) { if (std::isfinite(it->x)) { in.stop_line_x = it->x; in.stop_line_odo = it->odo; legacy_x = it->x; } it = q.erase(it); } else ++it;
+        if (it->t_avail <= t) { if (std::isfinite(it->x)) { lf.stop_line_x = it->x; lf.odo = it->odo; legacy_x = it->x; have = true; } it = q.erase(it); } else ++it;
       }
-      if (legacy) { in.stop_line_x = legacy_x; in.stop_line_odo = car.odo; }   // 최신 관측값을 현재 odo 와 짝지음
-      plan = ms.update(in);
-      if (ms.stop_tracker().locked()) cross_sent = true;
+      if (legacy) { lf.stop_line_x = legacy_x; lf.odo = car.odo; have = true; }   // 최신 관측값을 현재 odo 와 짝지음
+      if (have) ctx.new_lane = &lf;
+      plan = MissionPlan{}; plan.path = PathRequest::Lane; plan.v_cap = cfg.v_cruise; plan.cap_source = "cruise";
+      stop.update(ctx, board, plan); board.stop_pending = stop.mode() != "NONE"; plan.stop_mode = stop.mode();
+      if (stop.tracker().locked()) cross_sent = true;
       if (plan.stop_mode == "NONE" && cross_sent && t_stop > 0) released = true;
     }
     MissionPlan use = plan;

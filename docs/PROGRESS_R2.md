@@ -12,7 +12,7 @@
 | 단계 | 상태 | 비고 |
 |---|---|---|
 | A | 완료 | docs/results/R2_A_safety.txt |
-| B | 대기 | |
+| B | 완료 | docs/results/R2_B_modules.txt |
 | C | 대기 | |
 | D | 대기 | |
 | E | 대기 | |
@@ -41,3 +41,15 @@
 - 검증: ctest 6/6, test_safety_core 0 FAIL, test_drive 22종 PASS(기존 20종 수치 동일), TSan 0건(수정 전 2건), 기록 재현 18/1 불변,
   모의 헤더 노드 컴파일 경고 0, 파라미터 대조 불일치 0.
 - 미검증: ROS2 MultiThreadedExecutor 실제 동작, Jetson 스케줄링, 실차 제동 펄스, 다른 주행장 스캔 반사 수.
+
+### B. 미션 독립 모듈화 (완료)
+- 구조: `mission_api.hpp`(입력 프레임·DriveConfig·PlanContext·CueFilter·MissionBoard·PathMission 인터페이스·LocalRoad),
+  `missions.hpp` + `mission_paths.cpp`(LaneFollow/Obstacle/Cones/Branch/Parking/Done), `mission_speed.cpp`(SlowZone/StopLine),
+  `mission_manager.cpp`(LocalRoad·CueFilter·CorridorPath·MissionManager), `path_arbiter.hpp/cpp`(공통 PathArbiter).
+- 인터페이스 1개(PathMission: perceive/observe/trigger/enter/update/propose/keep/finalize) + 미션 클래스. 플러그인 없음.
+- 진입 규칙: 우선순위 > 활성 미션 잠금 수준 (주차 2 > 라바콘·갈림길·장애물 1; 잠금 LANE·갈림길대기 0, 라바콘 1, 장애물·갈림길진행 3).
+- 미션 간 공유는 MissionBoard(cues, reason, cone_corridor, stop_pending)만. DriveCore 에서 미션별 분기 제거.
+- 제거: MissionSequencer, MissionInput, fork_enable(미사용), t_stuck_(미사용), lane_good_world_/lane_arc_(미사용),
+  test_avoid.cpp(시험 내부에 미션·계획기를 따로 조립한 중복 실행 경로) -> test_obstacle.cpp(DriveCore 경유).
+- 의도적 차이(시험 수치 무영향 확인): 장애물·라바콘 미션 진입 시 회피 경로 상태 초기화(미션 간 결합 제거).
+- 검증: test_drive 22종 수치 동일, test_crosswalk 200회 출력 동일, ctest 6/6, TSan 0건.

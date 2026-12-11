@@ -1,4 +1,4 @@
-// 미션 계층 (Run78A mission_logic.py / stop78.py 이식 + Run80 표준 출력).
+// 미션 공통 정의 (Run78A mission_logic.py / stop78.py 이식 + Run80 표준 출력). 미션 모듈은 missions.hpp.
 // 미션은 하드웨어·안전을 직접 바꾸지 않는다. 출력은 MissionPlan(경로 요청 + 속도 제약 + 정지 목표)뿐이다.
 // - 정지 목표는 odo 좌표(정지해야 할 후륜축 주행거리)로 표현 -> 제어 주기(50 Hz)마다 현재 odo로 남은거리 계산.
 // - 제동 요청은 '정지 유지(hold)'만. 충돌·센서 단절 정지는 SafetySupervisor 담당.
@@ -92,54 +92,16 @@ struct MissionPlan {
   StopTarget stop;
   bool hold_brake = false;     // 정지 유지 (출발 전, 정지선 대기, 완료)
   int branch_side = 0;         // +1 좌, -1 우
-  bool fork_enable = false;
   int steer_override_us = 0;   // 주차 개루프 단계만 (0 = 없음)
   std::string speed_mode = "NORMAL", stop_mode = "NONE", path_mode = "WAIT", reason, info;
 };
 
-struct MissionInput {
-  double t = 0, odo = 0, speed = 0;
-  bool new_det_frame = false; std::vector<Detection> dets;   // 촬영 시각 기준 x,y
-  double stop_line_x = kNaN, stop_line_odo = kNaN;           // 촬영 시각 정지선 거리, 촬영 시각 odo
-  bool new_fork_frame = false; double fork_x = kNaN;         // V 꼭짓점 거리
-  // 경로 계획기 피드백
-  bool lane_blocked = false;       // 현재 차로 전방 점유 (LiDAR+카메라 융합)
-  bool obstacle_match = false;     // 카메라 obstacle 지면점 ~ LiDAR 클러스터 일치
-  bool avoid_active = false, avoid_done = false, avoid_path_ok = true;
-  bool cone_corridor = false, cone_path_ok = true, cone_exit = false;
-  bool branch_route_ok = false, branch_exit = false;
-  double front_obstacle_x = kNaN;
-};
-
-class MissionSequencer {
- public:
-  explicit MissionSequencer(const MissionConfig& c);
-  // 주행 허가(start/stop)는 DriveCore 가 관리. 미션은 허가된 동안에만 update 됨 (start_state 는 초기 모드만 정함)
-  MissionPlan update(const MissionInput& in);
-  // 기록용 상태
-  std::string path_mode() const { return path_mode_; }
-  const StopTracker& stop_tracker() const { return stop_trk_; }
- private:
-  void filter(const MissionInput& in);
-  void stop_update(const MissionInput& in, MissionPlan& p);
-  void slow_update(const MissionInput& in, MissionPlan& p);
-  void path_update(const MissionInput& in, MissionPlan& p);
-  void set_path(const std::string& m, const std::string& why, const MissionInput& in);
-  void cap(MissionPlan& p, double v, const char* src) { if (v < p.v_cap) { p.v_cap = v; p.cap_source = src; } }
-  MissionConfig c_; Debouncer deb_; std::vector<Detection> dets_;
-  // speed
-  std::string speed_mode_ = "NORMAL"; double slow_cool_ = -1e18, slow_t0_ = 0, slow_mark_station_ = kNaN;
-  StopTracker slow_exit_; double slow_pending_w_ = kNaN, slow_pending_t_ = -1e18; int slow_pending_n_ = 0;
-  // stop
-  std::string stop_mode_ = "NONE"; StopTracker stop_trk_; double stop_cool_ = -1e18, arm_odo_ = 0, t_stop_ = 0, stopped_t_ = kNaN; bool light_seen_ = false;
-  // path
-  std::string path_mode_ = "LANE", phase_ = "armed", why_;
-  char choice_ = 0; std::string choice_why_; int fork_cnt_ = 0; double fork_cool_ = -1e18;
-  double obs_odo_ = kNaN, obs_t_ = -1e18, obs_block_t_ = -1e18, t_stuck_ = kNaN, odo0_ = 0, cone_block_ = -1e18;
-  size_t step_ = 0; double step_odo0_ = 0, step_pause_t_ = kNaN;
-  std::string reason_ = "init";
-};
-
 // 연속 정지 속도 프로파일 (r78_stop 와 같은 식). rem: 앞범퍼+여유 기준 남은거리 [m]
 double stop_profile(double rem, double cap, double creep, double coast, double decel);
+
+// 미션 공통 보조
+inline bool has_cls(const std::vector<std::string>& v, const std::string& s) { for (auto& x : v) if (x == s) return true; return false; }
+inline std::vector<std::string> cat_cls(std::vector<std::string> a, const std::vector<std::string>& b) { a.insert(a.end(), b.begin(), b.end()); return a; }
+std::string det_str(const std::vector<Detection>& ds, const std::vector<std::string>& cls);   // 최고 신뢰도 검출 기록 문자열
+inline void cap(MissionPlan& p, double v, const char* src) { if (v < p.v_cap) { p.v_cap = v; p.cap_source = src; } }
 }  // namespace tt02

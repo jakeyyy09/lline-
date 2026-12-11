@@ -1,0 +1,12 @@
+K1_safe_existing_path_kept_without_replan      FAIL new_path=1 ok=1 reason=ok
+K2_obstacle_on_kept_path_replans_immediately   PASS new_path=1 ok=1 reason=ok
+K3_close_obstacle_replans_immediately          PASS new_path=1 reason=ok
+K4_single_noisy_edge_frame_keeps_path          FAIL frame1=ok noisy1=ok(new=1) noisy2=ok(new=1)
+K4_consecutive_edge_violation_replans          PASS frame1=ok noisy1=ok(new=1) noisy2=ok(new=1)
+K5_end_misalignment_debounced_then_replans     FAIL noisy1=ok noisy2=ok
+K6_short_remaining_path_replans                PASS ok
+A1_untrackable_new_path_rejected_stop          FAIL new
+A2_unverified_new_path_keeps_valid_current     FAIL how=new ok=1 seq=1
+A2_unverified_new_path_no_valid_current_stops  FAIL new
+A3_valid_new_path_approved                     PASS new
+fails=6

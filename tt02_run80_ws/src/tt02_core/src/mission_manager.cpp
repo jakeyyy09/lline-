@@ -84,6 +84,31 @@ std::optional<Polyline> CorridorPath::step(const RoadFrame& road, const PlanCont
   const Pose2& P = c.pose; rf = road;
   const ActivePath* prev = c.active && c.active->source == src && c.active->world.size() > 3 ? c.active : nullptr;
   if (rf.center.size() < 2) { ok = false; return std::nullopt; }   // 도로 모델 무효: 새 경로·기존 경로 재검증 불가 -> 경로 없음(정지)
+  if (prev) {   // 기존 경로 우선 유지 판정
+    const AvoidConfig& k = planner.cfg; Polyline lp = to_local(P, prev->world);
+    const double ahead = path_ahead(*prev, P);
+    std::string why; double mc = kInf;
+    // 검증 거리: 남은 경로 - .45 m (추종 법칙 전방주시가 경로 끝을 넘지 않는 범위)
+    const bool fine = lp.size() > 5 && planner.verify(rf, lp, *c.pts, c.k, std::max(c.speed, .2), std::max(.5, ahead - .45), &mc, &why);
+    const bool edge_bad = !fine && why == "road_edge";
+    bool end_bad = false;
+    if (!rf.lanes.empty()) {   // 경로 끝 = 차로 중심 정렬
+      Projection pe = project(rf.center, lp.back()); double b = kInf;
+      for (double l : rf.lanes) b = std::min(b, std::abs(pe.lateral - l));
+      end_bad = b > k.keep_end_tol;
+    }
+    if (c.new_lane) { edge_n_ = edge_bad ? edge_n_ + 1 : 0; end_n_ = end_bad ? end_n_ + 1 : 0; }
+    const char* replan = nullptr;
+    if (!fine && !edge_bad) replan = "replan_unsafe";                  // 충돌·추종 실패: 즉시
+    else if (mc < k.keep_clear) replan = "replan_clearance";            // 근접 장애물: 즉시
+    else if (ahead < k.keep_ahead) replan = "replan_ahead";
+    else if (edge_n_ >= k.keep_noise_n) replan = "replan_road_edge";    // 경계 위반 연속 확인
+    else if (end_n_ >= k.keep_noise_n) replan = "replan_end_align";
+    if (!replan) {   // 경계 위반이 연속 확인 전이어도 충돌·추종 검증은 통과한 상태 (verify 는 충돌 검사 후 경계 검사)
+      ok = true; last = "kept"; if (reason) *reason = "kept"; return std::nullopt;
+    }
+    last = replan;
+  }
   std::vector<Vec2> prev_sd;   // 확정 경로를 현재 도로좌표 (s,d) 로 -> 경로 연속성 비용
   if (prev) {
     Projection pv = project(rf.center, {0, 0});
@@ -91,7 +116,8 @@ std::optional<Polyline> CorridorPath::step(const RoadFrame& road, const PlanCont
   }
   AvoidPlan ap = planner.plan(rf, *c.pts, c.k, std::max(c.speed, .2), prev_sd);
   if (reason) *reason = ap.reason;
-  if (ap.ok) { ok = true; return to_world(P, ap.path); }
+  if (ap.ok) { ok = true; if (!prev) last = "new"; return to_world(P, ap.path); }
+  last = "fail";
   ok = prev && verify(c, to_local(P, prev->world));   // 기존 확정 경로를 최신 스캔으로 재검증 -> 유효하면 유지, 아니면 경로 없음 (정지)
   return std::nullopt;
 }

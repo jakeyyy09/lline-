@@ -42,6 +42,8 @@ int main(int argc, char** argv) {
     {"run78a_like_noisy", {{3.19, -.21, .15, .15}, {4.4, 0., .15, .33}, {4.1, -.85, .15, .27}}, true, 7.0, 0, 99, noise_all},
     {"run78a_fail_state_noisy", {{.2 + .075, -.22 + .075, .15, .15}, {1.4 + .075, .0, .15, .33}, {1.1 + .075, -.85, .15, .27}}, true, 4.0, -.40, 99, noise_all, {}, {}, {4.475, -.70, -.20}},
     {"curve_left_noisy", {}, true, 8.0, 0, 1, noise_all, {{4, 0}, {3.0, .45}, {7, 0}}, {{5.6, 0.}}},
+    // ---- R3-6 추가: 기존 경로 유지 중 그 경로 위(우측 차로 station 7.0)에 장애물 출현 (t=6.0 s, 자차 station≈5.0) -> 지연 없는 재계획·정지 ----
+    {"popup_on_kept_path", {{3.0, 0., .15, .15}}, true, 6.0, 0, 99, [](Options& o) { o.popup_t = 6.0; o.popup = {4.0, -.52, .15, .15}; }},
   };
   const char* only = argc > 1 ? argv[1] : nullptr;
   for (auto& s : sc) {
@@ -67,9 +69,13 @@ int main(int argc, char** argv) {
     bool aligned = m.reached && bd < .05 && std::abs(wrap(m.end.yaw - pe.heading)) < .06;
     bool passage = s.pass.s < 0 || (pass_lat >= s.pass.lo && pass_lat <= s.pass.hi);
     bool ok = s.expect_pass ? (m.reached && !m.collided && !m.offroad && aligned && entries <= s.max_entries && passage) : (!m.collided && !m.reached && m.stopped_t > 0);
-    std::printf("%-24s %s | entries=%d pass_lat=%.2f reached=%d collided=%d offroad=%d aligned=%d min_clear=%.3f end=(%.2f,%.3f,%.1fdeg) avoid_path_approvals=%d no_path_plan_ticks=%d brakes=%d max|k_cmd|=%.2f g2=%d kept=%d max_dk=%.2f tv_k=%.2f/m plan_ms p95=%.2f\n",
+    if (o.popup_t >= 0) {   // 출현 후 기존 경로 유지 중단(재계획·정지)까지 스캔 1주기(.10 s) + 계획 1주기(.05 s) 이내
+      ok = ok && m.popup_resp >= 0 && m.popup_resp <= .15 + 1e-9;
+      std::printf("  popup_response=%.3f s (기준 <= 0.15 s)\n", m.popup_resp);
+    }
+    std::printf("%-24s %s | entries=%d pass_lat=%.2f reached=%d collided=%d offroad=%d aligned=%d min_clear=%.3f end=(%.2f,%.3f,%.1fdeg) avoid_path_approvals=%d no_path_plan_ticks=%d brakes=%d max|k_cmd|=%.2f g2=%d kept=%d max_dk=%.2f tv_k=%.2f/m rej=%d rej_stop=%d g2_kept=%d keeps=%d plan_ms p95=%.2f\n",
                 s.name, ok ? "PASS" : "FAIL", entries, pass_lat, m.reached, m.collided, m.offroad, aligned, m.min_clear, m.end.x, pe.lateral, m.end.yaw * 180 / kPi,
-                approvals, no_path, m.brakes, max_k, m.bridges, m.kept, m.max_dk, m.tv_k / std::max(m.dist, 1e-3), pct(m.plan_ms, .95));
+                approvals, no_path, m.brakes, max_k, m.bridges, m.kept, m.max_dk, m.tv_k / std::max(m.dist, 1e-3), m.rejected, m.rejected_stop, m.g2_kept, m.keeps, pct(m.plan_ms, .95));
     fails += !ok;
   }
   std::printf("fails=%d\n", fails); return fails ? 1 : 0;

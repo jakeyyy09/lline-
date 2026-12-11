@@ -12,10 +12,15 @@ namespace tt02 {
 class CorridorPath {
  public:
   CorridorPlanner planner; bool ok = true; RoadFrame rf;   // rf: 이번 주기 계획 기준 도로 (verify 공용)
-  void reset() { ok = true; rf = RoadFrame{}; }
-  // 새 경로가 생성되면 world 경로 반환. 실패 시 기존 확정 경로를 최신 스캔으로 재검증(ok)
+  void reset() { ok = true; rf = RoadFrame{}; edge_n_ = end_n_ = 0; }
+  // 기존 확정 경로 우선: 남은 전체 구간을 최신 스캔으로 검증(충돌·추종 실패·근접 이격은 즉시 재계획, 도로 경계·끝 정렬은 연속 프레임 확인)해
+  // 유지 가능하면 DP 재계획 없이 유지(ok, nullopt). 아니면 기존 CorridorPlanner DP 로 새 경로 생성 -> world 경로 반환.
+  // 새 경로 실패 시 기존 확정 경로를 최신 스캔으로 재검증(ok)
   std::optional<Polyline> step(const RoadFrame& road, const PlanContext& c, PathSource src, std::string* reason);
   bool verify(const PlanContext& c, const Polyline& local) const;
+  const char* last = "";            // 직전 판정 (기록용): kept / replan_* / new / fail
+ private:
+  int edge_n_ = 0, end_n_ = 0;       // 도로 경계·끝 정렬 위반 연속 차선 프레임 수
 };
 
 class LaneFollowMission : public PathMission {   // 기본 주행: 차선 기준경로 / 코너 원호 / 일시 유지(Hold)

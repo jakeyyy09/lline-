@@ -95,6 +95,17 @@ int main(int argc, char** argv) {
     check("branch_then_obstacle", b.committed && b.exited && b.obstacle && !m.collided && !m.offroad && m.stopped_t > 0,
           fmt("committed=%d exited=%d obstacle_mission=%d collided=%d min_clear=%.3f stopped=%d", b.committed, b.exited, b.obstacle, m.collided, m.min_clear, m.stopped_t > 0));
   }
+  // R3-7: 통과 가능한 배치 (합류 1.0 m 후 좌측 차로가 추가되는 2차로) -> 갈림길 진입·종료 + 후속 장애물 회피 완주
+  //   (branch_then_obstacle 은 단일 차로라 회피 공간이 없어 안전 정지가 정답인 시험)
+  if (want("branch_then_obstacle_pass")) {
+    Road r = branch_road(); r.wide_s = r.merge_s() + 1.0;
+    Options o = vo; o.fork_s = r.apex_s(); o.fork_sign = 'A'; o.s_end = r.merge_s() + 7; o.t_max = 80; o.lane_colors = true;
+    o.boxes = {{r.merge_s() + 3.0 - 3, 0., .15, .15}};
+    Metrics m; BranchTrace b = trace(r, o, m);
+    check("branch_then_obstacle_pass", b.committed && b.exited && b.obstacle && m.reached && !m.collided && !m.offroad,
+          fmt("committed=%d exited=%d obstacle_mission=%d reached=%d collided=%d offroad=%d min_clear=%.3f t=%.1f modes=%s", b.committed, b.exited, b.obstacle,
+              m.reached, m.collided, m.offroad, m.min_clear, m.t_end, b.modes.c_str()));
+  }
 #ifdef HAVE_FORK
   // ---------- 8. 단위: 점선쌍 / 장애물 장면 / 카메라-LiDAR 매칭 ----------
   {

@@ -17,13 +17,19 @@ static Polyline line_y(double y, double x0 = -.3, double x1 = 2.0, double dx = .
 
 // 시험용 경로 제공 미션 (R2-C 인터페이스 blend_ok/verify 는 수정 전에는 존재하지 않아 호출되지 않음)
 struct FakeProvider : PathMission {
-  bool blend = true, accept = true; mutable int verify_calls = 0;
+  bool blend = true, accept = true, veto_curved = false; double veto_y = kNaN; mutable int verify_calls = 0;
   const char* name() const override { return "FAKE"; }
   void reset() override {}
   MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override { return {}; }
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override { return cur.world.size() > 1; }
   bool blend_ok(const PlanContext&, const MissionPlan&, const ActivePath&) const { return blend; }
-  bool verify(const PlanContext&, const MissionPlan&, const Polyline& local) const { ++verify_calls; return accept && usable_path(local, .5, 6); }
+  bool verify(const PlanContext&, const MissionPlan&, const Polyline& local) const {
+    ++verify_calls; if (!accept || !usable_path(local, .5, 6)) return false;
+    double lo = 1e9, hi = -1e9; for (const auto& q : local) { lo = std::min(lo, q.y); hi = std::max(hi, q.y); }
+    if (veto_curved && hi - lo > 1e-6) return false;                       // 연결(곡선) 경로만 거부
+    if (std::isfinite(veto_y) && std::abs(lo - veto_y) < 1e-6 && std::abs(hi - veto_y) < 1e-6) return false;  // 특정 직선만 거부
+    return true;
+  }
 };
 
 static double k_of(const Polyline& world, double speed) {
@@ -74,9 +80,14 @@ int main() {
     ArbiterResult r = arb.decide(c, plan, cur, cand, &fp);
     check("equivalent: current path retained", r.ok && !r.approved && r.next.seq == 7 && same(r.next.world, cur.world));
     check("equivalent: retained path re-verified", fp.verify_calls > 0);
-    fp.accept = false; fp.verify_calls = 0;
+    // R3: 기존 경로만 재검증 실패 -> 검증된 신규 경로 승인 (원 시험 의도 유지)
+    fp.veto_y = 0; fp.verify_calls = 0;
     r = arb.decide(c, plan, cur, cand, &fp);
     check("equivalent: re-verify fails -> new path approved", r.ok && r.approved && same(r.next.world, cand->world));
+    // R3: 신규 후보까지 검증 실패 -> 승인 금지, 유효 경로 없음 -> 정지 (구 시험은 이 경우에도 신규 승인을 기대했음)
+    fp.veto_y = kNaN; fp.accept = false;
+    r = arb.decide(c, plan, cur, cand, &fp);
+    check("equivalent: all fail verify -> stop (no approval)", !r.ok && !r.approved, r.how);
   }
   // ---------- 3. 오래된 확정 경로는 동등해도 교체 ----------
   {
@@ -99,9 +110,19 @@ int main() {
     cand = path(line_y(.06), PathSource::Lane, c.t, 0); fp.blend = false;
     r = arb.decide(c, plan, cur, cand, &fp);
     check("no blend: mission disallows (corner inner line)", r.approved && same(r.next.world, cand->world));
-    fp.blend = true; fp.accept = false;
+    // R3: 연결 경로 검증 실패 + 기존 경로 유효 -> 기존 경로 유지 (구 시험은 신규 직접 승인을 기대했음)
+    fp.blend = true; fp.veto_curved = true;
     r = arb.decide(c, plan, cur, cand, &fp);
-    check("no blend: bridge fails mission verify", r.approved && same(r.next.world, cand->world));
+    check("no blend: bridge fails verify, current valid -> kept", r.ok && !r.approved && r.next.seq == 7, r.how);
+    // R3: 연결 실패 + 기존 경로 무효 -> 검증된 신규 경로 직접 승인 (원 시험 의도)
+    fp.veto_y = 0;
+    r = arb.decide(c, plan, cur, cand, &fp);
+    check("no blend: bridge fails, current invalid -> new", r.ok && r.approved && same(r.next.world, cand->world), r.how);
+    fp.veto_curved = false; fp.veto_y = kNaN;
+    // R3: 전부 실패 -> 정지
+    fp.veto_y = kNaN; fp.accept = false;
+    r = arb.decide(c, plan, cur, cand, &fp);
+    check("no blend: all fail -> stop", !r.ok && !r.approved, r.how);
     fp.accept = true; cand = path(line_y(.30), PathSource::Lane, c.t, 0);
     r = arb.decide(c, plan, cur, cand, &fp);
     check("no blend: other corridor (30 cm)", r.approved && same(r.next.world, cand->world));

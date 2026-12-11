@@ -27,6 +27,11 @@ struct AvoidConfig {
   double soft = .12;               // 추가 여유(비용)
   double w_lane = 4, w_stay = .6, w_soft = 60, w_prev = 3, w_slope = .4, w_curv = .8, w_end = 10;
   double tail = .40;               // 종단 직선 연장
+  // CorridorPath 기존 경로 우선 유지 판정 [가정]
+  double keep_ahead = 1.4;         // 남은 경로가 이 이상이면 유지 후보 [m] (미만이면 재계획)
+  double keep_clear = .10;         // 유지 경로의 최신 스캔 최소 이격 하한 [m] (미만이면 즉시 재계획)
+  double keep_end_tol = .12;       // 경로 끝과 가장 가까운 차로 중심 횡차 상한 [m]
+  int keep_noise_n = 2;            // 도로 경계·끝 정렬 위반이 연속 차선 프레임 수 이상일 때만 재계획 (차선 잡음 억제)
 };
 
 struct AvoidPlan {

@@ -28,6 +28,10 @@ struct Road {
   // 두 차로 안쪽 노란선(V)은 br_off >= .26 인 구간에만 존재. 꼭짓점(apex) = 벌어지는 구간에서 br_off = .26 인 지점 (중심선 위).
   double br_s0 = -1, br_div = 1.6, br_par = 2.0, br_conv = 1.6, br_D = .45;
   bool branch() const { return br_s0 >= 0; }
+  // 분기 도로 합류 후 2차로 구간 (R3): wide_s 이후 차로 {0(기존), .52(좌측 추가)}, 경계 .78 노랑 / .26 흰 점선 / -.26 노랑
+  double wide_s = -1;
+  bool wide(double st) const { return branch() && wide_s >= 0 && st >= wide_s; }
+  std::vector<double> lanes_at(double st) const { return wide(st) ? std::vector<double>{0., .52} : lanes; }
   double br_off(double st) const {
     if (!branch()) return 0;
     auto ss = [](double u) { u = clip(u, 0., 1.); return u * u * (3 - 2 * u); };
@@ -67,7 +71,9 @@ struct Metrics {
   int brakes = 0, stops = 0; double stop_gap = kNaN; std::vector<double> plan_ms, lat_err; std::string last_mode;
   double stopped_t = -1; std::string last_safety; int arc_ticks = 0, hold_ticks = 0; double start_t_ok = 0;
   int approvals = 0, bridges = 0, kept = 0; double max_dk = 0, tv_k = 0, dist = 0;
-  int path_pub = 0, path_bad = 0;   // DriveState path_x/y 게시용 경로: 게시 틱 / 첫 점이 차량 근처(|x|<=.6, |y|<=.4 m)가 아닌 틱   // 경로 승인 수 / 조향명령 곡률 1틱 최대 변화·총변동 [1/m] / 주행거리
+  int path_pub = 0, path_bad = 0;
+  int rejected = 0, rejected_stop = 0, g2_kept = 0, keeps = 0;
+  double popup_resp = -1;   // 갑자기 나타난 장애물 이후 기존 경로 유지를 처음 중단한(재계획·정지) 시각까지 [s]   // PathArbiter: 신규 경로 검증 실패(기존 유지/정지), G2 실패 후 기존 유지, 미션 keep   // DriveState path_x/y 게시용 경로: 게시 틱 / 첫 점이 차량 근처(|x|<=.6, |y|<=.4 m)가 아닌 틱   // 경로 승인 수 / 조향명령 곡률 1틱 최대 변화·총변동 [1/m] / 주행거리
 };
 
 inline double body_clear(const Pose2& p, const Box& b) {
@@ -107,7 +113,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
       if (!drop) {
         LaneFrame f; f.stamp = t; f.pose = est; f.odo = car.odo * o.odo_scale; f.pose_ok = true; f.seq = ++seq;
         Projection pv = road.proj({pose.x, pose.y}); double bd = kInf, ego = 0;
-        for (double l : road.lanes) if (std::abs(pv.lateral - l) < bd) { bd = std::abs(pv.lateral - l); ego = l; }
+        for (double l : road.lanes_at(pv.station)) if (std::abs(pv.lateral - l) < bd) { bd = std::abs(pv.lateral - l); ego = l; }
         // d(st): 횡위치 함수, ok(st): 그 station 에 선이 실제로 있는지
         auto line_f = [&](std::function<double(double)> d, std::function<bool(double)> ok) { Polyline out;
           for (double st = pv.station - .2; st < pv.station + 2.6; st += .02) { if (!ok(st)) continue; Vec2 q = pose.to_local(road.at(st, d(st)));
@@ -115,7 +121,12 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         auto all = [](double) { return true; };
         auto line = [&](double d) { return line_f([d](double) { return d; }, all); };
         bool hide = pv.station >= o.inner_hide_s0 && pv.station <= o.inner_hide_s1;
-        if (!road.branch()) {
+        if (road.wide(pv.station)) {   // 합류 후 2차로: 경계 .78 Y / .26 D / -.26 Y
+          f.center = line(ego); f.left = line(ego + .26); f.right = line(ego - .26);
+          for (double d : {.78, .26, -.26}) { Polyline l = line(d); bool dash = d == .26;
+            if (l.size() >= 8 && !hide) f.observed.push_back({dash ? 'D' : 'Y', l}); }
+          if (o.lane_colors) { f.left_yellow = ego + .26 > .5 ? 1 : 0; f.right_yellow = ego - .26 < 0 ? 1 : 0; }
+        } else if (!road.branch()) {
           f.center = line(ego);
           f.left = line(ego + .26); f.right = line(ego - .26);
           for (double d : {.78, .26, -.26, -.78}) { Polyline l = line(d); bool dash = std::abs(d) < .5;
@@ -185,7 +196,12 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
       if (pt.path_seq != last_seq) { ++M.approvals; last_seq = pt.path_seq; }
       if (pt.path_ok && pt.path.size() > 1) { ++M.path_pub; if (std::abs(pt.path[0].x) > .6 || std::abs(pt.path[0].y) > .4) ++M.path_bad; }
       if (!std::strcmp(pt.arbiter, "g2_bridge")) ++M.bridges;
-      if (!std::strcmp(pt.arbiter, "equivalent_kept")) ++M.kept; }
+      if (!std::strcmp(pt.arbiter, "equivalent_kept")) ++M.kept;
+      if (!std::strncmp(pt.arbiter, "new_rejected", 12)) { ++M.rejected; if (!std::strcmp(pt.arbiter, "new_rejected_stop")) ++M.rejected_stop; }
+      if (!std::strcmp(pt.arbiter, "g2_fail_kept")) ++M.g2_kept;
+      if (!std::strcmp(pt.arbiter, "keep")) ++M.keeps;
+      if (popped && M.popup_resp < 0 && std::strcmp(pt.arbiter, "keep") && std::strcmp(pt.arbiter, "equivalent_kept") && std::strcmp(pt.arbiter, "g2_fail_kept"))
+        M.popup_resp = t - o.popup_t; }
     if (t >= next_steer) { next_steer += 1. / 30; double kc = 0; steer_us = core.steer_tick(t, &kc); k = sm.curvature(steer_us);
       if (std::isfinite(last_kc) && car.v > .05) { M.max_dk = std::max(M.max_dk, std::abs(kc - last_kc)); M.tv_k += std::abs(kc - last_kc); }
       last_kc = car.v > .05 ? kc : kNaN; }
@@ -197,8 +213,9 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     kinematic_step(est, k * (1 + o.k_scale_err), v * o.odo_scale, .02); est.yaw += o.yaw_drift * std::abs(v * .02);   // 추정 자세: 곡률 적분 (IMU 없음)
     for (auto& b : boxes) { double c = body_clear(pose, b); M.min_clear = std::min(M.min_clear, c); if (c <= 0) M.collided = true; }
     Projection pr = road.proj({pose.x, pose.y});
-    double bd = kInf; for (double l : road.lanes) bd = std::min(bd, std::abs(pr.lateral - l));
-    if (road.branch()) { double off = road.br_off(pr.station); bd = std::min({std::abs(pr.lateral), std::abs(pr.lateral - off), std::abs(pr.lateral + off)});
+    double bd = kInf; for (double l : road.lanes_at(pr.station)) bd = std::min(bd, std::abs(pr.lateral - l));
+    if (road.wide(pr.station)) { if (pr.lateral + .09 > .78 + .02 || pr.lateral - .09 < -.26 - .02) M.offroad = true; }
+    else if (road.branch()) { double off = road.br_off(pr.station); bd = std::min({std::abs(pr.lateral), std::abs(pr.lateral - off), std::abs(pr.lateral + off)});
       if (std::abs(pr.lateral) + .09 > off + .26 + .02 || (off >= .26 && std::abs(pr.lateral) - .09 < off - .26 - .02)) M.offroad = true; }   // 바깥 경계 / V 안쪽
     else if (std::abs(pr.lateral) + .09 > road.edge + .02) M.offroad = true;
     M.lat_err.push_back(bd);

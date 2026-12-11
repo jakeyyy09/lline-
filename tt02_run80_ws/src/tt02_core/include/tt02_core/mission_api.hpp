@@ -37,6 +37,9 @@ struct MotionState { double stamp = kNaN; Pose2 pose; double odo = 0, speed = 0,
 // PathArbiter 경로 전환 기준. Run78A path_arbiter.select 의 구조(.55 s/.18 m 유지, .24 m 공통구간, .12 m 같은 통로)를 따르고,
 // 조향 점프 기준은 Run80 추종 법칙(geometric_track) 기준으로 다시 정함 [가정, 실차 미검증]
 struct ArbiterConfig {
+  double track_dev = .15;                  // [가정] 신규 경로 승인: 현재 곡률에서 실제 추종 rollout 의 경로 이탈 증가 상한 [m] (추종 가능성·조향 전환).
+                                           //   합성 시험 정상 승인 경로 최대: 차선·회피 .084, 갈림길 진입 .123 -> .15 (차로 반폭 .26 - 차체 반폭 .09 = .17 이내)
+  double track_check_m = 1.0;              // [가정] 위 rollout 거리 상한 [m]
   double equiv_age = .55, equiv_m = .18;   // 기존 경로 재사용·연결 대상 최대 경과 [s]·주행거리 [m] (Run78A)
   double near_x = 1.25;                    // 비교 근거리 범위 x [m] (연결점 탐색 상한 1.15 m + 여유)
   double overlap_min = .24, corridor_tol = .12;   // 공통구간 최소 [m], 같은 통로 최대 횡차 [m] (Run78A)

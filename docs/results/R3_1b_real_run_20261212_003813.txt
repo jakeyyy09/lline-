@@ -1,0 +1,31 @@
+실차 기록 run80_20261212_003813 분석 (R3.1b 설치본, LiDAR 4.3 cm 전방·1 cm 하향 재장착 후) - 2026-12-12
+==========================================================================
+결과: 장애물 2개 회피 성공(40.2~50.9 s), 갈림길(V) 앞에서 OBSTACLE 재진입 후 회피 경로 없음 -> 정지 (63.5 s 사용자 stop)
+실차 yaml lidar_x 0.213 (저장소 기본 0.17 + 0.043 반영 확인)
+
+[시간 순서] (t = 기록 시작 기준 s, odo m)
+ 40.20 / 4.07  OBSTACLE 진입 (lidar_block+yolo) -> 회피 -> 50.85 / 6.91 avoid_done (원래 차로 복귀 상태, veh_d -0.03)
+ 49.37~        B_way 표지판 확인(conf .61~.90) -> 방향 B 선택 조건 충족
+ 51.30 / 7.06  V 검출 fork_x 1.64 m (꼭짓점 world odo 약 8.70) -> fork_rejected:obstacle_scene
+               (카메라 obstacle x .80 y +.40 conf .93 = 방금 지나친 상자 2. obstacle_scene 규칙 x < 1.25, |y| < .65)
+ 51.45 / 7.12  lane_blocked=1, block_s 1.49 -> 이후 V 거부 사유 lane_blocked 로 유지 (V 는 54 s 이후까지 매 프레임 검출)
+ 51.95 / 7.24  OBSTACLE 재진입 lidar_block+yolo
+               막힘 점 = LiDAR 소형 군집(폭 약 4 cm, 점 5~11개) 차량좌표 y +.05~+.25, world odo 약 8.67~8.75 고정
+               = 갈림길 꼭짓점 위 B 표지판 기둥 (V 꼭짓점 위치 odo 8.70 과 일치). 카메라 B_way 는 같은 물체를 x 2.98 로 추정(표지판 높이 때문에 거리 과대)
+               yolo 확인은 기둥이 아니라 옆의 상자 2(x .66~.84, y +.43~+.70 군집)가 매칭된 것 -> 막힘 군집과 확인 군집이 다름
+ 53.85~        도로 모델이 V 섬 경계를 차로 경계로 사용(road_dl .26) -> vehicle_outside_corridor / verify_track_fail / avoid_no_path 반복
+ 54.90 / 8.00  정지, 이후 이동 없음
+
+[원인]
+ 1) 장애물 확인이 막힘 군집과 무관: obstacle_matched(카메라 obstacle-LiDAR 군집 매칭 수)가 어느 군집이든 1 이상이면 lane_blocked 를 장애물로 확정.
+    지나친 상자의 매칭으로 표지판 기둥 막힘이 장애물로 확정됨
+ 2) 갈림길 V 거부: road->blocked(기둥)이면 V 를 매번 거부(fork_rejected:lane_blocked), BranchMission.trigger 도 !road->blocked 필요.
+    꼭짓점 위 기둥은 V 가 있는 한 항상 차로 중앙 전방에 있으므로 이 규칙으로는 갈림길 진입이 불가능
+ 3) 시뮬레이터 갈림길 시나리오에 꼭짓점 표지판 기둥이 없어 합성 시험에서 드러나지 않음
+ LiDAR 재장착 영향: 이전 기록(202026/212459/223520)은 갈림길 도달 전 정지라 비교 불가. 기둥 검출이 재장착 때문에 새로 생긴 것인지는 미확인
+
+[재생 확인] replay80 개루프 (기록 센서 그대로)
+ R3.1b: 실차와 같은 순서 (51.30 fork_rejected:obstacle_scene, 51.95 OBSTACLE)
+ R3.1c: 같은 결과 (R3.1c 로도 해결되지 않음)
+
+[미검증] 실차 폐루프, 기둥 외 꼭짓점 물체(표지판 받침 원판 등)의 LiDAR 검출 여부

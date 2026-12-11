@@ -145,5 +145,44 @@ int main() {
     char b[96]; std::snprintf(b, sizeof b, "min throttle=%d reason=%s", lo, ct.safety_reason.c_str());
     check("parking_reverse_requires_fresh_scan", lo >= 1500, b);
   }
+  // ================= R3 (독립 검토 결함) =================
+  {  // R3-1: 앞범퍼 0.5 mm 앞 점, 2 cm 전진 -> 미래 자세에서 차체 침범 = 충돌 (여유 이탈과 구분)
+    auto poses = roll_straight(.02); double mc = -1;
+    double s = SafetySupervisor::free_distance(poses, {{fp.front + .0005, 0}}, fp, .05, &mc);
+    char b[96]; std::snprintf(b, sizeof b, "s_free=%.4f clear=%.4f (기준 s_free<=0.0005)", s, mc); check("R3_free_distance_future_body_contact", s <= .0005 + 1e-9, b);
+    auto side = roll_straight(.20, 0, -.5);   // 우회전 쪽으로 진행, 측면 0.5 mm 점
+    s = SafetySupervisor::free_distance(side, {{.15, -fp.half - .0005}}, fp, .05, &mc);
+    std::snprintf(b, sizeof b, "s_free=%.4f (기준 유한)", s); check("R3_free_distance_side_contact_turning", std::isfinite(s), b);
+    s = SafetySupervisor::free_distance(roll_straight(.30), {{.15, -fp.half - .0005}}, fp, .05, &mc);
+    std::snprintf(b, sizeof b, "s_free=%.4f (기준 inf: 평행 진행은 가까워지지 않음)", s); check("R3_free_distance_side_parallel_allowed", !std::isfinite(s), b);
+  }
+  {  // R3-2: 자기차체 필터는 실제 차체 내부만. 측면·후면 1 cm 외부 점은 장애물 후보로 유지
+    check("R3_self_filter_keeps_side_1cm", !in_self(lc, fp, {.10, fp.half + .01}) && !in_self(lc, fp, {.10, -fp.half - .01}));
+    check("R3_self_filter_keeps_rear_1cm", !in_self(lc, fp, {-fp.rear - .01, 0}));
+    check("R3_self_filter_drops_interior", in_self(lc, fp, {.10, fp.half - .01}));
+  }
+  {  // R3-3: 비정상 거리값(1000 m) 720 광선 -> 유효 반사 0, 센서 무효
+    std::vector<float> rg(720, 1000.f); ScanFrame f;
+    convert_scan(lc, fp, rg.data(), 720, -kPi, 2 * kPi / 720, f);
+    SafetySupervisor sup; char b[96]; std::snprintf(b, sizeof b, "n_valid=%d pts=%zu valid=%d (기준 n_valid 0, 무효)", f.n_valid, f.pts.size(), int(sup.scan_valid(f)));
+    check("R3_scan_absurd_range_invalid", f.n_valid == 0 && !sup.scan_valid(f), b);
+  }
+  {  // R3-4: 10.00, 10.02 이후 오래된 8.00 자세 -> 이력 유지 (10.01 스캔 결합)
+    DriveCore d(cfg());
+    for (double t = 9.0; t <= 10.02 + 1e-9; t += .02) d.on_motion({t, {0, 0, 0}, 0, 0, 0, true});
+    d.on_motion({8.0, {0, 0, 0}, 0, 0, 0, true});
+    d.on_scan(scan_at(10.01, {}));
+    ControlTelemetry ct; d.control_tick(10.03, &ct);
+    char b[96]; std::snprintf(b, sizeof b, "scan_age=%.3f reason=%s (기준 0.02)", ct.scan_age, ct.safety_reason.c_str());
+    check("R3_old_motion_keeps_history", std::abs(ct.scan_age - .02) < 1e-6, b);
+  }
+  {  // R3-4: 실제 시계 초기화(연속된 새 시간축) -> 인정. 주행 허가 중이면 정지
+    DriveCore d(cfg()); feed_ready(d, 1.0); d.start(1.0);
+    for (double t = 1.02; t <= 10.0; t += .02) d.on_motion({t, {0, 0, 0}, 0, 0, 0, true});
+    for (int i = 0; i < 10; ++i) d.on_motion({.02 * i, {0, 0, 0}, 0, 0, 0, true});
+    ControlTelemetry ct; d.control_tick(.19, &ct);
+    char b[96]; std::snprintf(b, sizeof b, "pose_age=%.3f started=%d (기준: 새 시간축 자세 사용, 허가 해제)", ct.pose_age, int(d.started()));
+    check("R3_clock_reset_accepted_and_stops", std::abs(ct.pose_age - .01) < 1e-6 && !d.started(), b);
+  }
   std::printf("fails=%d\n", fails); return fails ? 1 : 0;
 }

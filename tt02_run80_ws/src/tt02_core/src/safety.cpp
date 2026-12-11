@@ -13,12 +13,13 @@ double SafetySupervisor::free_distance(const std::vector<Pose2>& poses, const Po
                                        double margin, double* min_clear) {
   double clear = kInf, s = 0;
   if (poses.empty()) { if (min_clear) *min_clear = 0; return 0; }
-  // 차체 내부 점: 무조건 정지. 여유 안쪽 점: 지금보다 가까워지면 침범 (수치 허용 1 mm)
+  // 차체 침범(거리 0): 현재·미래 모든 예측 자세에서 무조건 충돌.
+  // 여유 안쪽 점: 지금보다 가까워지면 침범 (수치 허용 1 mm, 단 0 미만으로 내려가지 않음). 여유 밖으로 멀어지는 것은 허용
   std::vector<double> need(pts.size());
   for (size_t i = 0; i < pts.size(); ++i) {
     double now = box_dist(pts[i], poses[0], f);
     if (now <= 0) { if (min_clear) *min_clear = 0; return 0; }
-    need[i] = now < margin ? now - 1e-3 : margin;
+    need[i] = now < margin ? std::max(0., now - 1e-3) : margin;
   }
   // 도달 가능한 점만 (궤적 bounding box + 차체 대각)
   double x0 = kInf, x1 = -kInf, y0 = kInf, y1 = -kInf;
@@ -32,7 +33,7 @@ double SafetySupervisor::free_distance(const std::vector<Pose2>& poses, const Po
     for (int i : near) {
       double d = box_dist(pts[i], poses[j], f);
       clear = std::min(clear, d);
-      if (d < need[i]) { if (min_clear) *min_clear = clear; return s; }
+      if (d <= 0 || d < need[i]) { if (min_clear) *min_clear = clear; return s; }
     }
   }
   if (min_clear) *min_clear = clear;

@@ -12,7 +12,7 @@ class PoseHistory {
   explicit PoseHistory(double span = 3.0, double gap = .12) : span_(span), gap_(gap) {}
   void push(const PoseSample& s) {
     std::lock_guard<std::mutex> l(m_);
-    if (!q_.empty() && s.t <= q_.back().t) { if (s.t < q_.back().t - 1.0) q_.clear(); else return; }
+    if (!q_.empty() && !(s.t > q_.back().t)) return;   // 역행·중복 무시 (시계 초기화 판정과 clear 는 호출자 DriveCore 가 담당)
     q_.push_back(s);
     while (q_.size() > 2 && q_.back().t - q_.front().t > span_) q_.pop_front();
   }
@@ -22,6 +22,7 @@ class PoseHistory {
     out = q_.back();
     return true;
   }
+  void clear() { std::lock_guard<std::mutex> l(m_); q_.clear(); }
   double latest_t() const { std::lock_guard<std::mutex> l(m_); return q_.empty() ? -1e18 : q_.back().t; }
   // t 시각 자세. 이력 범위를 벗어나거나 간격이 gap 초과면 실패.
   bool at(double t, PoseSample& out) const {

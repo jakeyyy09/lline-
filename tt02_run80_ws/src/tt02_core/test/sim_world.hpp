@@ -66,7 +66,8 @@ struct Metrics {
   bool collided = false, offroad = false, reached = false; double min_clear = kInf, max_lat_err = 0, t_end = 0; Pose2 end;
   int brakes = 0, stops = 0; double stop_gap = kNaN; std::vector<double> plan_ms, lat_err; std::string last_mode;
   double stopped_t = -1; std::string last_safety; int arc_ticks = 0, hold_ticks = 0; double start_t_ok = 0;
-  int approvals = 0, bridges = 0, kept = 0; double max_dk = 0, tv_k = 0, dist = 0;   // 경로 승인 수 / 조향명령 곡률 1틱 최대 변화·총변동 [1/m] / 주행거리
+  int approvals = 0, bridges = 0, kept = 0; double max_dk = 0, tv_k = 0, dist = 0;
+  int path_pub = 0, path_bad = 0;   // DriveState path_x/y 게시용 경로: 게시 틱 / 첫 점이 차량 근처(|x|<=.6, |y|<=.4 m)가 아닌 틱   // 경로 승인 수 / 조향명령 곡률 1틱 최대 변화·총변동 [1/m] / 주행거리
 };
 
 inline double body_clear(const Pose2& p, const Box& b) {
@@ -182,6 +183,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
       if (!std::strcmp(pt.source, "arc")) ++M.arc_ticks;
       if (!std::strcmp(pt.source, "hold")) ++M.hold_ticks;
       if (pt.path_seq != last_seq) { ++M.approvals; last_seq = pt.path_seq; }
+      if (pt.path_ok && pt.path.size() > 1) { ++M.path_pub; if (std::abs(pt.path[0].x) > .6 || std::abs(pt.path[0].y) > .4) ++M.path_bad; }
       if (!std::strcmp(pt.arbiter, "g2_bridge")) ++M.bridges;
       if (!std::strcmp(pt.arbiter, "equivalent_kept")) ++M.kept; }
     if (t >= next_steer) { next_steer += 1. / 30; double kc = 0; steer_us = core.steer_tick(t, &kc); k = sm.curvature(steer_us);

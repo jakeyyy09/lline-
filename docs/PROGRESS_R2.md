@@ -16,7 +16,7 @@
 | C | 완료 | docs/results/R2_C_g2_arbiter.txt |
 | D | 완료 | docs/results/R2_D_branch.txt |
 | E | 완료 | docs/results/R2_E_obstacle.txt (잡음 하 재승인 증가는 한계로 기록) |
-| F | 대기 | |
+| F | 완료 | docs/results/R2_F_install_logs.txt |
 
 ## 작업 로그
 
@@ -75,3 +75,9 @@
 - 진입/종료 판정 통일(LocalRoad.blocked), smooth_path 기준선 평활, 흰 점선 경계일 때 옆 차로 통로 생성.
 - 한계: 차선 잡음 하 회피경로 재승인 약 3배. world 기준선 평활 시도했으나 악화되어 원복.
 - F 입력: 설치 스크립트(ROS_DOMAIN_ID 77, alias 충돌, --base-paths src, dry_run·준비 표시), path_x/y, Replay·성능 로그, MANIFEST.
+
+### F. 설치·로그·문서 (완료)
+- install_run80.sh: --base-paths src, ROS_DOMAIN_ID=77, alias 해제 + run80_start/run80_stop, start/stop 사유 표시, status80, bashrc 충돌 경고.
+- DriveState path_x/y 게시(lane_straight 수정 전 0 -> 386틱), drive.csv path 열, 실행 파라미터 사본 로그 보존.
+- 문서: ARCHITECTURE_Run80.md R2 개정, Run80_결과보고서.docx 재생성(pandoc, 기존 양식 참조), MANIFEST 재생성.
+- 남은 일: Jetson 설치·실차 검증 (사용자 측).

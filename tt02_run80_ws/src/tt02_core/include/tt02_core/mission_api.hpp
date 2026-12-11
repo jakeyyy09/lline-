@@ -72,6 +72,7 @@ struct PlanTelemetry {
   double t = 0, ms = 0; std::string path_mode, speed_mode, stop_mode, reason, info, cap_source, corner_status, avoid_reason;
   const char* source = "none"; const char* arbiter = "none"; double v_cap = 0; int corner_dir = 0; bool lane_blocked = false, path_ok = false, new_lane = false;
   double stop_odo = kNaN; uint32_t lane_seq = 0, path_seq = 0;
+  Polyline path;                      // 확정 경로 (현재 차량좌표, .10 m 간격, 최대 40점) - 기록·표시용
   int cone_n = 0, cone_passed = 0; double cone_width = kNaN;   // 라바콘: 확정 콘 수(전방), 통과 수, 통로폭
 };
 

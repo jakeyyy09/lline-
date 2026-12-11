@@ -34,7 +34,11 @@ class Recorder : public rclcpp::Node {
     max_queue_ = size_t(declare_parameter<int>("max_queue", 20000));
     char buf[64]; std::time_t now = std::time(nullptr); std::strftime(buf, sizeof buf, "run80_%Y%m%d_%H%M%S", std::localtime(&now));
     dir_ = fs::path(base) / buf; fs::create_directories(dir_ / "raw");
-    header("drive", "t,odo,started,ready,dry_run,path_mode,speed_mode,stop_mode,path_source,path_arbiter,cap_source,v_cap,plan_ms,corner_dir,corner_status,lane_blocked,path_ok,stop_odo,lane_seq,path_seq,cone_n,cone_passed,cone_width,avoid_reason,reason,info");
+    // 재현(Replay)용: 실행 당시 파라미터 파일 사본 보존
+    std::string pf = declare_parameter<std::string>("params_file", "");
+    if (!pf.empty()) { std::error_code ec; fs::copy_file(pf, dir_ / "run80.yaml", fs::copy_options::overwrite_existing, ec);
+      if (ec) RCLCPP_WARN(get_logger(), "params snapshot failed: %s", ec.message().c_str()); }
+    header("drive", "t,odo,started,ready,dry_run,path_mode,speed_mode,stop_mode,path_source,path_arbiter,cap_source,v_cap,plan_ms,corner_dir,corner_status,lane_blocked,path_ok,stop_odo,lane_seq,path_seq,cone_n,cone_passed,cone_width,avoid_reason,reason,info,path_x,path_y");
     header("control", "t,v_target,v_allow,speed,k_cmd,stop_rem,scan_age,pose_age,s_free,throttle_us,steer_us,brake,speed_source,safety_reason,control_ms");
     header("lane", "t_rx,stamp,seq,pose_ok,odo,x,y,yaw,has_left,has_right,left_yellow,right_yellow,n_center,n_observed,stop_line_x,fork_x,capture_age_ms,bev_ms,infer_ms,extract_ms,total_ms,frames_dropped,center_x,center_y");
     header("signs", "t_rx,stamp,seq,infer_ms,capture_age_ms,cls,conf,x,y");
@@ -45,7 +49,7 @@ class Recorder : public rclcpp::Node {
     s1_ = create_subscription<tt02_msgs::msg::DriveState>("/run80/drive_state", qos, [this](tt02_msgs::msg::DriveState::ConstSharedPtr m) {
       std::ostringstream o; o.precision(4); o << std::fixed << ts(m->header.stamp) << ',' << m->odo << ',' << m->started << ',' << q(m->ready) << ',' << m->dry_run << ',' << m->path_mode << ',' << m->speed_mode << ',' << m->stop_mode << ','
         << m->path_source << ',' << m->path_arbiter << ',' << m->cap_source << ',' << m->v_cap << ',' << m->plan_ms << ',' << int(m->corner_dir) << ',' << q(m->corner_status) << ',' << m->lane_blocked << ',' << m->path_ok << ','
-        << m->stop_odo << ',' << m->lane_seq << ',' << m->path_seq << ',' << m->cone_n << ',' << m->cone_passed << ',' << m->cone_width << ',' << q(m->avoid_reason) << ',' << q(m->reason) << ',' << q(m->info); push("drive", o.str()); });
+        << m->stop_odo << ',' << m->lane_seq << ',' << m->path_seq << ',' << m->cone_n << ',' << m->cone_passed << ',' << m->cone_width << ',' << q(m->avoid_reason) << ',' << q(m->reason) << ',' << q(m->info) << ',' << join(m->path_x) << ',' << join(m->path_y); push("drive", o.str()); });
     s2_ = create_subscription<tt02_msgs::msg::ControlState>("/run80/control_state", qos, [this](tt02_msgs::msg::ControlState::ConstSharedPtr m) {
       std::ostringstream o; o.precision(4); o << std::fixed << ts(m->header.stamp) << ',' << m->v_target << ',' << m->v_allow << ',' << m->speed << ',' << m->k_cmd << ',' << m->stop_rem << ','
         << m->scan_age << ',' << m->pose_age << ',' << m->s_free << ',' << m->throttle_us << ',' << m->steer_us << ',' << m->brake << ',' << m->speed_source << ',' << q(m->safety_reason) << ',' << m->control_ms;

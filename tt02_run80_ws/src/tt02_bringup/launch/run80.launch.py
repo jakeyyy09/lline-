@@ -39,5 +39,5 @@ def generate_launch_description():
         Node(package='tt02_drive', executable='drive_node', name='tt02_drive', output='screen',
              condition=IfCondition(Arg('drive')), parameters=[params, {'dry_run': Arg('dry_run')}]),   # dry_run 이면 start 거부
         Node(package='tt02_recorder', executable='recorder_node', name='tt02_recorder', output='screen',
-             condition=IfCondition(Arg('log')), parameters=[params]),
+             condition=IfCondition(Arg('log')), parameters=[params, {'params_file': params}]),
     ])

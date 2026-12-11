@@ -1,7 +1,8 @@
 # TT-02 Run80 아키텍처·결과 보고
 
-- 작성일: 2026-12-10
+- 작성일: 2026-12-10 (R2 개정: 2026-12-11, 외부 검토 1~8항 반영)
 - 대상: Run78A → Run80 공통 플랫폼 리팩터링
+- R2 단계별 상세: `docs/PROGRESS_R2.md`, `docs/results/R2_A~E_*.txt`
 - 검증 구분 표기
   - **[기록]** Run78A 실주행 로그 재현
   - **[합성]** x86 합성 시뮬레이션·단위시험
@@ -9,7 +10,20 @@
 
 ---
 
-## 0. 결론 요약
+## R2 개정 요약 (검토 반영, 본문 해당 절도 갱신)
+
+| 단계 | 내용 | 시험 (수정 전 → 후) |
+|---|---|---|
+| A 안전 결함 | free_distance 차체 내부점·여유 침범, 앞범퍼 앞 점 보존, 스캔 유효성(광선·반사 수), 입력 시각 역행 거부, 스캔-자세 보간 결합(외삽 없음), 도로 모델 유효 1.2 s·1.0 m [가정], 주행 허가 세대 관리(stop 후 start 재출발: 허가·이전 계획 폐기, 최신 센서 확인), 주차 개루프 안전검사 | test_safety_core 13 FAIL → 0, TSan 2건 → 0 |
+| B 미션 모듈화 | PathMission 인터페이스 1개 + 미션 클래스(LaneFollow/Obstacle/Cones/Branch/Parking/SlowZone/StopLine/Done), MissionBoard 공유, MissionSequencer·중복 시험 경로 제거 | test_drive 수치 동일 |
+| C G2 연결기·PathArbiter | 동등 후보 기존 경로 유지, 같은 통로 내 조향 점프 시 G2(5차 Hermite) 연결 후보 검토, 미션별 verify | test_g2 6 FAIL → 0, 경로 승인 약 1/4~1/8 |
+| D 갈림길 | V자 판단과 A/B 방향 판단 분리, 기본 방향 삭제, 방향 미확인 시 꼭짓점 앞 정지·재탐색, 점선쌍·장애물 입구 V 오인 거부, 카메라-LiDAR 장애물 매칭 | test_branch 8 FAIL → 0 |
+| E 장애물 회피 | 곡선·차선/자세 잡음·스캔 시각 오차·점선 미관측 시험 추가, 진입/종료 판정 통일, 기준선 평활, 흰 점선 경계 옆 차로 통로 | test_obstacle 8 FAIL → 0 (16종) |
+| F 설치·로그 | ROS_DOMAIN_ID=77, start/stop alias 충돌 방지(run80_start/run80_stop 병행), `colcon --base-paths src`, `status80`(준비 상태·dry_run), start/stop 수락·거부 사유 표시, DriveState path_x/y·drive.csv 기록, 실행 파라미터 사본 로그 보존 | lane_straight 경로 게시 0 → 386틱 |
+
+- 모든 시험은 x86 합성 시뮬레이션이며 주행 성공을 의미하지 않습니다. ROS2·Jetson·CUDA·TensorRT·실차는 [미검증]입니다(§9.3).
+
+## 0. 결론 요약 (R1 작성, R2 변경은 위 표)
 
 1. 실시간 경로 전체를 C++로 전환했습니다.
    - 대상: 카메라 수신, BEV, 마스크 후처리, 차선 추출, 코너, 경로 생성·중재, 미션, 안전검사, 속도·조향 제어, 기록
@@ -82,6 +96,10 @@ drive_node ─(DriveState 20 Hz, ControlState 50 Hz)─▶ recorder
 3. 코너 원호는 blind 예산(남은 원호 + 0.22 m) 안에서 유지합니다. 안쪽선을 잃어도 바깥선으로 전환하지 않습니다.
 4. 회피·라바콘 경로는 신규 계획이 실패해도, 기존 경로를 최신 스캔으로 재검증해 통과하면 유지합니다.
 5. 유효 경로가 없으면 속도 상한을 0으로 두고 정지합니다(`path_lost`).
+6. (R2-C) 같은 미션·같은 출처·비원호이고 직전 승인 후 .55 s·.18 m 이내면 연속 처리합니다.
+   - 근거리 공통구간 차 ≤ .015 m: 기존 경로를 최신 스캔으로 재검증해 유지(`equivalent_kept`).
+   - .025~.12 m이고 곡률 점프 ≥ .10 1/m: G2 연결 후보를 미션 verify 통과 + 개선 ≥ .05일 때만 채택(`g2_bridge`). 그 외 새 후보 승인.
+   - 결정은 DriveState `path_arbiter`, drive.csv 열로 기록합니다. 기준값 3개는 [가정].
 
 ### 1.5 안전 정지 조건 (SafetySupervisor, 제어 스레드)
 
@@ -115,14 +133,15 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
   - 갈림길 재반응 금지: 3.0 m
   - 서행 해제 후 재반응 금지: 1.0 m
 - 표지판 1개 누락 시 연쇄 실패 검토
-  - **A/B 표지판 누락**: V자가 확인되면 기본 방향(A)으로 진행합니다(`branch_fallback_default`).
+  - **A/B 표지판 누락 (R2-D 변경)**: 기본 방향 없음. V자 확정 후 방향 미확인이면 감속(.15 m/s [가정]) → 앞범퍼가 꼭짓점 .60 m [가정] 앞에서 정지 유지 → 표지판 재탐색, 확인되면 진입. 운용자 stop/start 가능.
   - **서행 표지판 누락**: 해당 구간만 서행하지 않고, 이후 미션에는 영향이 없습니다.
   - **카메라 cone 누락**: 라바콘에 진입하지 않고, 경로상 점유물 앞에서 연속 감속 정지합니다. [합성] 무충돌, 제동 1회
   - **갈림길 종료 누락**: Run80 1차 코드에서 연쇄 실패를 발견해 수정했습니다(§8.3).
-- 미션 수정 위치
-  - 상태 전이: `tt02_core/src/mission.cpp`
-  - 미션 전용 인식·경로: `cone.cpp`, `avoid.cpp`, `drive_core.cpp`의 요청별 경로 생성 블록
-  - 공통부(안전·중재·제어)는 수정하지 않아도 됩니다.
+- 미션 수정 위치 (R2-B 이후)
+  - 인터페이스: `mission_api.hpp` (PathMission: perceive/observe/trigger/enter/update/propose/verify/blend_ok/keep/finalize)
+  - 미션 클래스: `missions.hpp`, `mission_paths.cpp`(LaneFollow/Obstacle/Cones/Branch/Parking/Done), `mission_speed.cpp`(SlowZone/StopLine)
+  - 진입·우선순위·공유: `mission_manager.cpp` (MissionBoard). 미션 전용 인식: `cone.cpp`, `avoid.cpp`, `fork.cpp`
+  - 공통부(안전·중재·제어, `drive_core.cpp`, `path_arbiter.cpp`, `safety.cpp`)는 수정하지 않아도 됩니다.
 
 ---
 
@@ -301,11 +320,13 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
 
 | 항목 | 상태 | 영향 |
 |---|---|---|
-| multi74 점선쌍 fork 취소 | 미이식 | 점선 쌍이 V자로 오인될 가능성 |
+| multi74 점선쌍 fork 취소 | R2-D 이식 완료 (`dash_pair`) [합성] | 실제 점선 인식 잡음 하 동작은 [미검증] |
 | 갈림길 합류 정밀 판정 | 단순화 (가정값) | 갈래가 8 m보다 길거나 정상 차로쌍이 일찍 보이면 종료 시점이 원본과 다름 |
 | 라바콘 완료의 차선 연결 | 단순화 | 콘 구간 출구에서 차선 재획득 경로는 실차 확인 필요 |
 | 주차 동작 | `parking_steps_flat: [0.0]` (Run78A도 미작성) | 주차 표지판 인식 시 DONE으로 정지 |
-| 카메라-LiDAR 장애물 군집 일치 | 슬롯만 존재 | YOLO 확인으로 대체 |
+| 카메라-LiDAR 장애물 군집 일치 | R2-D 이식 완료 (`obstacle_match`) [합성] | 카메라 외부 파라미터 오차 영향 [미검증] |
+| 차선 잡음 하 회피경로 재승인 증가 | 미해결 (R2-E) | 합성 잡음에서 승인 약 3배, 조향 총변동 약 3 1/m. 실차 로그로 확인 필요 |
+| 주차 | 미작성 (Run78A 동일) | 위 행 참조 |
 
 ### 9.3 미검증 (이 환경에서 확인 불가)
 
@@ -318,6 +339,10 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
   - `stop_coast_m` 0.03, `stop_profile_decel` 0.3, `safety_latency` 0.15 s
   - `brake_us` 1350, `ff_offset_us` 1590, `obstacle_stop_gap` 0.15
   - `branch_min_m` 0.6 / `branch_max_m` 8.0
+  - (R2) `road_max_age` 1.2 s / `road_max_m` 1.0 m, `v_branch_search` 0.15, `branch_stop_gap` 0.60, `branch_veto_s/m` 0.65 s/0.35 m,
+    `obstacle_match_conf` 0.30, `obstacle_link` 0.06, `arbiter_equiv_tol/age/m` 0.015/0.55/0.18, `arbiter_blend_dk/gain` 0.10/0.05, 스캔 유효 최소 광선 360·반사 100
+- 시뮬레이터 잡음 수준(차선 점·강체 잡음, 자세 드리프트, 스캔 시각 오차)과 run78a_like 장애물 배치는 [가정]·[추정 배치]입니다.
+- 설치 스크립트 전체 실행, `status80`·`start`·`stop` 실제 서비스 응답 (x86에서 모의 ros2로 문자열 처리만 확인)
 - 곡선 도로 위 장애물, 실제 갈림길·라바콘 형상, 주차
 
 ---
@@ -343,10 +368,14 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
 
 | 명령 | 동작 |
 |---|---|
-| `run80` | 시스템 실행만 합니다(차량 정지 상태). 예: `run80 dry_run:=true` (hw가 I2C/GPIO를 열지 않음) |
-| `start` | `/run80/start`: 출발 |
-| `stop` | `/run80/stop`: 미션 종료 + 정지 유지. 응답이 없으면 run80 창에서 Ctrl+C → hw 워치독 0.3 s 후 중립 |
-| `log80` | 최신 `~/tt02_logs/run80_*` 폴더를 tar.gz로 압축 |
+| `run80` | 시스템 실행만 합니다(차량 정지 상태). 예: `run80 dry_run:=true` (hw가 I2C/GPIO를 열지 않음, start 거부) |
+| `status80` | drive_state 1회 표시: `ready`(출발 가능 또는 거부 사유: motion/lidar/lane/yolo_sign_not_ready, dry_run), started, dry_run, 모드 |
+| `start` (= `run80_start`) | `/run80/start`: 출발. 수락/거부와 사유 표시. stop 후 재출발 가능(이전 허가·계획 폐기, 최신 센서 확인) |
+| `stop` (= `run80_stop`) | `/run80/stop`: 미션 종료 + 정지 유지. 응답이 없으면 run80 창에서 Ctrl+C → hw 워치독 0.3 s 후 중립 |
+| `log80` | 최신 `~/tt02_logs/run80_*` 폴더를 tar.gz로 압축 (csv, scan, raw jpg, 실행 당시 run80.yaml 사본) |
+
+- 모든 명령은 `ROS_DOMAIN_ID=77`로 실행합니다. 기존 `start`/`stop` alias는 해제 후 재정의하며, 다른 프로그램과 겹치면 `run80_start`/`run80_stop`을 씁니다.
+- colcon 빌드는 `--base-paths src`로 워크스페이스 src만 탐색합니다.
 
 ### 10.3 실차 첫 시험 권장 순서
 
@@ -355,7 +384,8 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
    - `/scan`
    - `/run80/drive_state`
    - recorder 기록 생성
-2. 바퀴를 띄운 상태에서 `run80` → `start`
+   - `status80`: `ready: dry_run` 표시, `start` 는 `거부: dry_run` 으로 응답해야 정상
+2. 바퀴를 띄운 상태에서 `run80` → `status80`(ready 확인) → `start`
    - 조향 방향, 스로틀 중립, `stop` 응답을 확인합니다.
 3. 바닥 저속 시험: `v_cruise`를 낮춥니다.
    - `src/tt02_bringup/config/run80.yaml`을 수정한 뒤 `colcon build --packages-select tt02_bringup`

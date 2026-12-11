@@ -4,7 +4,7 @@ RUN80_TMP="$(mktemp /tmp/run80_install.XXXXXX.sh)"; cat > "$RUN80_TMP" <<'RUN80_
 #   또는: bash ~/lline-/tt02_run80_ws/install_run80.sh
 # 전제: 저장소가 ~/lline- 에 있음 (다른 위치면 먼저  export RUN80_SRC_ROOT=/경로/lline-)
 # 하는 일: 1 소스 검증 / 2 백업 / 3 모델·BEV 캘리브레이션 / 4 C++ 코어 빌드·단위시험
-#          5 ROS2 빌드 / 6 무결성 검사 / 7 명령 등록(run80, start, stop, log80)
+#          5 ROS2 빌드 / 6 무결성 검사 / 7 명령 등록(run80, start, stop, status80, log80; ROS_DOMAIN_ID=77)
 # 하지 않는 일: 모터·하드웨어 노드 실행, sudo, 기존 Run78A 등 이전 워크스페이스 변경(압축 백업만)
 # =====================================================================================
 set -o pipefail
@@ -98,7 +98,7 @@ source /opt/ros/jazzy/setup.bash
 [ -f "$HOME/ros2_ws/install/setup.bash" ] && source "$HOME/ros2_ws/install/setup.bash"
 ros2 pkg prefix rplidar_ros >/dev/null 2>&1 || warn "rplidar_ros 패키지를 찾지 못함 (~/ros2_ws 빌드 확인). 라이다 없이 run80 불가"
 cd "$WS" || die "cd $WS"
-MAKEFLAGS="-j$JOBS" colcon build --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=OFF \
+MAKEFLAGS="-j$JOBS" colcon build --base-paths src --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=OFF \
   --packages-up-to tt02_bringup || die "colcon 빌드 실패 (로그: $WS/log/latest_build)"
 source "$WS/install/setup.bash"
 
@@ -128,12 +128,18 @@ echo "Python(허용): run80.launch.py  - 기동 시 1회 실행, 실시간 경�
 for d in /dev/video0 /dev/ttyUSB0 /dev/i2c-7; do [ -e "$d" ] && echo "장치 확인: $d" || warn "장치 없음: $d (연결 후 run80)"; done
 
 # ------------------------------------------------------------------ 7. 명령 등록
-step 7 "명령 등록: run80 / start / stop / log80"
+step 7 "명령 등록: run80 / start / stop / status80 / log80"
+# 기존 셸 설정의 start/stop 정의 점검 (Run78A 등). Run80 명령 파일이 마지막에 로드되며 alias 를 해제하고 재정의함
+grep -nE "^[[:space:]]*(alias[[:space:]]+(start|stop|run80|log80)=|(function[[:space:]]+)?(start|stop|run80|log80)[[:space:]]*\(\))" "$HOME/.bashrc" 2>/dev/null \
+  | while read -r l; do warn "~/.bashrc 에 기존 정의: $l  (Run80 명령이 뒤에서 재정의함. 이전 버전 명령은 run78 쪽 이름으로 사용)"; done
+grep -nE "ROS_DOMAIN_ID=" "$HOME/.bashrc" 2>/dev/null | grep -v "=77" | while read -r l; do warn "~/.bashrc ROS_DOMAIN_ID 가 77 이 아님: $l  (Run80 명령은 77 로 실행)"; done
 mkdir -p "$HOME/.tt02_run80"
 cat > "$HOME/.tt02_run80/commands.sh" <<CMDS
 # TT-02 Run80 명령 (install_run80.sh 가 생성, $STAMP)
 export TT02_PYTHON="$PY"
+unalias run80 start stop status80 log80 2>/dev/null   # 이전 버전 alias 가 있으면 함수 정의가 깨지므로 해제
 _tt02_env() {
+  export ROS_DOMAIN_ID=77   # Run78A 와 동일 도메인 유지 (모든 Run80 명령 공통)
   source /opt/ros/jazzy/setup.bash || return 1
   [ -f "\$HOME/ros2_ws/install/setup.bash" ] && source "\$HOME/ros2_ws/install/setup.bash"
   source "\$HOME/tt02_run80_ws/install/setup.bash" || return 1
@@ -144,14 +150,20 @@ run80() {   # 시스템 실행만. 차량은 'start' 전까지 정지 (스로틀
   echo "[run80] 시스템 실행. 출발은 다른 터미널에서 'start', 정지는 'stop' (비상: 이 창 Ctrl+C -> hw 0.3 s 후 중립)"
   ros2 launch tt02_bringup run80.launch.py "\$@"
 }
-start() {   # 차량 출발 (/run80/start)
-  _tt02_env || return 1
-  timeout 5 ros2 service call /run80/start std_srvs/srv/Trigger "{}" || echo "[start] 실패: run80 실행 중인지 확인"
+_tt02_call() {   # Trigger 서비스 호출 -> 수락 여부와 사유 한 줄 표시
+  local out; out=\$(timeout 5 ros2 service call "\$1" std_srvs/srv/Trigger "{}" 2>&1) || { echo "[\$2] 서비스 응답 없음: run80 실행 중인지 확인"; return 1; }
+  if echo "\$out" | grep -q "success=True"; then echo "[\$2] 수락: \$(echo "\$out" | sed -n "s/.*message='\\([^']*\\)'.*/\\1/p")"
+  else echo "[\$2] 거부: \$(echo "\$out" | sed -n "s/.*message='\\([^']*\\)'.*/\\1/p")"; return 1; fi
 }
-stop() {    # 차량 정지 (/run80/stop: 미션 종료 + 정지 유지)
+status80() {   # 준비 상태 1회 표시 (ready = 출발 가능, 그 외 = 거부 사유. dry_run 이면 start 거부)
   _tt02_env || return 1
-  timeout 5 ros2 service call /run80/stop std_srvs/srv/Trigger "{}" || echo "[stop] 서비스 응답 없음 -> run80 창에서 Ctrl+C"
+  timeout 5 ros2 topic echo --once /run80/drive_state 2>/dev/null | grep -E "^(started|ready|dry_run|path_mode|stop_mode|reason|info):" \
+    || echo "[status80] drive_state 수신 없음: run80 실행 중인지 확인"
 }
+run80_start() { _tt02_env || return 1; _tt02_call /run80/start start; }   # 차량 출발 (허가·최신 센서 확인 후 수락. stop 후 재출발 가능)
+run80_stop()  { _tt02_env || return 1; _tt02_call /run80/stop stop || echo "[stop] -> run80 창에서 Ctrl+C (hw 0.3 s 후 중립)"; }
+start() { run80_start "\$@"; }
+stop()  { run80_stop "\$@"; }
 log80() {   # 최신 Run80 로그 폴더 압축
   local d n
   d=\$(ls -1dt "\$HOME"/tt02_logs/run80_*/ 2>/dev/null | head -1); [ -n "\$d" ] || { echo "[log80] 로그 없음"; return 1; }
@@ -169,7 +181,8 @@ echo "워크스페이스 : $WS"
 echo "백업        : $BK"
 echo "BEV yml     : $YML"
 if [ ${#WARN[@]} -gt 0 ]; then echo "경고 ${#WARN[@]}건:"; for w in "${WARN[@]}"; do echo "  - $w"; done; fi
-echo "새 터미널을 열거나  source ~/.bashrc  후:  run80  (다른 창)  start / stop / log80"
+echo "새 터미널을 열거나  source ~/.bashrc  후:  run80  (다른 창)  status80 / start / stop / log80"
+echo "start/stop 이 다른 프로그램과 겹치면  run80_start / run80_stop  사용"
 echo "권장 첫 실행: run80 dry_run:=true  (hw_driver 가 I2C/GPIO 를 열지 않음 = 모터 출력 없음)"
 RUN80_INSTALL
 bash "$RUN80_TMP"; RUN80_RC=$?; rm -f "$RUN80_TMP"; echo "install_run80 종료 코드: $RUN80_RC"

@@ -119,6 +119,7 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   tel.path_mode = plan.path_mode; tel.speed_mode = plan.speed_mode; tel.stop_mode = plan.stop_mode; tel.reason = plan.reason; tel.info = plan.info;
   tel.cap_source = plan.cap_source; tel.v_cap = plan.v_cap; tel.source = to_string(next.source); tel.arbiter = armed ? ar.how : "none"; tel.path_ok = path_ok; tel.path_seq = next.seq;
   tel.stop_odo = plan.stop.active ? plan.stop.stop_odo : kNaN;
+  if (path_ok && next.world.size() > 1) { tel.path = resample(to_local(P, next.world), .10); if (tel.path.size() > 40) tel.path.resize(40); }
   return tel;
 }
 

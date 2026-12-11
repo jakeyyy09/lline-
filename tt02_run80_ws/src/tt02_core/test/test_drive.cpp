@@ -19,7 +19,8 @@ int main(int argc, char** argv) {
   Options vo; vo.verbose = only != nullptr;
   // --- A. 직선 차로 추종
   if (want("lane_straight")) { Road r; r.build({{15, 0}}); Options o = vo; o.s_end = 12; auto m = run(r, base(), o);
-    report("lane_straight", m.reached && !m.offroad && pct(m.lat_err, 1.) < .05 && m.brakes == 0, m); }
+    char e[64]; std::snprintf(e, sizeof e, "path_pub=%d path_bad=%d", m.path_pub, m.path_bad);
+    report("lane_straight", m.reached && !m.offroad && pct(m.lat_err, 1.) < .05 && m.brakes == 0 && m.path_pub > 100 && m.path_bad == 0, m, e); }
   // --- B. 90° 코너 (중심선 반경 1.2 m), 좌/우, 안쪽선 가림, S자
   for (int dir : {1, -1}) for (int hide = 0; hide < 2; ++hide) {
     char n[64]; std::snprintf(n, sizeof n, "corner_%s%s", dir > 0 ? "left" : "right", hide ? "_inner_hidden" : "");

@@ -1,0 +1,27 @@
+# R2-F 설치·명령·로그 (x86 확인 범위. Jetson·ROS2 실행 미검증)
+
+## 1. 수정 내용
+- install_run80.sh
+  - colcon build --base-paths src (워크스페이스 src 만 탐색; 백업·tools 폴더의 package.xml 오탐 방지)
+  - 명령 파일: ROS_DOMAIN_ID=77 고정 (모든 Run80 명령), 기존 alias(run80/start/stop/status80/log80) unalias 후 함수 정의
+  - run80_start / run80_stop 신규, start / stop 은 이를 호출 (다른 프로그램과 겹치면 run80_* 사용)
+  - start/stop: 서비스 응답을 "수락: 사유" / "거부: 사유" 한 줄로 표시 (거부 시 종료코드 1)
+  - status80 신규: drive_state 1회 표시 (started, ready, dry_run, path_mode, stop_mode, reason, info)
+  - 설치 7단계: ~/.bashrc 의 기존 start/stop/run80/log80 정의, ROS_DOMAIN_ID != 77 을 경고로 표시 (bashrc 는 수정하지 않음, 로드 줄 1개 추가만)
+- DriveState path_x/path_y: 확정 경로를 현재 차량좌표 .10 m 간격 최대 40점으로 게시 (R1 에서 필드만 있고 비어 있었음)
+- recorder: drive.csv 에 path_x, path_y 열 추가. 실행 당시 run80.yaml 사본을 로그 폴더에 저장 (launch -> params_file). 재현(Replay)용
+- 성능 로그(기존 유지): drive.csv plan_ms, control.csv control_ms, lane.csv bev/infer/extract/total_ms·frames_dropped, signs.csv infer_ms, dropped.txt
+
+## 2. 검증
+- 실패 시험 선추가: test_drive lane_straight 에 경로 게시 조건(path_pub > 100, 첫 점 차량 근처) 추가
+  수정 전 path_pub=0 FAIL -> 수정 후 path_pub=386 path_bad=0 PASS
+- 명령 파일: 설치 스크립트의 heredoc 을 그대로 생성해 모의 ros2 로 실행 -> alias start 존재 시에도 함수 정의 정상,
+  거부/수락 사유 추출, status80 필드 필터, ROS_DOMAIN_ID=77 확인. bash -n 문법 통과
+- 노드 모의 컴파일(drive/perception/recorder) 통과, launch 파이썬 문법 통과, 파라미터 대조 mismatch 0
+- 전체 회귀: ctest 8/8, test_drive 21종, test_obstacle 16종, test_branch, test_crosswalk 0 FAIL, TSan violations 0
+
+## 3. 미검증
+- Jetson 에서 install_run80.sh 전체 실행 (ROS2 Jazzy colcon, 모델·BEV 단계, ldd 검사)
+- ros2 service call 출력 형식(Trigger_Response(success=..., message='...'))이 Jazzy 실제 출력과 같은지, ros2 topic echo --once 필드 형식
+- recorder 의 params_file 복사 (실제 설치 경로 share/tt02_bringup/config/run80.yaml)
+- tt02_hw 노드는 Run75 재사용·미변경, 모의 헤더 미구비로 x86 컴파일 대상 외

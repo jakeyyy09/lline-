@@ -1,8 +1,9 @@
 # TT-02 Run80 아키텍처·결과 보고
 
-- 작성일: 2026-12-10 (R2 개정: 2026-12-11, 외부 검토 1~8항 반영)
+- 작성일: 2026-12-10 (R2 개정: 2026-12-11, 외부 검토 1~8항 반영 / R3 개정: 2026-12-11, 독립 검토 1~7항 반영)
 - 대상: Run78A → Run80 공통 플랫폼 리팩터링
 - R2 단계별 상세: `docs/PROGRESS_R2.md`, `docs/results/R2_A~E_*.txt`
+- R3 상세: `docs/PROGRESS_R3.md`, `docs/results/R3_fixes.txt`, `R3_final_regression.txt`, `R3_pre_*_6391abc.txt`
 - 검증 구분 표기
   - **[기록]** Run78A 실주행 로그 재현
   - **[합성]** x86 합성 시뮬레이션·단위시험
@@ -22,6 +23,22 @@
 | F 설치·로그 | ROS_DOMAIN_ID=77, start/stop alias 충돌 방지(run80_start/run80_stop 병행), `colcon --base-paths src`, `status80`(준비 상태·dry_run), start/stop 수락·거부 사유 표시, DriveState path_x/y·drive.csv 기록, 실행 파라미터 사본 로그 보존 | lane_straight 경로 게시 0 → 386틱 |
 
 - 모든 시험은 x86 합성 시뮬레이션이며 주행 성공을 의미하지 않습니다. ROS2·Jetson·CUDA·TensorRT·실차는 [미검증]입니다(§9.3).
+
+## R3 개정 요약 (독립 검토 1~7항, 공통 플랫폼 마무리)
+
+| 항목 | 내용 | 시험 (수정 전 6391abc → 후) |
+|---|---|---|
+| 1 free_distance | 모든 예측 자세에서 차체 침범(d ≤ 0 또는 여유 미달)을 충돌로 처리. 반환값은 마지막 비침범 자세까지 거리 | R3_free_distance 3건 FAIL → PASS |
+| 2 자기차체 필터 | 외곽(front_m/rear_m/half_width) 내부와 self_boxes 만 제거. self_tol 삭제, self_boxes 실측 전 비움. 외곽 밖 3 cm 띠 점 수(n_band) 기록, 확인 도구 `tools/analysis/self_filter_check.py` | 3건 FAIL → PASS |
+| 3 LiDAR 유효성 | LaserScan range_min/range_max 밖(inf·NaN·비정상 거리)은 무효 광선 | FAIL → PASS |
+| 4 자세 동기화 | 노드 수신 시각(rx)으로 지연 메시지와 시계 초기화 구분. 초기화 시 이력·입력·경로 초기화 + 주행 허가 해제. 스캔 자세 대기 상한 .10 s, 폐기 사유 누계. 스캔 유효 300 ms 는 변경 없음 | 9항목 중 7 FAIL(1~4 합계) → 0 |
+| 5 stop-PWM | 계산은 잠금 밖, 게시만 짧은 명령 잠금 안에서 세대 확인(불일치 시 중립). stop 은 래치 후 같은 잠금에서 중립 즉시 게시 | stop 후 >1500 게시 3~8건 → 0, TSan 0 |
+| 6 경로 유지 | 회피 기존 경로 우선 유지(재계획 사유: 충돌·여유 미달 즉시, 남은 길이, 경계·끝 정렬 2프레임 연속). 신규 경로는 미션 verify + 추종 가능성 검사 통과 시에만 승인, 실패 시 유효 기존 경로 유지 또는 정지 | test_keep 6 FAIL → 0 |
+| 7 공통 설정·시험·기록 | Footprint 단일 출처, 갈림길→장애물 완주 시험, 기존 경로 위 돌발 장애물 시험, ControlState 게시·폐기·스캔 진단 기록 | 신규 시험 PASS |
+
+- 회피경로 승인 횟수 [합성]: single_center 41 → 2, noise_lane_single 126 → 4, run78a_like_noisy 142 → 5, curve_left_noisy 169 → 11. 실차 향상률로 해석하지 않습니다.
+- CorridorPlanner, 차선 생성, 코너 안쪽선, 횡단보도 알고리즘과 C++ 구조는 변경하지 않았습니다. 주차는 Run78A와 같이 비활성입니다.
+- **명령 순서 보장 범위**: R3는 drive_node가 게시하는 명령 순서(stop 이후 중립 외 명령 0건)까지만 보장합니다. DDS 전달, hw_driver 수신 순서, PCA9685 실제 출력 순서는 보장 범위 밖이며 [미검증]입니다. hw_driver 워치독 0.3 s 중립은 R2와 같습니다.
 
 ## 0. 결론 요약 (R1 작성, R2 변경은 위 표)
 
@@ -100,6 +117,12 @@ drive_node ─(DriveState 20 Hz, ControlState 50 Hz)─▶ recorder
    - 근거리 공통구간 차 ≤ .015 m: 기존 경로를 최신 스캔으로 재검증해 유지(`equivalent_kept`).
    - .025~.12 m이고 곡률 점프 ≥ .10 1/m: G2 연결 후보를 미션 verify 통과 + 개선 ≥ .05일 때만 채택(`g2_bridge`). 그 외 새 후보 승인.
    - 결정은 DriveState `path_arbiter`, drive.csv 열로 기록합니다. 기준값 3개는 [가정].
+7. (R3) 신규 경로(원호 제외)는 미션 verify와 추종 가능성 검사(조향 rollout 1.0 m, 이탈 증가 ≤ .15 m [가정])를 모두 통과해야 승인합니다.
+   - 실패 시 기존 경로를 keep + verify로 재확인해 통과하면 유지(`new_rejected_kept`), 아니면 정지(`new_rejected_stop`).
+8. (R3) G2 후보가 모두 실패하면 기존 경로 전방 ≥ .40 m이고 verify 통과 시 유지(`g2_fail_kept`), 아니면 7번 검사로 신규 경로를 승인하거나 정지합니다.
+9. (R3) 회피 미션은 기존 경로를 최신 스캔·차선으로 검증해 재계획 사유가 없으면 신규 계획 없이 유지합니다(`kept`).
+   - 즉시 재계획: 기존 경로 충돌(unsafe), 최소 여유 < .10 m
+   - 지연 재계획: 남은 길이 < 1.4 m, 도로 경계 위반 또는 경로 끝 횡차 > .12 m가 새 차선 프레임에서 2회 연속 (차선 잡음 1프레임은 무시)
 
 ### 1.5 안전 정지 조건 (SafetySupervisor, 제어 스레드)
 
@@ -325,7 +348,8 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
 | 라바콘 완료의 차선 연결 | 단순화 | 콘 구간 출구에서 차선 재획득 경로는 실차 확인 필요 |
 | 주차 동작 | `parking_steps_flat: [0.0]` (Run78A도 미작성) | 주차 표지판 인식 시 DONE으로 정지 |
 | 카메라-LiDAR 장애물 군집 일치 | R2-D 이식 완료 (`obstacle_match`) [합성] | 카메라 외부 파라미터 오차 영향 [미검증] |
-| 차선 잡음 하 회피경로 재승인 증가 | 미해결 (R2-E) | 합성 잡음에서 승인 약 3배, 조향 총변동 약 3 1/m. 실차 로그로 확인 필요 |
+| 차선 잡음 하 회피경로 재승인 증가 | R3-6 수정 [합성] | noise_lane_single 승인 126 → 4, tv_k 3.31 → 1.34. 실차 로그로 확인 필요 |
+| 자기차체 외곽·부착물 실측 | 미완료 | rear_m [가정], self_boxes 비움. `self_filter_check.py`로 실차 기록 확인 후 기입 |
 | 주차 | 미작성 (Run78A 동일) | 위 행 참조 |
 
 ### 9.3 미검증 (이 환경에서 확인 불가)
@@ -342,6 +366,9 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
   - (R2) `road_max_age` 1.2 s / `road_max_m` 1.0 m, `v_branch_search` 0.15, `branch_stop_gap` 0.60, `branch_veto_s/m` 0.65 s/0.35 m,
     `obstacle_match_conf` 0.30, `obstacle_link` 0.06, `arbiter_equiv_tol/age/m` 0.015/0.55/0.18, `arbiter_blend_dk/gain` 0.10/0.05, 스캔 유효 최소 광선 360·반사 100
 - 시뮬레이터 잡음 수준(차선 점·강체 잡음, 자세 드리프트, 스캔 시각 오차)과 run78a_like 장애물 배치는 [가정]·[추정 배치]입니다.
+- (R3) [가정] `scan_wait_max` .10 s, `motion_late_max` .50 s, `track_dev` .15 m, `track_check_m` 1.0 m, `keep_ahead` 1.4 m, `keep_clear` .10 m, `keep_end_tol` .12 m, `keep_noise_n` 2, `lidar_range_max_fallback` 6.0 m
+- (R3) rplidar 드라이버의 실제 range_min/range_max 게시값, ROS2 실행기의 콜백 동시 실행 형태, hw_driver·PCA9685 실제 출력 순서
+- (R3) 갈림길 합류 후 2차로 구간(경계 배치)은 시뮬레이터 합성 가정입니다.
 - 설치 스크립트 전체 실행, `status80`·`start`·`stop` 실제 서비스 응답 (x86에서 모의 ros2로 문자열 처리만 확인)
 - 곡선 도로 위 장애물, 실제 갈림길·라바콘 형상, 주차
 
@@ -391,7 +418,11 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
    - `src/tt02_bringup/config/run80.yaml`을 수정한 뒤 `colcon build --packages-select tt02_bringup`
 4. 횡단보도 정지 반복 시험으로 `stop_coast_m`를 보정합니다.
    - 정지 간격 실측값 − 0.05 m만큼 조정
-5. 장애물 → 라바콘 → 갈림길 순으로 단일 구간 시험을 합니다.
+5. (R3) 자기차체 필터 확인: 저속 직진 주행 기록 후 `log80` 폴더에서
+   `python3 -I ~/tt02_run80_ws/tools/analysis/self_filter_check.py scan.csv --motion motion.csv --control control.csv --yaml run80.yaml --out self_check.txt`
+   - 외곽 밖 지속점이 나오면 해당 위치 부착물을 육안 확인한 뒤에만 `self_boxes` 또는 외곽 치수를 기입합니다. 산발 점이면 필터를 넓히지 않습니다.
+   - 외곽 내부 점이 0에 가까우면 LiDAR 장착 위치·angle_offset을 먼저 확인합니다.
+6. 장애물 → 라바콘 → 갈림길 순으로 단일 구간 시험을 합니다.
    - `start_state`로 구간 단독 시작이 가능합니다.
 
 ---

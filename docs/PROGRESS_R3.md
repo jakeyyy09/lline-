@@ -13,12 +13,13 @@
 | 항목 | 상태 | 비고 |
 |---|---|---|
 | 1 free_distance | 완료 | |
-| 2 자기차체 필터 | 완료(기록·분석 도구 F 단계) | |
+| 2 자기차체 필터 | 완료 | 확인 도구 tools/analysis/self_filter_check.py. self_boxes·rear_m 실측은 미완료 |
 | 3 LiDAR 유효성 | 완료 | |
 | 4 자세 동기화 | 완료 | |
 | 5 stop-PWM 게시 | 완료 | |
-| 6 재계획·Arbiter | 대기 | |
-| 7 공통 설정·시험·기록 | 설정·기록 완료, 갈림길 완주 시험 대기 | |
+| 6 재계획·Arbiter | 완료 | test_keep 6 FAIL → 0, test_g2 기대값 갱신 |
+| 7 공통 설정·시험·기록 | 완료 | branch_then_obstacle_pass, popup_on_kept_path |
+| 최종 회귀·문서·MANIFEST·통합본 | 완료 | R3_final_regression.txt, R3_fixes.txt, Run80_R3_jetson.tar.gz |
 
 ## 작업 로그
 
@@ -34,3 +35,12 @@
 - 7: DriveConfig.fp 단일 출처 (LiDAR·Safety·CorridorPlanner·미션 front_x/rear_x). AvoidConfig half/front/rear, yaml front_x/rear_x/self_tol 삭제.
      ControlState: 게시 시각·세대·경로 ID·센서 stamp·조향 게시·폐기 누계·스캔 진단. lane.csv: 좌우 경계·관측선
 - 회귀: ctest 8/8, test_drive/obstacle/branch/crosswalk 0 FAIL (수치 변화 2건: 정지 위치 7~8 mm 앞당김 = 1번 보수화)
+
+### 6, 7(시험) — 완료
+- 6: CorridorPath::step 기존 경로 우선 유지 (unsafe·clearance 즉시, ahead<1.4, 경계·끝정렬 2프레임 연속). keep 파라미터 [가정]
+     Arbiter: 신규 경로 verify + trackable 검사, 실패 시 new_rejected_kept/stop. G2 전부 실패 시 g2_fail_kept 또는 검증 승인
+     수정 전 test_keep 6 FAIL (R3_pre_keep_6391abc.txt) → 0. 회피 승인 41→2 등 [합성] (R3_fixes.txt 2절)
+- test_g2 2건: 구 기대값(검증 전부 실패해도 신규 승인)이 R3 정책과 충돌 -> FakeProvider veto_y/veto_curved 로 원 의도 분리, 전부 실패는 정지 기대로 변경
+- 7: branch_then_obstacle_pass(갈림길 합류 후 2차로 구간 장애물, 합성 가정), popup_on_kept_path(응답 .060 s)
+- 2: self_filter_check.py (오프라인, 자동 적용 없음). 설치 스크립트가 ~/tt02_run80_ws/tools/analysis 로 복사
+- 최종 회귀: ctest 9/9, 전 시험 0 FAIL, TSan 2회 0, 노드 모의 컴파일 drive/recorder/perception 경고 0(hw 모의 헤더 부족으로 미실시, 소스 변경 없음), 파라미터 대조 mismatch 0

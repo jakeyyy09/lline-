@@ -62,6 +62,8 @@ rm -rf "$WS/src.new" && cp -a "$SRC_WS/src" "$WS/src.new" || die "소스 복사 
 mv "$WS/src.new" "$WS/src"
 cp -a "$SRC_WS/MANIFEST.sha256" "$WS/" 2>/dev/null
 mkdir -p "$WS/tools" && cp -a "$SRC_ROOT/tools/install" "$WS/tools/" || die "tools 복사 실패"
+mkdir -p "$WS/tools/analysis" && cp -p "$SRC_ROOT/tools/analysis/self_filter_check.py" "$WS/tools/analysis/" \
+  || echo "경고: self_filter_check.py 복사 실패 (주행과 무관한 오프라인 분석 도구)"
 
 # ------------------------------------------------------------------ 3. 모델·캘리브레이션
 step 3 "YOLO 엔진·BEV 캘리브레이션"

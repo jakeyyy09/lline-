@@ -1,0 +1,225 @@
+# Run80 R3 최종 회귀 결과 (x86_64 개발 컨테이너, 합성 시뮬레이션·단위시험. Jetson/ROS2/실차 아님)
+# 커밋 기준: 221d3dd 이후 작업본 (본 파일과 함께 커밋)
+
+## ctest
+    Start 5: test_g2
+5/9 Test #5: test_g2 ..........................   Passed    0.01 sec
+    Start 6: test_keep
+6/9 Test #6: test_keep ........................   Passed    0.03 sec
+    Start 7: test_obstacle
+7/9 Test #7: test_obstacle ....................   Passed    7.76 sec
+    Start 8: test_safety_core
+8/9 Test #8: test_safety_core .................   Passed    0.01 sec
+    Start 9: test_threads
+9/9 Test #9: test_threads .....................   Passed    3.02 sec
+
+100% tests passed, 0 tests failed out of 9
+
+Total Test time (real) =  25.73 sec
+
+## test_avoid (전체 출력)
+single_center        plan_ms p50 2.54 p95 3.28 max 4.09 | 계획간 횡변화 p50 0.005 p95 0.023 max 0.040 m
+single_center        PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.112 end=(6.00,0.529,-0.5deg) replans=177 brakes=0 no_path_ticks=0 max|k|=0.55
+single_offset_right  plan_ms p50 2.71 p95 3.70 max 3.84 | 계획간 횡변화 p50 0.002 p95 0.018 max 0.030 m
+single_offset_right  PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.067 end=(6.01,-0.004,0.1deg) replans=198 brakes=0 no_path_ticks=0 max|k|=0.42
+run78a_like          plan_ms p50 2.78 p95 3.15 max 4.32 | 계획간 횡변화 p50 0.004 p95 0.019 max 0.041 m
+run78a_like          PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.145 end=(7.01,0.528,-0.5deg) replans=226 brakes=0 no_path_ticks=0 max|k|=0.32
+run78a_fail_state    plan_ms p50 3.36 p95 3.64 max 5.23 | 계획간 횡변화 p50 0.001 p95 0.015 max 0.031 m
+run78a_fail_state    PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.090 end=(4.01,-0.523,0.2deg) replans=144 brakes=0 no_path_ticks=0 max|k|=0.31
+staggered_3          plan_ms p50 2.69 p95 3.60 max 5.46 | 계획간 횡변화 p50 0.005 p95 0.019 max 0.270 m
+staggered_3          PASS | passed=1 collided=0 aligned=1 stopped_safe=0 min_clear=0.099 end=(9.01,-0.014,0.5deg) replans=350 brakes=0 no_path_ticks=0 max|k|=0.70
+all_lanes_blocked    plan_ms p50 0.14 p95 0.16 max 0.51 | 계획간 횡변화 p50 0.000 p95 0.000 max 0.000 m
+all_lanes_blocked    PASS | passed=0 collided=0 aligned=0 stopped_safe=1 min_clear=0.947 end=(1.67,0.000,0.0deg) replans=0 brakes=0 no_path_ticks=1104 max|k|=0.00
+narrow_gaps_only     plan_ms p50 0.21 p95 0.24 max 0.36 | 계획간 횡변화 p50 0.000 p95 0.000 max 0.000 m
+narrow_gaps_only     PASS | passed=0 collided=0 aligned=0 stopped_safe=1 min_clear=0.947 end=(1.67,0.000,0.0deg) replans=0 brakes=0 no_path_ticks=1104 max|k|=0.00
+fails=0
+
+## test_corner (전체 출력)
+rc=0.60 dir=+1 occlude=0 lock_s=-1.440(arcL 0.942) inner_radius_err=0.030 blind_frames=0 blind_ok=1 exit_after=-0.342 wrong=0 -> PASS
+rc=0.60 dir=+1 occlude=1 lock_s=-1.440(arcL 0.942) inner_radius_err=0.030 blind_frames=14 blind_ok=1 exit_after=-0.342 wrong=0 -> PASS
+rc=0.60 dir=-1 occlude=0 lock_s=-1.440(arcL 0.942) inner_radius_err=0.030 blind_frames=0 blind_ok=1 exit_after=-0.342 wrong=0 -> PASS
+rc=0.60 dir=-1 occlude=1 lock_s=-1.440(arcL 0.942) inner_radius_err=0.030 blind_frames=14 blind_ok=1 exit_after=-0.342 wrong=0 -> PASS
+rc=0.90 dir=+1 occlude=0 lock_s=-1.180(arcL 1.414) inner_radius_err=0.001 blind_frames=0 blind_ok=1 exit_after=-0.534 wrong=0 -> PASS
+rc=0.90 dir=+1 occlude=1 lock_s=-1.180(arcL 1.414) inner_radius_err=0.001 blind_frames=21 blind_ok=1 exit_after=-0.534 wrong=0 -> PASS
+rc=0.90 dir=-1 occlude=0 lock_s=-1.180(arcL 1.414) inner_radius_err=0.001 blind_frames=0 blind_ok=1 exit_after=-0.534 wrong=0 -> PASS
+rc=0.90 dir=-1 occlude=1 lock_s=-1.180(arcL 1.414) inner_radius_err=0.001 blind_frames=21 blind_ok=1 exit_after=-0.534 wrong=0 -> PASS
+rc=1.20 dir=+1 occlude=0 lock_s=-0.880(arcL 1.885) inner_radius_err=0.030 blind_frames=0 blind_ok=1 exit_after=-0.805 wrong=0 -> PASS
+rc=1.20 dir=+1 occlude=1 lock_s=-0.880(arcL 1.885) inner_radius_err=0.030 blind_frames=28 blind_ok=1 exit_after=-0.805 wrong=0 -> PASS
+rc=1.20 dir=-1 occlude=0 lock_s=-0.880(arcL 1.885) inner_radius_err=0.030 blind_frames=0 blind_ok=1 exit_after=-0.805 wrong=0 -> PASS
+rc=1.20 dir=-1 occlude=1 lock_s=-0.880(arcL 1.885) inner_radius_err=0.030 blind_frames=28 blind_ok=1 exit_after=-0.805 wrong=0 -> PASS
+rc=1.50 dir=+1 occlude=0 lock_s=-0.620(arcL 2.356) inner_radius_err=0.050 blind_frames=0 blind_ok=1 exit_after=-0.296 wrong=0 -> PASS
+rc=1.50 dir=+1 occlude=1 lock_s=-0.620(arcL 2.356) inner_radius_err=0.050 blind_frames=35 blind_ok=1 exit_after=-1.036 wrong=0 -> PASS
+rc=1.50 dir=-1 occlude=0 lock_s=-0.620(arcL 2.356) inner_radius_err=0.050 blind_frames=0 blind_ok=1 exit_after=-0.296 wrong=0 -> PASS
+rc=1.50 dir=-1 occlude=1 lock_s=-0.620(arcL 2.356) inner_radius_err=0.050 blind_frames=35 blind_ok=1 exit_after=-1.036 wrong=0 -> PASS
+straight: PASS
+fails=0
+
+## test_crosswalk (전체 출력)
+plant=로그 근사(제동 0.9, 중립 0.5): n=200 범퍼-정지선 간격 mean 0.0716 min 0.0595 p50 0.0716 max 0.0841 m | 다중제동 0 | 정지전 재가속 0 | 미정지 0
+plant=coast_m(0.03) 일치 가정: n=200 범퍼-정지선 간격 mean 0.0507 min 0.0391 p50 0.0511 max 0.0690 m | 다중제동 0 | 정지전 재가속 0 | 미정지 0
+PASS
+
+## test_drive (전체 출력)
+lane_straight              PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=0.16 p95=0.25 max=1.49 t=19.3 mode=LANE path_pub=386 path_bad=0 | appr=47 (5.2/m) g2=0 kept=236 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+corner_left                PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.083 max=0.087 brakes=0 plan_ms p50=0.22 p95=0.38 max=6.74 t=21.5 mode=LANE arc_ticks=122 hold_ticks=0 (기준: 이탈 없음, 횡오차 max<0.17 m) | appr=129 (14.6/m) g2=0 kept=186 max_dk=0.06 tv_k=0.26/m rej=0 rej_stop=0
+corner_left_inner_hidden   PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.083 max=0.087 brakes=0 plan_ms p50=0.21 p95=0.34 max=6.58 t=21.5 mode=LANE arc_ticks=122 hold_ticks=0 (기준: 이탈 없음, 횡오차 max<0.17 m) | appr=129 (14.6/m) g2=0 kept=186 max_dk=0.05 tv_k=0.26/m rej=0 rej_stop=0
+corner_right               PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.083 max=0.088 brakes=0 plan_ms p50=0.22 p95=0.35 max=6.89 t=21.5 mode=LANE arc_ticks=122 hold_ticks=0 (기준: 이탈 없음, 횡오차 max<0.17 m) | appr=129 (14.6/m) g2=0 kept=186 max_dk=0.06 tv_k=0.26/m rej=0 rej_stop=0
+corner_right_inner_hidden  PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.083 max=0.088 brakes=0 plan_ms p50=0.21 p95=0.34 max=6.58 t=21.5 mode=LANE arc_ticks=122 hold_ticks=0 (기준: 이탈 없음, 횡오차 max<0.17 m) | appr=129 (14.6/m) g2=0 kept=186 max_dk=0.05 tv_k=0.26/m rej=0 rej_stop=0
+s_curve                    PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.088 max=0.094 brakes=0 plan_ms p50=0.23 p95=0.78 max=11.00 t=28.8 mode=LANE  | appr=219 (19.7/m) g2=0 kept=206 max_dk=0.28 tv_k=0.46/m rej=0 rej_stop=0
+avoid_single               PASS | reached=1 collided=0 offroad=0 min_clear=0.138 lat_err p95=0.206 max=0.260 brakes=0 plan_ms p50=0.18 p95=1.38 max=4.48 t=25.8 mode=LANE end_d=-0.521 yaw=0.0deg aligned=1 | appr=43 (4.3/m) g2=0 kept=206 max_dk=0.28 tv_k=0.24/m rej=0 rej_stop=0
+avoid_run78a_like          PASS | reached=1 collided=0 offroad=0 min_clear=0.236 lat_err p95=0.205 max=0.260 brakes=0 plan_ms p50=0.19 p95=1.47 max=4.40 t=25.5 mode=LANE end_d=0.519 yaw=-0.1deg aligned=1 | appr=42 (4.2/m) g2=0 kept=190 max_dk=0.23 tv_k=0.23/m rej=0 rej_stop=0
+avoid_staggered            PASS | reached=1 collided=0 offroad=0 min_clear=0.115 lat_err p95=0.229 max=0.260 brakes=0 plan_ms p50=0.92 p95=1.45 max=5.15 t=28.9 mode=LANE end_d=0.000 yaw=-0.2deg aligned=1 | appr=30 (3.0/m) g2=0 kept=129 max_dk=0.40 tv_k=0.44/m rej=0 rej_stop=0
+avoid_all_blocked          PASS | reached=0 collided=0 offroad=0 min_clear=1.044 lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=0.43 p95=0.46 max=0.60 t=45.0 mode=OBSTACLE end_d=0.000 yaw=0.0deg aligned=1 | appr=15 (5.8/m) g2=0 kept=71 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+avoid_lane_lost            PASS | reached=0 collided=0 offroad=0 min_clear=0.764 lat_err p95=0.032 max=0.032 brakes=0 plan_ms p50=0.00 p95=0.23 max=1.70 t=30.0 mode=OBSTACLE lane_lost_at=6.01 moved_after=0.47 m (기준 <= road_max_m 1.0 + 0.3) cap_after=road_stale | appr=16 (5.6/m) g2=0 kept=71 max_dk=0.28 tv_k=0.16/m rej=0 rej_stop=0
+cones_straight_shift       PASS | reached=1 collided=0 offroad=0 min_clear=0.115 lat_err p95=0.152 max=0.152 brakes=0 plan_ms p50=1.12 p95=2.28 max=5.80 t=35.1 mode=LANE entered=1 exited=1 passed=18 width=0.54~0.59 | appr=39 (3.5/m) g2=0 kept=191 max_dk=0.32 tv_k=0.15/m rej=0 rej_stop=0
+cones_curved               PASS | reached=1 collided=0 offroad=0 min_clear=0.107 lat_err p95=0.173 max=0.178 brakes=0 plan_ms p50=1.26 p95=2.38 max=6.72 t=34.3 mode=LANE entered=1 exited=1 passed=18 width=0.52~0.58 | appr=40 (3.6/m) g2=0 kept=177 max_dk=0.35 tv_k=0.26/m rej=0 rej_stop=0
+cones_camera_miss          PASS | reached=0 collided=0 offroad=0 min_clear=0.168 lat_err p95=0.000 max=0.000 brakes=1 plan_ms p50=0.18 p95=0.31 max=1.09 t=30.0 mode=LANE entered=0 (기준: 미진입, 무충돌) | appr=54 (15.5/m) g2=0 kept=388 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+crosswalk                  PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=1 plan_ms p50=0.15 p95=0.22 max=0.49 t=32.1 mode=LANE bumper_gap=0.054 m (목표 0.05) stops=1 | appr=74 (5.7/m) g2=0 kept=400 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+fault_scan_drop            PASS | reached=0 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=1 plan_ms p50=0.15 p95=0.21 max=0.25 t=30.0 mode=LANE stopped_t=4.96 last_safety=scan_expired | appr=52 (31.3/m) g2=0 kept=390 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+fault_scan_no_returns      PASS | reached=0 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=1 plan_ms p50=0.15 p95=0.21 max=0.24 t=30.0 mode=LANE stopped_t=4.78 last_safety=scan_invalid | appr=52 (33.0/m) g2=0 kept=390 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+fault_motion_drop          PASS | reached=0 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=1 plan_ms p50=0.15 p95=0.21 max=0.25 t=30.0 mode=LANE stopped_t=4.86 last_safety=pose_invalid | appr=52 (32.3/m) g2=0 kept=390 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+fault_lane_gap_0.4s        PASS | reached=1 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=0.15 p95=0.22 max=0.27 t=24.2 mode=LANE stopped_t=-1.00 last_safety=clear | appr=57 (5.2/m) g2=0 kept=294 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+fault_lane_lost_3s         PASS | reached=0 collided=0 offroad=0 min_clear=inf lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=0.00 p95=0.15 max=0.24 t=30.0 mode=LANE stopped_t=5.38 last_safety=no_path | appr=10 (5.4/m) g2=0 kept=49 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+fault_popup_obstacle       PASS | reached=0 collided=0 offroad=0 min_clear=0.201 lat_err p95=0.000 max=0.000 brakes=0 plan_ms p50=0.23 p95=0.26 max=0.30 t=30.0 mode=OBSTACLE stopped_t=4.98 last_safety=no_path | appr=10 (6.1/m) g2=0 kept=48 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0
+fails=0
+
+## test_g2 (전체 출력)
+bridge: direct switch jump >= .10 (precondition) PASS |k_new|=0.21 |k_next|=0.07 n=107
+bridge: steer jump reduced by > .05            PASS |k_new|=0.21 |k_next|=0.07 n=107
+bridge: keeps current path near vehicle        PASS 
+bridge: rejoins new observation ahead          PASS 
+bridge: curvature bounded and continuous       PASS max|k|=0.574 max|dk|/sample=0.091
+bridge: final path verified by mission         PASS 
+bridge: approved as new path (seq advanced)    PASS 
+equivalent: current path retained              PASS 
+equivalent: retained path re-verified          PASS 
+equivalent: re-verify fails -> new path approved PASS 
+equivalent: all fail verify -> stop (no approval) PASS new_rejected_stop
+stale current (0.8 s): new path approved       PASS 
+no blend: arc tracking                         PASS 
+no blend: mission change (Lane->Avoid)         PASS 
+no blend: mission disallows (corner inner line) PASS 
+no blend: bridge fails verify, current valid -> kept PASS g2_fail_kept
+no blend: bridge fails, current invalid -> new PASS new
+no blend: all fail -> stop                     PASS new_rejected_stop
+no blend: other corridor (30 cm)               PASS 
+short candidate (<.40 m ahead): keep current   PASS 
+hermite: connection generated                  PASS 
+hermite: G0 endpoints                          PASS p0=0.0e+00 p1=0.0e+00
+hermite: G1/G2 continuity of joined path       PASS max|dk/ds|*v=0.79 max seg turn=0.33deg
+hermite: naive G0 splice has heading kink (control) PASS naive max seg turn=4.41deg
+hermite: rejects lateral jump beyond bounds    PASS 
+TOTAL FAIL = 0
+
+## test_keep (전체 출력)
+K1_safe_existing_path_kept_without_replan      PASS new_path=0 ok=1 reason=kept
+K2_obstacle_on_kept_path_replans_immediately   PASS new_path=1 ok=1 reason=ok
+K3_close_obstacle_replans_immediately          PASS new_path=1 reason=ok
+K4_single_noisy_edge_frame_keeps_path          PASS frame1=kept noisy1=kept(new=0) noisy2=ok(new=1)
+K4_consecutive_edge_violation_replans          PASS frame1=kept noisy1=kept(new=0) noisy2=ok(new=1)
+K5_end_misalignment_debounced_then_replans     PASS noisy1=kept noisy2=ok
+K6_short_remaining_path_replans                PASS ok
+A1_untrackable_new_path_rejected_stop          PASS new_rejected_stop
+A2_unverified_new_path_keeps_valid_current     PASS how=new_rejected_kept ok=1 seq=5
+A2_unverified_new_path_no_valid_current_stops  PASS new_rejected_stop
+A3_valid_new_path_approved                     PASS new
+fails=0
+
+## test_safety_core (전체 출력)
+free_distance_point_inside_body              PASS s_free=0.000 (기준 0)
+free_distance_margin_zone_approach           PASS s_free=0.020 min_clear=0.0286 (기준: 유한)
+free_distance_margin_zone_retreat            PASS s_free=inf (기준 inf)
+self_filter_keeps_point_ahead_of_bumper      PASS 
+self_filter_drops_body_interior              PASS 
+safety_rejects_scan_without_valid_rays       PASS scan_invalid
+safety_accepts_normal_empty_roi              PASS clear
+stale_scan_does_not_overwrite                PASS scan_age=0.020 (기준 0.02)
+scan_waiting_pose_keeps_previous             PASS reason=planner_timeout scan_age=0.030 (기준: 직전 스캔(1.00) 유지 0.03)
+scan_bound_after_pose_arrives                PASS scan_age=0.015 (기준 0.015: 자세 도착 후 반영)
+stale_lane_does_not_overwrite                PASS lane_seq=2 (기준 2)
+start_refused_without_sensors                PASS motion_not_ready
+start_refused_with_stale_sensors             PASS motion_not_ready
+start_refused_when_blocked(dry_run)          PASS dry_run
+start_accepted_when_ready                    PASS started
+no_motion_before_start_service               PASS throttle=1500 source=wait_start
+restart_after_stop_waits_new_plan            PASS start1=1 restart=1 throttle=1500 (기준: 재출발 허용, 새 계획 전 중립)
+stop_latch_holds                             PASS max throttle=1500
+parking_reverse_respects_rear_obstacle       PASS min throttle=1500 (후진 1380) reason=collision_envelope
+parking_reverse_requires_fresh_scan          PASS min throttle=1500 reason=scan_expired
+R3_free_distance_future_body_contact         PASS s_free=0.0000 clear=0.0000 (기준 s_free<=0.0005)
+R3_free_distance_side_contact_turning        PASS s_free=0.0000 (기준 유한)
+R3_free_distance_side_parallel_allowed       PASS s_free=inf (기준 inf: 평행 진행은 가까워지지 않음)
+R3_self_filter_keeps_side_1cm                PASS 
+R3_self_filter_keeps_rear_1cm                PASS 
+R3_self_filter_drops_interior                PASS 
+R3_scan_absurd_range_invalid                 PASS n_valid=0 pts=0 valid=0 (기준 n_valid 0, 무효)
+R3_old_motion_keeps_history                  PASS scan_age=0.020 reason=planner_timeout (기준 0.02)
+R3_clock_reset_accepted_and_stops            PASS pose_age=0.010 scan_age=0.020 started=0 resets=1 (기준: 새 시간축 자세·스캔 사용, 허가 해제)
+R3_backward_without_rx_dropped               PASS 
+R3_scan_wait_timeout_dropped                 PASS timeout=1 scan_age=0.070 (기준: 폐기 1, 직전 정상 스캔 1.00 유지 -> 0.07)
+R3_stop_during_control_compute_publishes_neutral PASS drive_before=1607 overlapped_pub=1500 steer_after=1730 bad=0 (기준: 계산 중 stop -> 1500, 이후 위반 0)
+fails=0
+
+## test_obstacle (전체 출력)
+single_center            PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.139 end=(6.00,-0.521,0.0deg) avoid_path_approvals=2 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.38 g2=0 kept=104 max_dk=0.29 tv_k=0.39/m rej=0 rej_stop=0 g2_kept=0 keeps=228 plan_ms p95=1.42
+single_offset_right      PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.105 end=(6.00,-0.000,-0.2deg) avoid_path_approvals=11 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.29 g2=1 kept=122 max_dk=0.28 tv_k=0.36/m rej=0 rej_stop=0 g2_kept=0 keeps=215 plan_ms p95=4.25
+run78a_like              PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.239 end=(7.01,0.522,-0.2deg) avoid_path_approvals=4 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.36 g2=0 kept=115 max_dk=0.23 tv_k=0.33/m rej=0 rej_stop=0 g2_kept=0 keeps=248 plan_ms p95=1.48
+run78a_fail_state        PASS | entries=1 pass_lat=-0.49 reached=1 collided=0 offroad=0 aligned=1 min_clear=0.090 end=(4.00,-0.522,0.1deg) avoid_path_approvals=8 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.31 g2=0 kept=98 max_dk=0.08 tv_k=0.17/m rej=0 rej_stop=0 g2_kept=0 keeps=118 plan_ms p95=5.98
+staggered_3              PASS | entries=2 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.126 end=(9.00,-0.006,0.2deg) avoid_path_approvals=4 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.53 g2=0 kept=106 max_dk=0.40 tv_k=0.55/m rej=0 rej_stop=0 g2_kept=0 keeps=406 plan_ms p95=1.46
+all_lanes_blocked        PASS | entries=1 pass_lat=nan reached=0 collided=0 offroad=0 aligned=0 min_clear=1.064 end=(1.55,0.000,0.0deg) avoid_path_approvals=0 no_path_plan_ticks=823 brakes=0 max|k_cmd|=0.00 g2=0 kept=47 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0 g2_kept=0 keeps=20 plan_ms p95=0.43
+narrow_gaps_only         PASS | entries=1 pass_lat=nan reached=0 collided=0 offroad=0 aligned=0 min_clear=1.064 end=(1.55,0.000,0.0deg) avoid_path_approvals=0 no_path_plan_ticks=823 brakes=0 max|k_cmd|=0.00 g2=0 kept=47 max_dk=0.00 tv_k=0.00/m rej=0 rej_stop=0 g2_kept=0 keeps=20 plan_ms p95=0.42
+curve_left_obstacle      PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.108 end=(4.55,-0.520,77.4deg) avoid_path_approvals=7 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.80 g2=0 kept=138 max_dk=0.58 tv_k=0.74/m rej=0 rej_stop=0 g2_kept=0 keeps=288 plan_ms p95=1.72
+curve_right_obstacle     PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.119 end=(4.55,0.521,-77.5deg) avoid_path_approvals=5 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.75 g2=0 kept=144 max_dk=0.56 tv_k=0.75/m rej=0 rej_stop=0 g2_kept=0 keeps=296 plan_ms p95=1.68
+noise_lane_single        PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.157 end=(6.01,-0.518,0.1deg) avoid_path_approvals=4 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.59 g2=0 kept=24 max_dk=0.42 tv_k=1.34/m rej=0 rej_stop=0 g2_kept=8 keeps=204 plan_ms p95=1.52
+noise_pose_single        PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.140 end=(6.00,-0.537,0.6deg) avoid_path_approvals=3 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.36 g2=0 kept=95 max_dk=0.28 tv_k=0.42/m rej=0 rej_stop=0 g2_kept=0 keeps=255 plan_ms p95=1.43
+scan_skew_single         PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.134 end=(6.00,-0.521,0.0deg) avoid_path_approvals=2 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.39 g2=0 kept=103 max_dk=0.29 tv_k=0.40/m rej=0 rej_stop=0 g2_kept=0 keeps=227 plan_ms p95=1.52
+dash_hidden_single       PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.139 end=(6.00,-0.521,0.0deg) avoid_path_approvals=2 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.38 g2=0 kept=104 max_dk=0.29 tv_k=0.39/m rej=0 rej_stop=0 g2_kept=0 keeps=228 plan_ms p95=1.36
+run78a_like_noisy        PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.176 end=(7.01,0.519,0.4deg) avoid_path_approvals=5 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.46 g2=0 kept=20 max_dk=0.33 tv_k=0.97/m rej=0 rej_stop=0 g2_kept=17 keeps=249 plan_ms p95=1.55
+run78a_fail_state_noisy  PASS | entries=1 pass_lat=-0.46 reached=1 collided=0 offroad=0 aligned=1 min_clear=0.090 end=(4.00,-0.517,0.1deg) avoid_path_approvals=16 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.27 g2=0 kept=42 max_dk=0.20 tv_k=1.50/m rej=0 rej_stop=0 g2_kept=14 keeps=59 plan_ms p95=6.36
+curve_left_noisy         PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.127 end=(4.55,-0.522,77.1deg) avoid_path_approvals=11 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.92 g2=0 kept=32 max_dk=0.64 tv_k=1.62/m rej=0 rej_stop=0 g2_kept=19 keeps=317 plan_ms p95=1.80
+  popup_response=0.060 s (기준 <= 0.15 s)
+popup_on_kept_path       PASS | entries=1 pass_lat=nan reached=1 collided=0 offroad=0 aligned=1 min_clear=0.060 end=(6.00,0.019,-0.2deg) avoid_path_approvals=20 no_path_plan_ticks=0 brakes=0 max|k_cmd|=0.56 g2=0 kept=112 max_dk=0.48 tv_k=0.90/m rej=0 rej_stop=0 g2_kept=26 keeps=204 plan_ms p95=5.19
+fails=0
+
+## test_branch (전체 출력)
+branch_sign_A                      PASS committed=1 exited=1 lat_mid=0.413 reached=1 offroad=0 lat_err max=0.128 t=27.8 modes=WAIT LANE BRANCH:committed BRANCH:exit 
+branch_sign_B                      PASS committed=1 exited=1 lat_mid=-0.414 reached=1 offroad=0 lat_err max=0.128 t=27.8 modes=WAIT LANE BRANCH:committed BRANCH:exit 
+branch_no_sign                     PASS committed=0 stopped_before_apex_t=10.5 bumper_gap=0.627 offroad=0 last=init/branch_no_sign
+branch_no_sign_start_branch        PASS committed=0 stopped_before_apex_t=10.5 bumper_gap=0.627 offroad=0 last=init/branch_no_sign
+branch_late_sign                   PASS stopped_t=10.5 commit_t=20.1 lat_mid=0.409 reached=1 offroad=0
+fork_false_dash_pair               PASS committed=0 reached=1 modes=WAIT LANE 
+fork_false_obstacle_entry          PASS committed=0 obstacle_mission=1 reached=1 collided=0 min_clear=0.137 modes=WAIT LANE OBSTACLE 
+obstacle_unmatched_camera          PASS obstacle_mission=0 collided=0 min_clear=0.173 stopped=1 last=init/lane_blocked_unconfirmed
+branch_then_obstacle               PASS committed=1 exited=1 obstacle_mission=1 collided=0 min_clear=1.029 stopped=1
+branch_then_obstacle_pass          PASS committed=1 exited=1 obstacle_mission=1 reached=1 collided=0 offroad=0 min_clear=0.135 t=39.6 modes=WAIT LANE BRANCH:committed BRANCH:exit OBSTACLE 
+unit: dash pair (3-lane road)      PASS 
+unit: no dash pair (yellow only)   PASS 
+unit: no dash pair (non-parallel)  PASS 
+unit: obstacle scene (near)        PASS 
+unit: obstacle scene (two boxes)   PASS 
+unit: no scene (low conf)          PASS 
+unit: no scene (single far)        PASS 
+unit: match unique cluster         PASS 
+unit: ambiguous between clusters   PASS 
+unit: no cluster near detection    PASS 
+unit: sign competing for cluster   PASS 
+TOTAL FAIL = 0
+
+## test_threads (전체 출력)
+threads_stress dur=3.0s plan=578 steer=897 ctrl=1276 starts_ok=28 stops=28 drive_ticks=549 pub_thr=1304 pub_steer=925 violations=0 -> PASS
+
+## TSan test_threads 4.0 s × 2
+run1: ThreadSanitizer WARNING 0건, violations=0 -> PASS
+run2: ThreadSanitizer WARNING 0건, violations=0 -> PASS
+
+## 노드 모의 컴파일 (rosmock 헤더, -Wall -Wextra; 실제 rclcpp 빌드 아님)
+drive_node: 오류 0, 경고 0
+recorder_node: 오류 0, 경고 0
+perception_node: 오류 0, 경고 0
+hw_driver_node: 모의 헤더에 std_msgs/Float32 없음 -> 미실시 (R2 이후 소스 변경 없음)
+
+## run80.yaml ↔ 노드 declare_parameter 대조
+tt02_drive/perception/recorder: mismatch 0, hw_driver: mismatch 0
+
+## 스크립트
+bash -n install_run80.sh, make_manifest.sh: OK / py_compile self_filter_check.py: OK

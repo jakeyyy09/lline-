@@ -1,0 +1,62 @@
+# Run80 R3 결함 수정 결과 (독립 검토 1~7항)
+# 검증 환경: x86_64 개발 컨테이너, tt02_core 단위시험·합성 폐루프 시뮬레이션. Jetson·ROS2 실행기·실차는 미검증.
+# 표기: [측정]=이 환경에서 실행해 얻은 값(합성) / [가정]=실측 근거 없는 설정값 / [미검증]=확인 불가
+
+## 1. 시험 결과 요약 (수정 전 6391abc → 수정 후)
+| 항목 | 시험 | 수정 전 | 수정 후 |
+|---|---|---|---|
+| 1 free_distance 미래 자세 차체 침범 | test_safety_core R3_free_distance_* 3건 | FAIL (R3_pre_safety_6391abc.txt) | PASS |
+| 2 자기차체 필터 외곽 밖 1 cm 점 | R3_self_filter_* 3건 | FAIL(측면·후방 1 cm 점 제거) | PASS(외곽 내부만 제거) |
+| 3 비정상 range(1000 m 등) 유효 처리 | R3_scan_absurd_range_invalid | FAIL | PASS |
+| 4 오래된 자세 / 시계 초기화 / 역행 / 스캔 대기 | R3_old_motion_*, R3_clock_reset_*, R3_backward_*, R3_scan_wait_timeout_* | 9항목 중 7 FAIL (1~4번 합계) | PASS |
+| 5 stop 과 PWM 게시 경합 | R3_stop_during_control_compute_* / test_threads(4 s, 무작위 지연) | stop 이후 >1500 게시 3/5/8건 (R3_pre_threads_6391abc.txt) | 위반 0, TSan 경고 0 (2회) |
+| 6 기존 경로 우선 유지 | test_keep K1~K6, A1~A3 | 6 FAIL (R3_pre_keep_6391abc.txt) | 0 FAIL |
+| 6 G2 실패·신규 경로 검증 | test_g2 (기대값 갱신, 아래 4절) | - | 0 FAIL |
+| 7 갈림길 → 장애물 완주 | test_branch branch_then_obstacle_pass (신규) | 시험 없음 | PASS min_clear .135 m, 39.6 s [측정·합성] |
+| 7 기존 경로 위 돌발 장애물 | test_obstacle popup_on_kept_path (신규) | 시험 없음 | PASS 응답 0.060 s (기준 ≤ .15 s), min_clear .060 m [측정·합성] |
+| 회귀 | ctest 9종, test_drive/obstacle(17종)/branch/crosswalk/corner/avoid | - | 전부 0 FAIL (R3_final_regression.txt) |
+
+## 2. 6번 효과 [측정·합성] (6391abc → R3, test_obstacle)
+| 시나리오 | 회피경로 승인 횟수 | 조향 곡률 총변동 tv_k [1/m per m] |
+|---|---|---|
+| single_center | 41 → 2 | 1.02 → 0.39 |
+| noise_lane_single | 126 → 4 | 3.31 → 1.34 |
+| run78a_like_noisy | 142 → 5 | 0.97 (R3) |
+| curve_left_noisy | 169 → 11 | 1.62 (R3) |
+| run78a_fail_state_noisy | 16 (R3) | 1.50 (R3) |
+- 합성 시뮬레이터의 잡음 모델·장애물 배치는 [가정]이다. 실차 향상률로 해석하지 않는다.
+- 1번 보수화 영향: cones_camera_miss min_clear .160 → .168 m, obstacle_unmatched_camera .166 → .173 m (정지 위치 7~8 mm 앞당김).
+
+## 3. 새 설정값 (전부 [가정], 실차 로그로 조정 필요)
+| 이름 | 값 | 근거 |
+|---|---|---|
+| scan_wait_max | 0.10 s | 스캔이 자세를 기다리는 상한. 초과 시 폐기·scan_wait_timeout 계수 (스캔 유효 300 ms 는 유지) |
+| motion_late_max | 0.50 s | 역행 stamp 를 시계 초기화로 볼 rx·stamp 차 기준 |
+| track_dev | 0.15 m | 신규 경로 추종 시 rollout 이탈 허용. 합성 정상 승인 최대: 차선·회피 .084, 갈림길 .123 |
+| track_check_m | 1.0 m | 추종 가능성 검사 거리 |
+| keep_ahead | 1.4 m | 기존 회피경로 남은 길이 하한 |
+| keep_clear | 0.10 m | 기존 경로 최소 여유 하한 (미만 즉시 재계획) |
+| keep_end_tol / keep_noise_n | 0.12 m / 2 프레임 | 경로 끝 정렬·도로 경계 위반 연속 횟수. .06/1 은 잡음에서 재계획 빈발 [측정·합성] |
+| lidar_range_max_fallback | 6.0 m | LaserScan.range_max 가 무효일 때만 사용 |
+| rear_m | 0.08 m | 실측 필요 (외곽 단일 출처 Footprint) |
+| self_boxes | 비움 | 실측 전 임의 설정 금지. tools/analysis/self_filter_check.py 로 확인 후 기입 |
+
+## 4. 시험 기대값 변경 기록 (test_g2)
+- 구 기대: verify 가 모든 경로를 거부해도 신규 후보 승인 → R3 정책(검증 실패 신규 경로 승인 금지)과 충돌.
+- 변경: FakeProvider 에 veto_y(특정 직선만 거부), veto_curved(연결 곡선만 거부) 추가.
+  - 기존 경로만 재검증 실패 → 신규 승인 (원 의도 유지)
+  - 전부 검증 실패 → new_rejected_stop (신규)
+  - G2 연결만 실패 + 기존 유효 → g2_fail_kept (구 기대: 신규 직접 승인)
+  - G2 연결 실패 + 기존 무효 → 검증된 신규 직접 승인 (원 의도)
+
+## 5. 자기차체 필터 확인 도구 (tools/analysis/self_filter_check.py)
+- 입력: scan.csv(원본 ranges), motion.csv, control.csv, run80.yaml. 차량 구동 없음, 오프라인.
+- 출력: 외곽 내부 점/프레임, 외곽 밖 0~5 cm 띠 점 거리·방향 분포, 주행 프레임 차량좌표계 지속점, self_boxes 참고 후보(자동 적용 없음), 노드 scan_n_self/n_band 요약.
+- 합성 입력 점검 [측정·합성]: 전방 외곽 3.5 cm 밖 고정 부착물 → 지속 셀 2개, 후보 [0.33, 0.36, -0.02, 0.02] 검출. 외곽 내부 22점/프레임 정상 분리.
+- 과거 Run78A 741 프레임 결과(외곽 밖 0~5 cm 지속점 0, 내부 약 92점/프레임)는 당시 장착 상태 기준이며 현재 차량 동일 여부는 [미검증].
+
+## 6. 미검증 / 미완료
+- [미검증] ROS2 실행기에서의 콜백 동시성, rplidar 의 실제 range_min/range_max 게시값, hw_driver 의 PCA9685 실제 출력 순서
+  (R3 는 노드가 게시하는 명령 순서까지만 보장. DDS 전달·hw_driver 수신·I2C 출력 순서는 보장 범위 밖)
+- [미검증] Jetson 빌드·실행, CUDA/TensorRT, 실차 주행
+- [미완료] self_boxes·rear_m 실측, 주차 동작(Run78A 동일 미작성)

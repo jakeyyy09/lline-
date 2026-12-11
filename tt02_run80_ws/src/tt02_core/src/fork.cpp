@@ -39,6 +39,28 @@ bool dash_pair(const std::vector<ObservedLine>& lines, double width) {
   return false;
 }
 
+bool apex_between_dash_pair(const std::vector<ObservedLine>& lines, double width, double fork_x, bool* tip_seen) {
+  if (tip_seen) *tip_seen = false;
+  if (!std::isfinite(fork_x)) return false;
+  std::vector<LineFit> ds;
+  for (auto& l : lines) if (l.kind == 'D') if (auto f = fit(l.xy)) {
+    bool dup = false; for (auto& g : ds) if (parallel(*f, g) && std::abs(f->off - g.off) < .065) dup = true;
+    if (!dup) ds.push_back(*f);
+  }
+  for (auto& l : lines) {
+    if (l.kind != 'Y' || l.xy.empty()) continue;
+    const Vec2* tip = nullptr; for (auto& q : l.xy) if (std::isfinite(q.x) && std::isfinite(q.y) && (!tip || q.x < tip->x)) tip = &q;
+    if (!tip || std::abs(tip->x - fork_x) > .10) continue;
+    if (tip_seen) *tip_seen = true;
+    for (size_t i = 0; i < ds.size(); ++i) for (size_t j = i + 1; j < ds.size(); ++j) {
+      if (!parallel(ds[i], ds[j]) || std::abs(std::abs(ds[i].off - ds[j].off) - width) >= .09) continue;
+      double ei = dot(*tip, ds[i].n) - ds[i].off, ej = dot(*tip, ds[j].n) - ds[j].off;
+      if (ei * ej < 0 && std::abs(ei) >= .05 && std::abs(ej) >= .05) return true;
+    }
+  }
+  return false;
+}
+
 bool obstacle_scene(const std::vector<Detection>& dets, double now, double max_age) {
   std::vector<Vec2> boxes;
   for (auto& d : dets) {

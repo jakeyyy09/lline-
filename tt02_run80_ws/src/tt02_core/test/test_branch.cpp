@@ -126,7 +126,31 @@ int main(int argc, char** argv) {
     o.boxes = {{r.apex_s() + .4 - 3, .30, .15, .15, false, true}};   // 꼭짓점 0.4 m 뒤 A 차로 (카메라 미검출: 장애물 미션 대신 분기 경로 검사만 시험)
     Metrics m; BranchTrace b = trace(r, o, m);
     check("branch_path_blocked", !b.committed && b.t_stopped_before_apex > 0 && !m.collided && !m.offroad && b.last_reason.find("branch_path_blocked") != std::string::npos,
-          fmt("committed=%d stopped_before_apex_t=%.1f bumper_gap=%.3f collided=%d last=%s", b.committed, b.t_stopped_before_apex, b.stop_gap, m.collided, b.last_reason.c_str()));
+          fmt("committed=%d stopped_before_apex_t=%.1f bumper_gap=%.3f collided=%d offroad=%d min_clear=%.3f last=%s", b.committed, b.t_stopped_before_apex, b.stop_gap, m.collided, m.offroad, m.min_clear, b.last_reason.c_str()));
+  }
+  // (R3.1d) 3차로 중앙 차로 갈림 (실차 run80_20261212_003813 트랙 형상 [가정 치수]): 꼭짓점 기둥(LiDAR 만) + 점선쌍 사이 V + 표지판
+  //   기대: 점선쌍 거부 없이 V 확정, 장애물 미션 미진입, 선택 차로로 분기(섬 침범·외곽 이탈 없음), 합류 후 원호 고착 없이 완주
+  for (char sg : {'A', 'B'}) {
+    const char* n = sg == 'A' ? "branch3_center_split_A" : "branch3_center_split_B";
+    if (!want(n)) continue;
+    Road r; r.build({{24, 0}}); r.isl_s0 = 7.0;
+    Options o = vo; o.fork_s = r.isl_s0; o.fork_sign = sg; o.sign_ds = -.9; o.s_end = r.isl_end() + 3; o.t_max = 60;
+    o.boxes = {{r.isl_s0 - 3, 0., .035, .035, false, true}};
+    Metrics m; BranchTrace b{}; Footprint fp; int arc_after = 0; double lat_mid = kNaN, max_lat_after = 0;
+    m = run(r, base(), o, [&](double, const PlanTelemetry& p, const ControlTelemetry&, const Pose2& pose) {
+      if (p.path_mode == "BRANCH:committed") b.committed = true;
+      if (b.committed && p.path_mode == "LANE") b.exited = true;
+      if (p.path_mode == "OBSTACLE") b.obstacle = true;
+      if (b.modes.find(p.path_mode) == std::string::npos) b.modes += p.path_mode + " ";
+      if (p.reason.rfind("fork_rejected", 0) == 0 && b.last_reason.find(p.reason) == std::string::npos) b.last_reason += p.reason + " ";
+      Projection pr = r.proj({pose.x, pose.y});
+      if (std::abs(pr.station - (r.isl_s0 + 1.2)) < .05) lat_mid = pr.lateral;
+      if (pr.station > r.isl_end()) { if (std::strcmp(p.source, "arc") == 0) ++arc_after; double bd = kInf; for (double l : r.lanes_at(pr.station)) bd = std::min(bd, std::abs(pr.lateral - l)); max_lat_after = std::max(max_lat_after, bd); }
+    });
+    bool side = sg == 'A' ? lat_mid > .30 : lat_mid < -.30;
+    check(n, b.committed && b.exited && side && !b.obstacle && m.reached && !m.offroad && !m.collided && arc_after == 0,
+          fmt("committed=%d exited=%d lat_mid=%.3f obstacle=%d reached=%d offroad=%d collided=%d min_clear=%.3f arc_after_merge=%d lat_err_after=%.3f modes=%s rej=%s",
+              b.committed, b.exited, lat_mid, b.obstacle, m.reached, m.offroad, m.collided, m.min_clear, arc_after, max_lat_after, b.modes.c_str(), b.last_reason.c_str()));
   }
 #ifdef HAVE_FORK
   // ---------- 8. 단위: 점선쌍 / 장애물 장면 / 카메라-LiDAR 매칭 ----------

@@ -107,8 +107,10 @@ class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A
  private:
   void forget_fork() { fork_n_ = 0; apex_odo_ = kNaN; }
   int side() const { return choice_ ? (((choice_ == 'A') == c_.mission.branch_a_left) ? 1 : -1) : 0; }
-  // (R3.1d) 분기 경로 (선택 방향 경계선 + 차로폭/2 안쪽, f 차량좌표) - propose 와 진입 전 검사가 같은 경로를 사용
+  // (R3.1d) 분기 기준선 (f 차량좌표): V 경계선·외곽 노란선 -> pair_center / 차로폭/2 offset
   std::optional<Polyline> branch_ref(const LaneFrame& f, int side) const;
+  // (R3.1d) 분기 경로 (현재 차량좌표): 기존 경로 + hermite_bridge + 기준선. propose 와 진입 전 검사가 같은 생성을 사용
+  std::optional<Polyline> branch_path(const PlanContext& c, const Polyline* pts, double* s_first = nullptr) const;
   // (R3.1d B안) 진입 전 생성한 분기 경로를 기준으로 기존 충돌 검사(path_blocked, blocked_ahead/blocked_half) - 매 주기 재계산
   bool branch_clear(const PlanContext& c, double* s_first = nullptr) const;
   const DriveConfig& c_; std::string phase_ = "committed";

@@ -11,7 +11,8 @@ namespace tt02 {
 bool path_jet(const Polyline& p, int i, Vec2& tangent, double& k);
 // a[i] -> b[j] 5차 Hermite 연결 (양 끝 G2). 조밀 4배 샘플로 곡률 한계·곡률 변화율(|dk/ds|*max(.1,v) <= rate) 검사.
 // 성공 시 mid = 연결 구간 점 (mid.front()==a[i], mid.back()==b[j]).
-bool hermite_bridge(const Polyline& a, int i, const Polyline& b, int j, double speed, double rate, double scale, Polyline& mid);
+// max_len: 연결 직선거리 상한 (기본 .95 = 기존. R3.1d 분기 경로 횡이동 연결만 더 길게 사용)
+bool hermite_bridge(const Polyline& a, int i, const Polyline& b, int j, double speed, double rate, double scale, Polyline& mid, double max_len = .95);
 
 struct Overlap { std::vector<double> x, ya, yb; };   // 공통 x 구간 0.025 m 간격 보간 (x 단조 경로만)
 bool path_overlap(const Polyline& a, const Polyline& b, Overlap& o, double x_lo = -1e9, double x_hi = 1e9);

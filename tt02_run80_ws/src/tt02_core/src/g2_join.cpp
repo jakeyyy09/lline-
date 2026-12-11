@@ -19,11 +19,11 @@ bool path_jet(const Polyline& p, int i, Vec2& t, double& k) {
   return std::isfinite(k);
 }
 
-bool hermite_bridge(const Polyline& a, int i, const Polyline& b, int j, double speed, double rate, double scale, Polyline& out) {
+bool hermite_bridge(const Polyline& a, int i, const Polyline& b, int j, double speed, double rate, double scale, Polyline& out, double max_len) {
   Vec2 u, v; double k0, k1;
   if (!path_jet(a, i, u, k0) || !path_jet(b, j, v, k1)) return false;
   Vec2 p = a[i], q = b[j], d = q - p; double L = norm(d);
-  if (L < .12 || L > .95 || d.x < .08 || dot(u, v) < -.15 || dot(u, d) < .35 * L || dot(v, d) < .35 * L) return false;
+  if (L < .12 || L > max_len || d.x < .08 || dot(u, v) < -.15 || dot(u, d) < .35 * L || dot(v, d) < .35 * L) return false;
   if (k0 < kKMin || k0 > kKMax || k1 < kKMin || k1 > kKMax) return false;
   const double m = L * scale; std::array<Vec2, 6> c{};
   for (int z = 0; z < 2; ++z) {

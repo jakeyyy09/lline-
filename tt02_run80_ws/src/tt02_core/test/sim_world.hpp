@@ -31,7 +31,23 @@ struct Road {
   // 분기 도로 합류 후 2차로 구간 (R3): wide_s 이후 차로 {0(기존), .52(좌측 추가)}, 경계 .78 노랑 / .26 흰 점선 / -.26 노랑
   double wide_s = -1;
   bool wide(double st) const { return branch() && wide_s >= 0 && st >= wide_s; }
-  std::vector<double> lanes_at(double st) const { return wide(st) ? std::vector<double>{0., .52} : lanes; }
+  // (R3.1d) 3차로 중앙 차로 갈림 (실차 트랙 형상 [가정 치수]): 3차로(경계 ±.78 노랑, ±.26 흰 점선)에서 중앙 차로에 V 섬.
+  //   섬 반폭 isl(s): isl_s0(꼭짓점, 중심선 위) 부터 isl_div 동안 0 -> isl_W(꼭짓점 부근 약 45도), isl_par 유지, isl_conv 동안 0 (역 V 합류).
+  //   섬 구간에는 흰 점선 없음. A = 섬 좌측 ~ .78, B = -.78 ~ 섬 우측
+  double isl_s0 = -1, isl_div = .30, isl_par = 2.0, isl_conv = .30, isl_W = .26;
+  bool island() const { return isl_s0 >= 0; }
+  double isl(double st) const {
+    if (!island()) return 0;
+    auto ss = [](double u) { u = clip(u, 0., 1.); return u * u * (3 - 2 * u); };
+    double u = st - isl_s0; if (u <= 0) return 0;
+    if (u < isl_div) return isl_W * ss(u / isl_div);
+    u -= isl_div; if (u < isl_par) return isl_W;
+    u -= isl_par; return u < isl_conv ? isl_W * (1 - ss(u / isl_conv)) : 0;
+  }
+  double isl_end() const { return isl_s0 + isl_div + isl_par + isl_conv; }
+  std::vector<double> lanes_at(double st) const {
+    if (island() && isl(st) > 0) return {(isl(st) + edge) / 2, -(isl(st) + edge) / 2};
+    return wide(st) ? std::vector<double>{0., .52} : lanes; }
   double br_off(double st) const {
     if (!branch()) return 0;
     auto ss = [](double u) { u = clip(u, 0., 1.); return u * u * (3 - 2 * u); };
@@ -121,7 +137,31 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         auto all = [](double) { return true; };
         auto line = [&](double d) { return line_f([d](double) { return d; }, all); };
         bool hide = pv.station >= o.inner_hide_s0 && pv.station <= o.inner_hide_s1;
-        if (road.wide(pv.station)) {   // 합류 후 2차로: 경계 .78 Y / .26 D / -.26 Y
+        if (road.island()) {   // (R3.1d) 3차로 중앙 차로 갈림: 경계선 = 차량 기준 가장 가까운 좌우 선 (인식기 pick 모사)
+          struct L { std::function<double(double)> d; std::function<bool(double)> ok; bool yellow; };
+          auto isl_on = [&](double st) { return road.isl(st) > 0; }; auto isl_off = [&](double st) { return road.isl(st) <= 0; };
+          std::vector<L> ls{{[](double) { return .78; }, all, true}, {[](double) { return -.78; }, all, true},
+                            {[](double) { return .26; }, isl_off, false}, {[](double) { return -.26; }, isl_off, false},
+                            {[&](double st) { return road.isl(st); }, isl_on, true}, {[&](double st) { return -road.isl(st); }, isl_on, true}};
+          const double sr = pv.station + .6; int li = -1, ri = -1;
+          for (int i = 0; i < int(ls.size()); ++i) { double st = ls[i].ok(sr) ? sr : ls[i].ok(pv.station + .3) ? pv.station + .3 : kNaN;
+            if (!std::isfinite(st)) continue;
+            double y = ls[i].d(st) - pv.lateral;
+            if (y > 0 && (li < 0 || y < ls[li].d(ls[li].ok(sr) ? sr : pv.station + .3) - pv.lateral)) li = i;
+            if (y < 0 && (ri < 0 || y > ls[ri].d(ls[ri].ok(sr) ? sr : pv.station + .3) - pv.lateral)) ri = i; }
+          if (li >= 0) { f.left = line_f(ls[li].d, ls[li].ok); f.left_yellow = ls[li].yellow; }
+          if (ri >= 0) { f.right = line_f(ls[ri].d, ls[ri].ok); f.right_yellow = ls[ri].yellow; }
+          if (li >= 0 && ri >= 0) f.center = line_f([&](double st) { return (ls[li].d(st) + ls[ri].d(st)) / 2; }, [&](double st) { return ls[li].ok(st) && ls[ri].ok(st); });
+          for (int i = 0; i < 4; ++i) { Polyline l = line_f(ls[i].d, ls[i].ok); if (l.size() >= 8) f.observed.push_back({ls[i].yellow ? 'Y' : 'D', l}); }
+          // V 섬 노란선: 꼭짓점(최소 x)에서 두 다리가 이어진 한 선 (실차 인식 출력 형태). 합류부 역 V 는 좌우 별도 선
+          Polyline lv = line_f(ls[4].d, isl_on), rv = line_f(ls[5].d, isl_on);
+          auto fork_part = [&](const Polyline& l) { Polyline o; for (auto& q : l) if (road.proj(pose.to_world(q)).station < road.isl_s0 + road.isl_div + road.isl_par) o.push_back(q); return o; };
+          Polyline lf = fork_part(lv), rf = fork_part(rv);
+          if (lf.size() >= 4 && rf.size() >= 4 && road.proj(pose.to_world(lf.front())).station <= road.isl_s0 + .05) { Polyline v(lf.rbegin(), lf.rend()); v.insert(v.end(), rf.begin(), rf.end()); if (v.size() >= 8) f.observed.push_back({'Y', v}); }
+          else { if (lf.size() >= 8) f.observed.push_back({'Y', lf}); if (rf.size() >= 8) f.observed.push_back({'Y', rf}); }
+          auto merge_part = [&](const Polyline& l) { Polyline o; for (auto& q : l) if (road.proj(pose.to_world(q)).station >= road.isl_s0 + road.isl_div + road.isl_par) o.push_back(q); return o; };
+          for (const Polyline& l : {merge_part(lv), merge_part(rv)}) if (l.size() >= 8) f.observed.push_back({'Y', l});
+        } else if (road.wide(pv.station)) {   // 합류 후 2차로: 경계 .78 Y / .26 D / -.26 Y
           f.center = line(ego); f.left = line(ego + .26); f.right = line(ego - .26);
           for (double d : {.78, .26, -.26}) { Polyline l = line(d); bool dash = d == .26;
             if (l.size() >= 8 && !hide) f.observed.push_back({dash ? 'D' : 'Y', l}); }
@@ -157,7 +197,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
           auto tf = [&](Polyline& l) { for (auto& q : l) { double x = q.x - .9, y = q.y; q = {.9 + c * x - sn * y + o.lane_jitter * N01(nrng), sn * x + c * y + dy + o.lane_jitter * N01(nrng)}; } };
           tf(f.center); tf(f.left); tf(f.right); for (auto& ob : f.observed) tf(ob.xy);
         }
-        if (o.fork_s > 0 && pv.station < o.fork_s) { Vec2 q = pose.to_local(road.at(o.fork_s, road.branch() ? 0. : ego)); if (q.x >= .45 && q.x <= 1.8) f.fork_x = q.x; }
+        if (o.fork_s > 0 && pv.station < o.fork_s) { Vec2 q = pose.to_local(road.at(o.fork_s, road.branch() || road.island() ? 0. : ego)); if (q.x >= .45 && q.x <= 1.8) f.fork_x = q.x; }
         if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s, ego)); if (q.x >= .45 && q.x <= 1.8) { static std::mt19937 rng(7); std::normal_distribution<double> n(0, .01); f.stop_line_x = q.x + n(rng); } }
         if (f.center.size() >= 8 || f.has_left || f.has_right) lanes.push_back({t + o.lane_latency, f});   // 중심선이 끊겨도(V 꼭짓점) 경계선 관측이면 게시
       }
@@ -215,7 +255,9 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     for (auto& b : boxes) { double c = body_clear(pose, b); M.min_clear = std::min(M.min_clear, c); if (c <= 0) M.collided = true; }
     Projection pr = road.proj({pose.x, pose.y});
     double bd = kInf; for (double l : road.lanes_at(pr.station)) bd = std::min(bd, std::abs(pr.lateral - l));
-    if (road.wide(pr.station)) { if (pr.lateral + .09 > .78 + .02 || pr.lateral - .09 < -.26 - .02) M.offroad = true; }
+    if (road.island()) { const double wi = road.isl(pr.station);   // (R3.1d) 외곽 / V 섬 침범
+      if (std::abs(pr.lateral) + .09 > road.edge + .02 || (wi > 0 && std::abs(pr.lateral) - .09 < wi - .02)) M.offroad = true; }
+    else if (road.wide(pr.station)) { if (pr.lateral + .09 > .78 + .02 || pr.lateral - .09 < -.26 - .02) M.offroad = true; }
     else if (road.branch()) { double off = road.br_off(pr.station); bd = std::min({std::abs(pr.lateral), std::abs(pr.lateral - off), std::abs(pr.lateral + off)});
       if (std::abs(pr.lateral) + .09 > off + .26 + .02 || (off >= .26 && std::abs(pr.lateral) - .09 < off - .26 - .02)) M.offroad = true; }   // 바깥 경계 / V 안쪽
     else if (std::abs(pr.lateral) + .09 > road.edge + .02) M.offroad = true;

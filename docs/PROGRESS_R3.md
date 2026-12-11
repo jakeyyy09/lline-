@@ -70,3 +70,10 @@
 - 사용자 지시: A·B안 함께. CorridorPlanner·도로 모델·코너·안전·다른 미션 유지, 실차 기록 223520 기반 검증, 증분 업데이트 스크립트 반영. LiDAR 유효시간 연장·배치 암기 금지
 - 변경: CamObstacleTracker(신규), drive_core 가상 점 병합, CorridorPlanner pref_lane 인자, CorridorPath 복귀 재계획, ObstacleMission 원래 차로 기억·통과 판정, 파라미터 20개 [가정]
 - 결과: docs/results/R3_1c_fix.txt. ctest 11/11. 223520 재생은 여전히 정지(더 이른 무충돌 정지 판정). 실차 폐루프·Jetson 미검증
+
+## R3.1d 장애물 확인 정합(A안) + 갈림길 인식·경로 분리(B안) + 분기 경로·합류부 (R3.1b 기반)
+
+- 사용자 지시: R3.1c 코드 제외, R3.1b 기반. LiDAR 점 제외·안전 기준 완화 금지, 기존 회피·코너 알고리즘 유지, lidar_x 0.213, 증분 업데이트 반영
+- 변경: 카메라 매칭 군집 기준 장애물 확인(obstacle_blocking), 분기 경로 생성 후 기존 충돌 검사로 진입 판정, 점선쌍 사이 V 꼭짓점 예외,
+  V 다리·외곽선 기반 분기 기준선(pair_center / 26 cm offset) + hermite_bridge 연결, 섬 노란선이 보이는 동안 BRANCH 유지·BRANCH 중 코너 추적 미누적
+- 결과: docs/results/R3_1d_work.txt (1~5단계). ctest 10/10, 실차 기록 003813 재생에서 52.80 s B 분기 진입(기둥 이격 약 .46 m). 실차 폐루프·Jetson 미검증

@@ -1,0 +1,72 @@
+// R3.1 결함 시험: 실제 추종 경로 기준 장애물 막힘 판정 (실차 기록 run80_20261211_202026 재현 조건의 단순화). 합성 입력, 모터 미사용.
+//  - 실차: 우코너 원호 추종 중 원호 위 장애물(약 1.6 m)을 차선 모델 중심선 기준 판정(lane_blocked)이 놓침
+//    (코너 출구 확폭부에서 중심선이 실제 진행 방향과 다름) -> 0.85 m 에서 늦게 진입, 17.8° 미정렬로 회피 경로 없음
+//  - 수정: 코너 원호 추종 중 추종 경로 기준 점유(path_blocked) 추가 (DriveCore: 원호 추종 중에만 판정).
+//    path_blocked 만이면 회피 경로가 계획될 때만 장애물 미션 진입, 아니면 감속(v_block) + 기존 추종 유지 (근접 정지는 SafetySupervisor)
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include "tt02_core/missions.hpp"
+using namespace tt02;
+
+static int fails = 0;
+static void check(const char* name, bool ok, const char* detail = "") { std::printf("%-52s %s %s\n", name, ok ? "PASS" : "FAIL", detail); fails += !ok; }
+static Polyline box_pts(double cx, double cy, double h = .075) {
+  Polyline p; for (double t = -h; t <= h + 1e-9; t += .01) { p.push_back({cx - h, cy + t}); p.push_back({cx + h, cy + t}); p.push_back({cx + t, cy - h}); p.push_back({cx + t, cy + h}); } return p;
+}
+static Polyline right_arc(double R, double ang) {   // 원점·+x 방향 출발 우회전 원호 (후방 .2 m 직선 포함)
+  Polyline p; for (double x = -.2; x < 0; x += .025) p.push_back({x, 0});
+  for (double a = 0; a <= ang + 1e-9; a += .02) p.push_back({R * std::sin(a), -R * (1 - std::cos(a))}); return p;
+}
+static Vec2 arc_at(double R, double s) { double a = s / R; return {R * std::sin(a), -R * (1 - std::cos(a))}; }
+static RoadFrame straight_road(double y0 = 0, double yaw = 0) {   // 차량좌표 직선 도로 (중심선이 (0,y0) 를 지나고 방향 yaw), 3차로
+  RoadFrame r; for (double u = -.6; u <= 3.5; u += .05) r.center.push_back({u * std::cos(yaw), y0 + u * std::sin(yaw)});
+  r.lanes = {0., .52, -.52}; r.d_left = .78; r.d_right = -.78; return r;
+}
+
+int main() {
+  const double R = 1.25, bh = .15, bw = .20;   // 실차 원호 반경(k .8) / 막힘 판정 기본값 blocked_ahead 1.6, blocked_half .20
+  // ---------- 1. 판정 함수 ----------
+  {
+    Polyline arc = right_arc(R, 1.4);   // 원호 길이 1.75 m
+    Vec2 q = arc_at(R, 1.35); Polyline pts = box_pts(q.x, q.y, .05);
+    RoadFrame lane = straight_road(.0, .35);   // 차선 모델 중심선: 차량 기준 약 20° 좌향 (실차 확폭부 중심선 오차 근사)
+    double s_lane, s_path;
+    bool lb = CorridorPlanner::lane_blocked(lane, pts, 0., 1.6, bw, &s_lane), pb = CorridorPlanner::path_blocked(arc, pts, 1.6, bw, &s_path);
+    char buf[160]; std::snprintf(buf, sizeof buf, "lane=%d path=%d s_path=%.2f (기준: 차선 기준은 놓치고 원호 기준은 1.30 m 부근 검출)", lb, pb, s_path);
+    check("P1_obstacle_on_arc_missed_by_lane_center_detected", !lb && pb && s_path > 1.2 && s_path < 1.4, buf);
+    Vec2 n{q.x + .30 * std::sin(1.35 / R), q.y + .30 * std::cos(1.35 / R)};   // 원호 법선 방향 .30 m (차체 반폭 .09 + .20 밖)
+    Polyline side = box_pts(n.x, n.y, .02);
+    check("P2_point_beside_arc_beyond_half_width_ignored", !CorridorPlanner::path_blocked(arc, side, 1.6, bw));
+    Vec2 far = arc_at(R, 1.70); Polyline fp = box_pts(far.x, far.y, .02);
+    check("P3_point_beyond_blocked_ahead_ignored", !CorridorPlanner::path_blocked(arc, fp, 1.6, bw));
+    Polyline shortp = right_arc(R, .6);   // 원호 .75 m: 끝 밖 연장선 위 점은 경로 점유 아님
+    Vec2 e = arc_at(R, .75); Polyline ext = box_pts(e.x + .5 * std::cos(.6), e.y - .5 * std::sin(.6), .02);
+    check("P4_point_on_extension_beyond_path_end_ignored", !CorridorPlanner::path_blocked(shortp, ext, 1.6, bw));
+  }
+  // ---------- 2. 장애물 미션 진입 ----------
+  DriveConfig cfg;
+  auto run = [&](const char* name, bool lane_blk, bool path_blk, bool confirm, double road_yaw, double road_y0, bool exp_trigger, const char* exp_cap) {
+    ObstacleMission ob(cfg); MissionBoard b(cfg.mission); PlanTelemetry tel; b.tel = &tel;
+    Polyline pts = box_pts(1.4, 0., .075);
+    LocalRoad road; road.ok = true; road.frame = straight_road(road_y0, road_yaw); road.blocked = lane_blk; road.path_blocked = path_blk; road.path_block_s = 1.3;
+    PlanContext c; c.t = 2.0; c.odo = 5; c.speed = .25; c.pts = &pts; c.road = &road;
+    if (confirm) { b.obstacle_matched = 1; ob.observe(c, b); }
+    bool tr = ob.trigger(c, b);
+    MissionPlan p; p.v_cap = cfg.mission.v_cruise; p.cap_source = "cruise"; ob.advise_idle(c, b, p);
+    char buf[200]; std::snprintf(buf, sizeof buf, "trigger=%d cap=%s v=%.2f probe=%s", tr, p.cap_source.c_str(), p.v_cap, tel.avoid_reason.c_str());
+    check(name, tr == exp_trigger && (!exp_cap || (p.cap_source == exp_cap && (!std::strcmp(exp_cap, "cruise") || p.v_cap <= cfg.mission.v_block + 1e-9))), buf);
+  };
+  // 정렬된 도로 + 추종 경로만 막힘 + 카메라 확인: 회피 경로 계획 가능 -> 진입
+  run("M1_path_only_blocked_plan_ok_enters", false, true, true, 0., 0., true, nullptr);
+  // 차량이 도로 모델 밖(실차 코너 도중 vehicle_outside_corridor 근사): 진입 대신 감속 + 기존 추종 유지
+  run("M2_path_only_blocked_no_plan_slows_not_enter", false, true, true, 0., 1.0, false, "path_blocked_no_plan");
+  // 차로 기준 막힘은 기존과 동일: 계획 가능 여부와 무관하게 즉시 진입 (정지·재계획은 미션이 처리)
+  run("M3_lane_blocked_enters_as_before", true, false, true, 0., 1.0, true, nullptr);
+  // 카메라 미확인: 진입 없음, 확인 전 감속
+  run("M4_path_blocked_unconfirmed_slows", false, true, false, 0., 0., false, "lane_blocked_unconfirmed");
+  // 막힘 없음: 진입·감속 없음
+  run("M5_no_block_no_action", false, false, true, 0., 0., false, "cruise");
+  std::printf("fails=%d\n", fails);
+  return fails ? 1 : 0;
+}

@@ -82,6 +82,11 @@ struct PlanTelemetry {
   double stop_odo = kNaN; uint32_t lane_seq = 0, path_seq = 0;
   Polyline path;                      // 확정 경로 (현재 차량좌표, .10 m 간격, 최대 40점) - 기록·표시용
   int cone_n = 0, cone_passed = 0; double cone_width = kNaN;   // 라바콘: 확정 콘 수(전방), 통과 수, 통로폭
+  // (R3.1) 사후 분석용 수치: 막힘 판정, 도로 모델 대비 차량 자세, 경로 거부 사유
+  bool path_blocked = false; double block_s = kNaN, path_block_s = kNaN;
+  double road_dl = kNaN, road_dr = kNaN, veh_d = kNaN, veh_h = kNaN;   // 도로 모델 경계 [m], 차량 횡위치 [m]·방향 [rad] (차로 중심선 기준, +좌)
+  const char* arb_reject = "";        // 신규 경로 거부 검사: verify(미션 안전·경계) / track(추종 가능성)
+  double arb_dev = kNaN;              // 추종 가능성 rollout 최대 이탈 증가 [m]
 };
 
 // ---------------- 공통 도로 모델 (LocalRoadModel) ----------------
@@ -89,7 +94,9 @@ struct PlanTelemetry {
 struct LocalRoad {
   RoadFrame frame; bool ok = false;
   double lane_d = 0;                  // 자차가 속한 차로 중심 횡위치 (frame.center 기준)
-  bool blocked = false;               // 자차 차로 전방 점유 (LiDAR)
+  bool blocked = false;               // 자차 차로 전방 점유 (LiDAR, 차선 모델 차로 중심 기준)
+  bool path_blocked = false;          // 실제 추종 중인 코너 원호 경로 전방 점유 (LiDAR) (R3.1: 원호 위 장애물 조기 판정)
+  double block_s = kNaN, path_block_s = kNaN;   // 첫 점유 위치 [m] (차로 기준 / 추종 경로 기준)
   static LocalRoad build(const LaneFrame* last, const Pose2& P, double odo, double now, const Polyline& pts, const DriveConfig& c);
 };
 

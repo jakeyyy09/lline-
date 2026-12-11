@@ -26,6 +26,20 @@ bool CorridorPlanner::lane_blocked(const RoadFrame& road, const Polyline& pts, d
   return std::isfinite(sf);
 }
 
+bool CorridorPlanner::path_blocked(const Polyline& path, const Polyline& pts, double s_ahead, double half_w, double* s_first) {
+  double sf = kInf;
+  if (path.size() >= 2) {
+    const double s0 = project(path, {0, 0}).station;
+    for (auto& p : pts) {
+      Projection q = project(path, p);   // distance: 경로선(양 끝 포함)까지 최단거리 -> 경로 끝 밖 연장 판정 없음
+      double s = q.station - s0;
+      if (s > .05 && s < s_ahead && q.distance <= half_w) sf = std::min(sf, s);
+    }
+  }
+  if (s_first) *s_first = sf;
+  return std::isfinite(sf);
+}
+
 bool CorridorPlanner::verify(const RoadFrame& road, const Polyline& path, const Polyline& pts, double k0, double speed, double dist,
                              double* min_clear, std::string* why) const {
   Reference ref;

@@ -23,9 +23,10 @@ int main(int argc, char** argv) {
   f.left_yellow = std::stoi(row[ix["left_yellow"]]); f.right_yellow = std::stoi(row[ix["right_yellow"]]);
   std::istringstream ob(row[ix["observed"]]); std::string seg;
   while (std::getline(ob, seg, '|')) { auto v = nums(seg); if (v.empty()) continue; ObservedLine o; o.kind = v[0] == 1 ? 'Y' : 'D'; for (size_t i = 1; i + 1 < v.size(); i += 2) o.xy.push_back({v[i], v[i + 1]}); f.observed.push_back(o); }
-  std::ifstream sf(dir + "/scan.csv"); std::getline(sf, l); std::vector<std::string> srow;
+  std::ifstream sf(dir + "/scan.csv"); std::getline(sf, l); auto SH = split_csv(l); int ri = 0; for (size_t i = 0; i < SH.size(); ++i) if (SH[i] == "ranges") ri = int(i);
+  std::vector<std::string> srow;
   while (std::getline(sf, l)) { auto r = split_csv(l); if (std::stod(r[0]) >= T) { srow = r; break; } }
-  auto rs = nums(srow[4]); std::vector<float> rf(rs.begin(), rs.end());
+  auto rs = nums(srow[ri]); std::vector<float> rf(rs.begin(), rs.end());
   LidarConfig lc; Footprint fp; fp.front = .31; fp.rear = .08; fp.half = .09; ScanFrame sc;
   convert_scan(lc, fp, rf.data(), int(rf.size()), std::stod(srow[2]), std::stod(srow[3]), sc);
   DriveConfig c; c.fp = fp; c.lane_width = .52;

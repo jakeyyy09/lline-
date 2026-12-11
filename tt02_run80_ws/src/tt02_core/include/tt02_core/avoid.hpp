@@ -51,6 +51,8 @@ class CorridorPlanner {
   // 현재 차로 전방 점유 여부 (회피 필요 판단)
   static bool lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead, double half_w,
                            double* s_first = nullptr);
+  // 실제 추종 중인 경로(현재 차량좌표) 전방 점유: 경로 위 거리 .05~s_ahead, 경로선까지 최단거리 <= half_w (R3.1)
+  static bool path_blocked(const Polyline& path, const Polyline& pts, double s_ahead, double half_w, double* s_first = nullptr);
   // 경로 검증: 실제 추종 rollout + 점유 + 도로 경계
   bool verify(const RoadFrame& road, const Polyline& path, const Polyline& pts, double k0, double speed, double dist,
               double* min_clear, std::string* why) const;

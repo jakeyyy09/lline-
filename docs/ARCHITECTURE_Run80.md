@@ -1,6 +1,6 @@
 # TT-02 Run80 아키텍처·결과 보고
 
-- 작성일: 2026-12-10 (R2 개정: 2026-12-11, 외부 검토 1~8항 반영 / R3 개정: 2026-12-11, 독립 검토 1~7항 반영)
+- 작성일: 2026-12-10 (R2 개정: 2026-12-11, 외부 검토 1~8항 반영 / R3 개정: 2026-12-11, 독립 검토 1~7항 반영 / R3.1 개정: 2026-12-11, 실차 기록 반영)
 - 대상: Run78A → Run80 공통 플랫폼 리팩터링
 - R2 단계별 상세: `docs/PROGRESS_R2.md`, `docs/results/R2_A~E_*.txt`
 - R3 상세: `docs/PROGRESS_R3.md`, `docs/results/R3_fixes.txt`, `R3_final_regression.txt`, `R3_pre_*_6391abc.txt`
@@ -23,6 +23,20 @@
 | F 설치·로그 | ROS_DOMAIN_ID=77, start/stop alias 충돌 방지(run80_start/run80_stop 병행), `colcon --base-paths src`, `status80`(준비 상태·dry_run), start/stop 수락·거부 사유 표시, DriveState path_x/y·drive.csv 기록, 실행 파라미터 사본 로그 보존 | lane_straight 경로 게시 0 → 386틱 |
 
 - 모든 시험은 x86 합성 시뮬레이션이며 주행 성공을 의미하지 않습니다. ROS2·Jetson·CUDA·TensorRT·실차는 [미검증]입니다(§9.3).
+
+## R3.1 개정 요약 (실차 기록 run80_20261211_202026, 코너 출구 장애물)
+
+| 항목 | 내용 |
+|---|---|
+| 문제 [기록] | 우코너 원호 추종 중 원호 위 장애물을 차선 모델 중심선 기준 막힘 판정이 놓침(확폭부 중심선 방향 오차) → 0.85 m에서 늦게 진입, 17.8° 미정렬로 회피 경로 없음, 정지 |
+| 수정 | 코너 원호 추종 중에만 추종 경로 기준 막힘(`path_blocked`) 추가. 원호 기준만 막히면 회피 경로가 계획될 때만 진입, 불가 시 0.25 m/s 감속 + 원호 유지(근접 정지는 기존 안전 검사) |
+| 기록 | drive.csv: path_blocked, block_s, path_block_s, road_dl/dr, veh_d/h, arb_reject, arb_dev, avoid_reason `probe:<사유>`. scan.csv: range_min/max |
+| 검증 | test_path_block 9항목 [합성], 기존 회귀 결과 R3와 동일, 실차 기록 개루프 재생: 085.12 s 감지·감속 → 086.72 s 회피 진입 [재생]. 실차 폐루프 [미검증] |
+| 도구 | `tools/replay/replay80` 기록 재생(노드와 같은 설정 로더), `plan_probe` 정지 시점 계획 재현. 설치 시 `~/tt02_run80_ws/tools/replay/`에 빌드 |
+
+- 변경하지 않은 것: CorridorPlanner, 차선 생성, 코너 안쪽선 추종, 횡단보도, SafetySupervisor, PathArbiter 규칙, 실행 명령(run80/start/stop/status80/log80).
+- BEV·LiDAR 영상 녹화는 복원하지 않았습니다. 시각화는 주행 후 기록으로 재구성합니다.
+- 상세: `docs/results/R3_1_fix.txt`, `R3_1_final_regression.txt`, `R3_real_run_20261211_202026.txt`
 
 ## R3 개정 요약 (독립 검토 1~7항, 공통 플랫폼 마무리)
 

@@ -147,6 +147,16 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   PlanContext ctx; ctx.t = now; ctx.odo = m.odo; ctx.speed = m.speed; ctx.k = m.k_applied; ctx.pose = P;
   ctx.new_lane = new_lane ? &*last_lane_ : nullptr; ctx.last_lane = last_lane_ ? &*last_lane_ : nullptr; ctx.new_signs = new_signs ? &*in.signs : nullptr;
   ActivePath cur; { std::lock_guard<std::mutex> l(out_mu_); cur = active_; }
+  // (R3.1) 실제 추종 경로 기준 막힘: 코너 원호 추종 중에는 차선 모델 중심선(코너 출구 확폭부 등)이 실제 진행 경로와 달라
+  // 원호 위 장애물을 차로 기준 판정이 놓칠 수 있음 (실차 run80_20261211_202026). 원호 추종 중에만 적용
+  // (차선 경로는 같은 차선 프레임에서 생성되어 차로 기준 판정과 같은 대상 -> 적용하지 않음, 기존 직선 동작 유지)
+  if (cur.world.size() > 1 && cur.source == PathSource::Arc)
+    road.path_blocked = CorridorPlanner::path_blocked(to_local(P, cur.world), pts, c_.blocked_ahead, c_.blocked_half, &road.path_block_s);
+  tel.path_blocked = road.path_blocked; tel.block_s = road.block_s; tel.path_block_s = road.path_block_s;
+  if (road.frame.center.size() > 1) {
+    Projection pv = project(road.frame.center, {0, 0});
+    tel.road_dl = road.frame.d_left; tel.road_dr = road.frame.d_right; tel.veh_d = pv.lateral; tel.veh_h = wrap(-pv.heading);
+  }
   ctx.scan = scan; ctx.pts = &pts; ctx.road = &road; ctx.hist = &hist_; ctx.last_path = last_path_; ctx.active = &cur;
   missions_.perceive(ctx, tel);
   MissionPlan plan;
@@ -157,6 +167,7 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   PathMission* prov = armed ? missions_.provider(plan.path) : nullptr;
   std::optional<ActivePath> cand; if (prov) cand = prov->propose(ctx, plan, tel);
   ArbiterResult ar = arbiter_.decide(ctx, plan, cur, cand, prov);
+  tel.arb_reject = ar.reject; tel.arb_dev = ar.dev;
   ActivePath next = ar.next; bool path_ok = ar.ok;
   if (!armed) { next = ActivePath{}; path_ok = false; }
   else if (!path_ok) { next = ActivePath{}; plan.v_cap = 0; plan.cap_source = road.ok ? "path_lost" : "road_stale"; }

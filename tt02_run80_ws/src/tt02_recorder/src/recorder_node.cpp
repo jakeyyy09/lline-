@@ -38,7 +38,7 @@ class Recorder : public rclcpp::Node {
     std::string pf = declare_parameter<std::string>("params_file", "");
     if (!pf.empty()) { std::error_code ec; fs::copy_file(pf, dir_ / "run80.yaml", fs::copy_options::overwrite_existing, ec);
       if (ec) RCLCPP_WARN(get_logger(), "params snapshot failed: %s", ec.message().c_str()); }
-    header("drive", "t,odo,started,ready,dry_run,path_mode,speed_mode,stop_mode,path_source,path_arbiter,cap_source,v_cap,plan_ms,corner_dir,corner_status,lane_blocked,path_ok,stop_odo,lane_seq,path_seq,cone_n,cone_passed,cone_width,avoid_reason,reason,info,path_x,path_y");
+    header("drive", "t,odo,started,ready,dry_run,path_mode,speed_mode,stop_mode,path_source,path_arbiter,cap_source,v_cap,plan_ms,corner_dir,corner_status,lane_blocked,path_ok,stop_odo,lane_seq,path_seq,cone_n,cone_passed,cone_width,path_blocked,block_s,path_block_s,road_dl,road_dr,veh_d,veh_h,arb_reject,arb_dev,avoid_reason,reason,info,path_x,path_y");
     header("control", "t,v_target,v_allow,speed,k_cmd,stop_rem,scan_age,pose_age,s_free,throttle_us,steer_us,brake,speed_source,safety_reason,control_ms,"
                       "thr_pub_t,gen,path_seq,scan_stamp,motion_stamp,steer_pub_t,steer_pub_us,steer_path_seq,steer_motion_stamp,"
                       "motion_stale,clock_reset,scan_stale,scan_no_pose,scan_wait_timeout,scan_replaced,"
@@ -47,12 +47,13 @@ class Recorder : public rclcpp::Node {
     header("signs", "t_rx,stamp,seq,infer_ms,capture_age_ms,cls,conf,x,y");
     header("motion", "t_rx,stamp,seq,odo,x,y,h,applied_k,speed,ok");
     header("cmd", "t_rx,topic,us");
-    if (record_scan_) header("scan", "t_rx,stamp,angle_min,angle_inc,ranges");
+    if (record_scan_) header("scan", "t_rx,stamp,angle_min,angle_inc,range_min,range_max,ranges");
     auto qos = rclcpp::QoS(50);
     s1_ = create_subscription<tt02_msgs::msg::DriveState>("/run80/drive_state", qos, [this](tt02_msgs::msg::DriveState::ConstSharedPtr m) {
       std::ostringstream o; o.precision(4); o << std::fixed << ts(m->header.stamp) << ',' << m->odo << ',' << m->started << ',' << q(m->ready) << ',' << m->dry_run << ',' << m->path_mode << ',' << m->speed_mode << ',' << m->stop_mode << ','
         << m->path_source << ',' << m->path_arbiter << ',' << m->cap_source << ',' << m->v_cap << ',' << m->plan_ms << ',' << int(m->corner_dir) << ',' << q(m->corner_status) << ',' << m->lane_blocked << ',' << m->path_ok << ','
-        << m->stop_odo << ',' << m->lane_seq << ',' << m->path_seq << ',' << m->cone_n << ',' << m->cone_passed << ',' << m->cone_width << ',' << q(m->avoid_reason) << ',' << q(m->reason) << ',' << q(m->info) << ',' << join(m->path_x) << ',' << join(m->path_y); push("drive", o.str()); });
+        << m->stop_odo << ',' << m->lane_seq << ',' << m->path_seq << ',' << m->cone_n << ',' << m->cone_passed << ',' << m->cone_width << ','
+        << m->path_blocked << ',' << m->block_s << ',' << m->path_block_s << ',' << m->road_dl << ',' << m->road_dr << ',' << m->veh_d << ',' << m->veh_h << ',' << q(m->arb_reject) << ',' << m->arb_dev << ',' << q(m->avoid_reason) << ',' << q(m->reason) << ',' << q(m->info) << ',' << join(m->path_x) << ',' << join(m->path_y); push("drive", o.str()); });
     s2_ = create_subscription<tt02_msgs::msg::ControlState>("/run80/control_state", qos, [this](tt02_msgs::msg::ControlState::ConstSharedPtr m) {
       std::ostringstream o; o.precision(4); o << std::fixed << ts(m->header.stamp) << ',' << m->v_target << ',' << m->v_allow << ',' << m->speed << ',' << m->k_cmd << ',' << m->stop_rem << ','
         << m->scan_age << ',' << m->pose_age << ',' << m->s_free << ',' << m->throttle_us << ',' << m->steer_us << ',' << m->brake << ',' << m->speed_source << ',' << q(m->safety_reason) << ',' << m->control_ms;
@@ -81,7 +82,7 @@ class Recorder : public rclcpp::Node {
     s6_ = create_subscription<std_msgs::msg::Int32>("/cmd/steer_us", qos, [this](std_msgs::msg::Int32::ConstSharedPtr m) { cmd("steer", m->data); });
     s7_ = create_subscription<std_msgs::msg::Int32>("/cmd/throttle_us", qos, [this](std_msgs::msg::Int32::ConstSharedPtr m) { cmd("throttle", m->data); });
     if (record_scan_) s8_ = create_subscription<sensor_msgs::msg::LaserScan>("/scan", rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::LaserScan::ConstSharedPtr m) {
-      std::ostringstream o; o.precision(4); o << std::fixed << now_s() << ',' << ts(m->header.stamp) << ',' << m->angle_min << ',' << m->angle_increment << ',' << join(m->ranges); push("scan", o.str()); });
+      std::ostringstream o; o.precision(4); o << std::fixed << now_s() << ',' << ts(m->header.stamp) << ',' << m->angle_min << ',' << m->angle_increment << ',' << m->range_min << ',' << m->range_max << ',' << join(m->ranges); push("scan", o.str()); });
     if (record_raw_) s9_ = create_subscription<sensor_msgs::msg::CompressedImage>("/run80/camera/jpeg", rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::CompressedImage::ConstSharedPtr m) {
       char name[64]; std::snprintf(name, sizeof name, "raw/%.3f.jpg", ts(m->header.stamp)); push_blob(name, m->data); });
     writer_ = std::thread([this] { loop(); });

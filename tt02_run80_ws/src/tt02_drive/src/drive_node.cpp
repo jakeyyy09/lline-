@@ -150,6 +150,8 @@ class DriveNode : public rclcpp::Node {
     s.v_cap = float(p.v_cap); s.plan_ms = float(p.ms); s.corner_dir = int8_t(p.corner_dir); s.lane_blocked = p.lane_blocked; s.path_ok = p.path_ok; s.started = core_->started();
     s.ready = core_->readiness(t); if (s.ready.empty()) s.ready = "ready"; s.dry_run = dry_run_;
     s.stop_odo = p.stop_odo; s.lane_seq = p.lane_seq; s.path_seq = p.path_seq; s.cone_n = p.cone_n; s.cone_passed = p.cone_passed; s.cone_width = float(p.cone_width); s.odo = last_odo_.load();
+    s.path_blocked = p.path_blocked; s.block_s = float(p.block_s); s.path_block_s = float(p.path_block_s); s.road_dl = float(p.road_dl); s.road_dr = float(p.road_dr);
+    s.veh_d = float(p.veh_d); s.veh_h = float(p.veh_h); s.arb_reject = p.arb_reject; s.arb_dev = float(p.arb_dev);
     for (auto& q : p.path) { s.path_x.push_back(float(q.x)); s.path_y.push_back(float(q.y)); }
     pub_state_->publish(std::move(s));
   }

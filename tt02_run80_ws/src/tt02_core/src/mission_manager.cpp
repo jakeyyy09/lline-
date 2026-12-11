@@ -50,7 +50,7 @@ LocalRoad LocalRoad::build(const LaneFrame* last, const Pose2& P, double odo, do
   if (r.frame.center.size() > 1) {
     Projection pv = project(r.frame.center, {0, 0}); double bd = kInf;
     for (double l : r.frame.lanes) if (std::abs(l - pv.lateral) < bd) { bd = std::abs(l - pv.lateral); r.lane_d = l; }
-    r.blocked = CorridorPlanner::lane_blocked(r.frame, pts, r.lane_d, c.blocked_ahead, c.blocked_half);
+    r.blocked = CorridorPlanner::lane_blocked(r.frame, pts, r.lane_d, c.blocked_ahead, c.blocked_half, &r.block_s);
   }
   return r;
 }

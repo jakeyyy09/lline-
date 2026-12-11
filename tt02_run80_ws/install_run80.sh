@@ -64,6 +64,8 @@ cp -a "$SRC_WS/MANIFEST.sha256" "$WS/" 2>/dev/null
 mkdir -p "$WS/tools" && cp -a "$SRC_ROOT/tools/install" "$WS/tools/" || die "tools 복사 실패"
 mkdir -p "$WS/tools/analysis" && cp -p "$SRC_ROOT/tools/analysis/self_filter_check.py" "$WS/tools/analysis/" \
   || echo "경고: self_filter_check.py 복사 실패 (주행과 무관한 오프라인 분석 도구)"
+mkdir -p "$WS/tools/replay" && cp -p "$SRC_ROOT/tools/replay/replay80.cpp" "$SRC_ROOT/tools/replay/build_replay.sh" "$SRC_ROOT/tools/replay/plan_probe.cpp" "$WS/tools/replay/" \
+  || echo "경고: 기록 재생 도구 복사 실패 (주행과 무관한 오프라인 분석 도구)"
 
 # ------------------------------------------------------------------ 3. 모델·캘리브레이션
 step 3 "YOLO 엔진·BEV 캘리브레이션"
@@ -92,6 +94,8 @@ CB="$WS/build_core_check"; rm -rf "$CB"
 cmake -S "$WS/src/tt02_core" -B "$CB" -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=ON >/dev/null || die "코어 cmake 실패"
 cmake --build "$CB" -j"$JOBS" || die "코어 빌드 실패"
 ( cd "$CB" && ctest --output-on-failure ) || die "코어 단위시험 실패"
+bash "$WS/tools/replay/build_replay.sh" "$CB" "$WS/tools/replay" >/dev/null 2>&1 \
+  && echo "기록 재생 도구: $WS/tools/replay/replay80 <log80 폴더>" || echo "경고: 기록 재생 도구 빌드 실패 (주행과 무관)"
 
 # ------------------------------------------------------------------ 5. ROS2 빌드
 step 5 "ROS2 colcon 빌드"

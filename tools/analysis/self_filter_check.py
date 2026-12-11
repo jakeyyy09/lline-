@@ -117,6 +117,8 @@ def main():
             i_st, i_a0, i_da, i_r = hdr.index('stamp'), hdr.index('angle_min'), hdr.index('angle_inc'), hdr.index('ranges')
         except ValueError:
             sys.exit('scan.csv 헤더 불일치: %s' % hdr)
+        i_rmin = hdr.index('range_min') if 'range_min' in hdr else None   # R3.1 이후 기록: 센서 게시 측정범위 (노드와 같은 유효 판정)
+        i_rmax = hdr.index('range_max') if 'range_max' in hdr else None
         for row in rd:
             if len(row) <= i_r:
                 continue
@@ -125,6 +127,12 @@ def main():
                 rs = [float(x) for x in row[i_r].split()]
             except ValueError:
                 continue
+            lo, hi = rmin, rmax
+            try:
+                if i_rmin is not None and math.isfinite(float(row[i_rmin])): lo = max(rmin, float(row[i_rmin]))
+                if i_rmax is not None and float(row[i_rmax]) > lo: hi = float(row[i_rmax])
+            except ValueError:
+                pass
             n_fr += 1
             v = speed_at(st, sp, t)
             mov = v is not None and abs(v) >= a.moving
@@ -133,7 +141,7 @@ def main():
             else: n_stop += 1
             ni = nb = 0; seen = set()
             for i, r in enumerate(rs):
-                if not math.isfinite(r) or r < rmin or r > rmax:
+                if not math.isfinite(r) or r < lo or r > hi:
                     continue
                 ang = a0 + da * i
                 if f['lidar_inverted']: ang = -ang

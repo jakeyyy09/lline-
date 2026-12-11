@@ -44,3 +44,10 @@
 - 7: branch_then_obstacle_pass(갈림길 합류 후 2차로 구간 장애물, 합성 가정), popup_on_kept_path(응답 .060 s)
 - 2: self_filter_check.py (오프라인, 자동 적용 없음). 설치 스크립트가 ~/tt02_run80_ws/tools/analysis 로 복사
 - 최종 회귀: ctest 9/9, 전 시험 0 FAIL, TSan 2회 0, 노드 모의 컴파일 drive/recorder/perception 경고 0(hw 모의 헤더 부족으로 미실시, 소스 변경 없음), 파라미터 대조 mismatch 0
+
+## R3.1 (실차 기록 run80_20261211_202026 문제만 수정) — 완료
+- 사용자 지시: 실제 추종 경로 기준 막힘 판정만 수정. CorridorPlanner·코너·횡단보도·안전·공통 구조 유지. BEV/LiDAR 영상 녹화 복원 금지. 사후 분석용 수치만 기록
+- 1차안(차선·원호·유지 경로 모두 적용, 진입 즉시): 직선 시나리오 결과 변화(avoid_run78a_like min_clear .236 -> .109 등),
+  실차 재생에서 085.12 s 조기 진입 후 계획 불가 -> 코너 도중 정지. 폐기
+- 최종안: 원호 추종 중에만 판정, 원호 기준만 막힘이면 계획 가능 시 진입·불가 시 감속(v_block)+원호 유지, 진입 직후 종료 보류
+- 결과: docs/results/R3_1_fix.txt, R3_1_final_regression.txt. 도구: tools/replay/replay80.cpp(+build_replay.sh), plan_probe.cpp

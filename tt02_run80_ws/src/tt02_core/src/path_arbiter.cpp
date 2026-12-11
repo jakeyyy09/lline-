@@ -11,13 +11,14 @@ double track_k(const Polyline& local, double v) {   // 현재 자세에서의 �
 }
 // 추종 가능성·조향 전환: 현재 적용 곡률에서 실제 추종 법칙 + 조향 응답 + 운동학 rollout.
 // 경로 이탈이 시작 횡오차 + dev 를 넘지 않아야 함 (곡률 한계 초과·급격한 조향 전환이면 이탈이 커짐)
-bool trackable(const Polyline& local, double v, double k0, double dist, double dev) {
+bool trackable(const Polyline& local, double v, double k0, double dist, double dev, double* worst) {
   Reference r; if (!r.build(local)) return false;
   std::vector<Pose2> poses; const double L = std::min(dist, r.end() - .10);
   if (L < .20 || !rollout(r, nullptr, Pose2{}, k0, v, L, SteerModel{}, poses) || poses.size() < 2) return false;
-  const double e0 = std::abs(project(local, {0, 0}).lateral);
-  for (auto& p : poses) if (std::abs(project(local, {p.x, p.y}).lateral) - e0 > dev) return false;
-  return true;
+  const double e0 = std::abs(project(local, {0, 0}).lateral); double w = 0;
+  for (auto& p : poses) w = std::max(w, std::abs(project(local, {p.x, p.y}).lateral) - e0);
+  if (worst) *worst = w;
+  return w <= dev;
 }
 }  // namespace
 
@@ -30,7 +31,9 @@ ArbiterResult PathArbiter::decide(const PlanContext& c, const MissionPlan& plan,
   auto valid_new = [&](const ActivePath& p) {
     if (p.arc) return true;
     Polyline l = to_local(c.pose, p.world);
-    return (!provider || provider->verify(c, plan, l)) && trackable(l, v, c.k, cfg.track_check_m, cfg.track_dev);
+    if (provider && !provider->verify(c, plan, l)) { r.reject = "verify"; return false; }
+    if (!trackable(l, v, c.k, cfg.track_check_m, cfg.track_dev, &r.dev)) { r.reject = "track"; return false; }
+    return true;
   };
   // 신규 후보가 검증 실패: 기존 경로가 미션 유지 조건을 만족하면 유지, 아니면 경로 없음 (정지)
   auto approve_checked = [&](const ActivePath& p, const char* how) {

@@ -10,7 +10,8 @@
 #include "tt02_core/mission_api.hpp"
 
 namespace tt02 {
-struct ArbiterResult { ActivePath next; bool ok = false; bool approved = false; const char* how = "none"; };
+struct ArbiterResult { ActivePath next; bool ok = false; bool approved = false; const char* how = "none";
+  const char* reject = ""; double dev = kNaN; };   // reject: 신규 경로 거부 검사(verify/track), dev: 추종 rollout 최대 이탈 증가 [m]
 class PathArbiter {
  public:
   ArbiterConfig cfg;

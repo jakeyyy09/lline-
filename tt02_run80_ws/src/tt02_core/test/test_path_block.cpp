@@ -46,10 +46,10 @@ int main() {
   }
   // ---------- 2. 장애물 미션 진입 ----------
   DriveConfig cfg;
-  auto run = [&](const char* name, bool lane_blk, bool path_blk, bool confirm, double road_yaw, double road_y0, bool exp_trigger, const char* exp_cap) {
+  auto run = [&](const char* name, bool lane_blk, bool path_blk, bool confirm, double road_yaw, double road_y0, bool exp_trigger, const char* exp_cap, bool on_arc = true, bool road_ok = true) {
     ObstacleMission ob(cfg); MissionBoard b(cfg.mission); PlanTelemetry tel; b.tel = &tel;
     Polyline pts = box_pts(1.4, 0., .075);
-    LocalRoad road; road.ok = true; road.frame = straight_road(road_y0, road_yaw); road.blocked = lane_blk; road.path_blocked = path_blk; road.path_block_s = 1.3;
+    LocalRoad road; road.ok = road_ok; road.on_arc = on_arc; road.frame = straight_road(road_y0, road_yaw); road.blocked = lane_blk; road.path_blocked = path_blk; road.path_block_s = 1.3;
     PlanContext c; c.t = 2.0; c.odo = 5; c.speed = .25; c.pts = &pts; c.road = &road;
     if (confirm) { b.obstacle_matched = 1; ob.observe(c, b); }
     bool tr = ob.trigger(c, b);
@@ -62,11 +62,32 @@ int main() {
   // 차량이 도로 모델 밖(실차 코너 도중 vehicle_outside_corridor 근사): 진입 대신 감속 + 기존 추종 유지
   run("M2_path_only_blocked_no_plan_slows_not_enter", false, true, true, 0., 1.0, false, "path_blocked_no_plan");
   // 차로 기준 막힘은 기존과 동일: 계획 가능 여부와 무관하게 즉시 진입 (정지·재계획은 미션이 처리)
-  run("M3_lane_blocked_enters_as_before", true, false, true, 0., 1.0, true, nullptr);
+  run("M3_lane_blocked_not_on_arc_enters_as_before", true, false, true, 0., 1.0, true, nullptr, false);
+  // (R3.1b) 원호 추종 중 차로 기준 막힘: 원호 기준 막힘과 같은 규칙 (실차 run80_20261211_212459)
+  run("M6_arc_lane_blocked_plan_ok_enters", true, false, true, 0., 0., true, nullptr);
+  run("M7_arc_lane_blocked_no_plan_slows_not_enter", true, false, true, 0., 1.0, false, "arc_blocked_no_plan");
+  run("M8_arc_lane_and_path_blocked_no_plan_slows", true, true, true, 0., 1.0, false, "arc_blocked_no_plan");
+  run("M9_arc_lane_blocked_road_stale_slows_not_enter", true, false, true, 0., 0., false, "arc_blocked_no_plan", true, false);
   // 카메라 미확인: 진입 없음, 확인 전 감속
   run("M4_path_blocked_unconfirmed_slows", false, true, false, 0., 0., false, "lane_blocked_unconfirmed");
   // 막힘 없음: 진입·감속 없음
   run("M5_no_block_no_action", false, false, true, 0., 0., false, "cruise");
+  // (R3.1b) 막힘 판정 깜빡임: 원호 추종 중 확인된 막힘 뒤 판정이 꺼져도 obstacle_mem_s 동안 감속 유지, 원호 종료 시 해제
+  {
+    ObstacleMission ob(cfg); MissionBoard b(cfg.mission); PlanTelemetry tel; b.tel = &tel;
+    Polyline pts = box_pts(1.4, 0., .075);
+    LocalRoad road; road.ok = true; road.on_arc = true; road.frame = straight_road(1.0, 0.); road.blocked = true; road.block_s = 1.3;
+    PlanContext c; c.odo = 5; c.speed = .25; c.pts = &pts; c.road = &road;
+    auto tick = [&](double t) { c.t = t; ob.observe(c, b); bool tr = ob.trigger(c, b); MissionPlan p; p.v_cap = cfg.mission.v_cruise; p.cap_source = "cruise"; ob.advise_idle(c, b, p); return std::make_pair(tr, p); };
+    b.obstacle_matched = 1; auto r1 = tick(2.0); b.obstacle_matched = 0;
+    road.blocked = false; auto r2 = tick(2.05);
+    auto r3 = tick(2.0 + cfg.mission.obstacle_mem_s + .1);
+    road.on_arc = false; auto r4 = tick(2.10);
+    char buf[200]; std::snprintf(buf, sizeof buf, "blk:%s/%.2f off:%s/%.2f(%s) late:%s arc_end:%s", r1.second.cap_source.c_str(), r1.second.v_cap,
+                                 r2.second.cap_source.c_str(), r2.second.v_cap, tel.avoid_reason.c_str(), r3.second.cap_source.c_str(), r4.second.cap_source.c_str());
+    check("M10_arc_block_flicker_holds_slow_then_releases", !r1.first && !r2.first && r1.second.cap_source == "arc_blocked_no_plan" && r2.second.cap_source == "arc_blocked_no_plan"
+          && r2.second.v_cap <= cfg.mission.v_block + 1e-9 && r3.second.cap_source == "cruise" && r4.second.cap_source == "cruise", buf);
+  }
   std::printf("fails=%d\n", fails);
   return fails ? 1 : 0;
 }

@@ -1,0 +1,46 @@
+R3.1b 수정·검증 기록 (원호 추종 중 장애물 진입 규칙 통일, A안) - 2026-12-11
+==========================================================================
+기준: R3.1 fe8e6ca (사용자 설치본: install_run80.sh 로 R3.1 통합본 설치). 원인 분석: R3_1_real_run_20261211_212459.txt
+
+[소스 변경]
+ tt02_core/include/tt02_core/mission_api.hpp  LocalRoad.on_arc 추가 (현재 확정 경로가 코너 원호 Arc 인지)
+ tt02_core/src/drive_core.cpp                 road.on_arc 설정 (기존 path_blocked 계산 조건과 같은 식), path_blocked 계산은 그대로
+ tt02_core/include/tt02_core/missions.hpp     ObstacleMission::arc_block_t_ 추가
+ tt02_core/src/mission_paths.cpp
+   trigger : 원호 추종 밖 lane_blocked -> 기존과 같이 즉시 진입
+             원호 추종 중 lane_blocked 또는 path_blocked -> CorridorPlanner.plan(기존 함수 그대로) 성공 시에만 진입
+   advise_idle : 원호 추종 중 확인된 막힘 + 회피 경로 없음 -> v_block(0.25 m/s) cap, 원호 유지
+             cap_source: arc_blocked_no_plan (lane_blocked 포함) / path_blocked_no_plan (원호 기준만)
+             avoid_reason: probe:<계획 실패 사유> / probe:hold(판정 꺼짐, 감속 유지 중) / probe:none(도로 모델 무효)
+             막힘 판정 깜빡임 대응: 마지막 확인 후 obstacle_mem_s(기존 파라미터 2.0 s) 동안 감속 유지, 원호 종료 시 해제
+   reset : arc_block_t_ 초기화
+ tt02_core/test/test_path_block.cpp  M3 -> "원호 밖 lane_blocked 기존 동일" 로 명시, M6~M10 추가
+ VERSION R3.1b. 파라미터·메시지·노드·기록 열 변경 없음 (cap_source/avoid_reason 은 기존 열에 새 값)
+ 변경 없음: CorridorPlanner, 코너 추종, 차선 생성, 횡단보도, SafetySupervisor, 다른 미션. B안·C안 미적용
+
+[검증] (x86, 합성·재생. 실차 아님)
+ ctest: 100% tests passed, 0 tests failed out of 10
+ test_path_block: P1~P4, M1~M10 PASS (신규 M6 원호+lane_blocked 계획 가능->진입, M7 계획 불가->감속·미진입,
+   M8 lane+path 막힘 계획 불가->감속, M9 도로 모델 무효->감속·미진입, M10 판정 깜빡임->감속 유지 후 해제)
+ 기존 회귀 (avoid branch corner crosswalk drive g2 keep obstacle safety_core): R3.1 결과와 차이 0줄 (계산 시간 열 제외)
+ TSan test_threads 2회: 경고 0, violations 0
+ 노드 모의 컴파일 drive/recorder/perception: 경고 0 (hw_driver 미실시, 변경 없음). 파라미터 대조 mismatch 0
+
+[실차 기록 재생] replay80 (개루프: 기록 센서 그대로, 판정만 비교)
+ run80_20261211_212459 (이번 정지):
+   기록  47.23 OBSTACLE 진입 -> vehicle_outside_corridor -> 정지 고착
+   R3.1b 47.23 진입 안 함, 원호(arc) 유지, v_cap 0.25, avoid_reason probe:vehicle_outside_corridor / probe:hold
+         기록 끝(52.5)까지 0.25 유지 (판정 1/0 교대에도 0.25 고정)
+   한계: 기록 차량은 실제로 정지했으므로 이후 코너를 마저 돌아 계획이 성공하는지는 재생으로 확인 불가
+ run80_20261211_202026 (1차 실차): R3.1 재생 결과와 동일 (85.12 감속, 86.72 계획 성공 후 진입)
+
+[미검증]
+ - 실차 폐루프: 감속 원호 추종으로 코너를 마친 뒤 회피 계획이 성공해 진입하는지, 진입이 늦으면 안전 정지(0.15 m gap)로 끝날 수 있음
+ - Jetson colcon 빌드, update_run80.sh 의 Jetson 실행
+
+[증분 업데이트 시험] (x86 가짜 HOME, 가짜 colcon - Jetson 아님)
+ 시작 상태: 사용자와 같은 R3.1(fe8e6ca) install_run80.sh 설치본 (VERSION·update_run80.sh 없음)
+ update_run80.sh: 변경 6 / 추가 5 / 유지 88 -> colcon 대상 tt02_core hw perception drive bringup (recorder·msgs 제외)
+   코어 검사 빌드: mission_api.hpp 를 포함하는 파일만 재컴파일(라이브러리 5개 + 시험 9개), ctest 10/10
+   hw_driver/drive/perception 새 실행파일(해시 변경)·libtt02_core.a 재링크 확인, 유지 파일 88개 수정 시각 유지, 엔진·BEV yml·명령 유지
+ --rollback: R3.1 설치 상태와 해시 동일 -> 재업데이트 정상

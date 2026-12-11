@@ -150,7 +150,8 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   // (R3.1) 실제 추종 경로 기준 막힘: 코너 원호 추종 중에는 차선 모델 중심선(코너 출구 확폭부 등)이 실제 진행 경로와 달라
   // 원호 위 장애물을 차로 기준 판정이 놓칠 수 있음 (실차 run80_20261211_202026). 원호 추종 중에만 적용
   // (차선 경로는 같은 차선 프레임에서 생성되어 차로 기준 판정과 같은 대상 -> 적용하지 않음, 기존 직선 동작 유지)
-  if (cur.world.size() > 1 && cur.source == PathSource::Arc)
+  road.on_arc = cur.world.size() > 1 && cur.source == PathSource::Arc;
+  if (road.on_arc)
     road.path_blocked = CorridorPlanner::path_blocked(to_local(P, cur.world), pts, c_.blocked_ahead, c_.blocked_half, &road.path_block_s);
   tel.path_blocked = road.path_blocked; tel.block_s = road.block_s; tel.path_block_s = road.path_block_s;
   if (road.frame.center.size() > 1) {

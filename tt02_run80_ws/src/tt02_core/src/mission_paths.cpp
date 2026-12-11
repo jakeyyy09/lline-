@@ -59,7 +59,7 @@ void LaneFollowMission::finalize(const PlanContext& c, const ActivePath& next, M
 
 // ================= Obstacle =================
 ObstacleMission::ObstacleMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; gen_.planner.fp = c.fp; }
-void ObstacleMission::reset() { gen_.reset(); done_ = false; obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = -1e18; exit_odo_ = -1e18; }
+void ObstacleMission::reset() { gen_.reset(); done_ = false; obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = -1e18; exit_odo_ = -1e18; arc_block_t_ = -1e18; }
 void ObstacleMission::observe(const PlanContext& c, MissionBoard& b) {   // 카메라 obstacle 이 LiDAR 군집과 유일 매칭될 때만 기억 (LiDAR 막힘과 함께 진입 조건)
   if (b.obstacle_matched > 0 && c.t >= block_t_) { obs_odo_ = c.odo; obs_t_ = c.t; }
 }
@@ -69,10 +69,11 @@ bool ObstacleMission::confirmed(const PlanContext& c) const {
 }
 bool ObstacleMission::trigger(const PlanContext& c, const MissionBoard& b) const {
   if (!confirmed(c) || b.cone_corridor) return false;
-  if (c.road->blocked) return true;                       // 차로 기준 막힘 + 카메라 확인: 기존과 같이 즉시 진입
-  if (!c.road->path_blocked || !c.road->ok) return false;
-  // (R3.1) 실제 추종 경로(코너 원호 등)만 막힘: 지금 도로 모델로 회피 경로가 계획될 때만 진입.
-  // 계획 불가(코너 도중 차선 모델과 차량 방향 불일치 등)면 진입하지 않고 advise_idle 감속 + 기존 추종 유지, 근접 정지는 SafetySupervisor
+  if (c.road->blocked && !c.road->on_arc) return true;    // 원호 추종 밖(차선 경로 등): 차로 기준 막힘 + 카메라 확인이면 기존과 같이 즉시 진입
+  if (!(c.road->blocked || c.road->path_blocked) || !c.road->ok) return false;
+  // (R3.1 path_blocked / R3.1b lane_blocked 통일) 코너 원호 추종 중 막힘: 지금 도로 모델로 회피 경로가 계획될 때만 진입.
+  // 계획 불가(코너 도중 차선 모델과 차량 방향 불일치 -> vehicle_outside_corridor 등)면 진입하지 않고
+  // advise_idle 감속(v_block) + 원호 추종 유지, 근접 정지는 SafetySupervisor (실차 run80_20261211_212459)
   AvoidPlan ap = gen_.planner.plan(c.road->frame, *c.pts, c.k, std::max(c.speed, .2), {});
   probe_t_ = c.t; probe_ok_ = ap.ok; probe_reason_ = ap.reason;
   return ap.ok;
@@ -92,10 +93,16 @@ MissionResult ObstacleMission::update(const PlanContext& c, MissionBoard&, Missi
 }
 void ObstacleMission::advise_idle(const PlanContext& c, const MissionBoard& b, MissionPlan& p) const {
   if ((c.road->blocked || c.road->path_blocked) && !confirmed(c)) cap(p, c_.mission.v_block, "lane_blocked_unconfirmed");   // 확인 전 감속
-  else if (c.road->path_blocked && !c.road->blocked && probe_t_ == c.t && !probe_ok_) {   // (R3.1) 추종 경로 막힘 확인, 회피 경로 아직 없음: 감속
-    cap(p, c_.mission.v_block, "path_blocked_no_plan");
-    if (b.tel) b.tel->avoid_reason = "probe:" + probe_reason_;
-  }
+  else if (c.road->on_arc) {
+    // (R3.1/R3.1b) 원호 추종 중 막힘 확인, 회피 경로 아직 없음: 감속 + 원호 유지 (원호가 끝나면 기존 차로 기준 진입 규칙).
+    // 막힘 판정이 주기마다 깜빡여도 마지막 관측 후 obstacle_mem_s 동안 감속 유지 (실차 run80_20261211_212459 에서 lane_blocked 1/0 교대)
+    const bool now = c.road->path_blocked || c.road->blocked;
+    if (now) arc_block_t_ = c.t;
+    if (c.t - arc_block_t_ <= c_.mission.obstacle_mem_s && !(probe_t_ == c.t && probe_ok_)) {
+      cap(p, c_.mission.v_block, c.road->path_blocked && !c.road->blocked ? "path_blocked_no_plan" : "arc_blocked_no_plan");
+      if (b.tel) b.tel->avoid_reason = probe_t_ == c.t ? "probe:" + probe_reason_ : std::string(now ? "probe:none" : "probe:hold");
+    }
+  } else arc_block_t_ = -1e18;
 }
 std::optional<ActivePath> ObstacleMission::propose(const PlanContext& c, const MissionPlan&, PlanTelemetry& tel) {
   const LocalRoad& road = *c.road;

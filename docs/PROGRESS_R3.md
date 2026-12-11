@@ -58,3 +58,9 @@
 - 추가: tt02_run80_ws/update_run80.sh, tt02_run80_ws/VERSION(R3.1a). make_manifest.sh에 두 파일 포함. 주행 코드 변경 없음
 - 시험: x86 가짜 HOME + 가짜 colcon(의존 순서·타임스탬프만 흉내)에서 실시. 결과 docs/results/R3_1a_update_tool.txt
 - 미검증: Jetson 실제 colcon 증분 빌드·재링크, 실제 ROS2 메시지 재생성
+
+## R3.1b 원호 추종 중 장애물 진입 규칙 통일 (A안)
+
+- 사용자 지시: A안만. 원호 추종 중 lane_blocked·path_blocked 모두 회피 경로 확보 후 진입, 실패 시 0.25 m/s 감속 + 원호 유지. B·C안 미적용, 다른 알고리즘 변경 금지
+- 변경: LocalRoad.on_arc, ObstacleMission trigger/advise_idle(+깜빡임 감속 유지 obstacle_mem_s), test_path_block M3 개명·M6~M10 추가
+- 결과: docs/results/R3_1b_fix.txt. 기존 회귀 R3.1 과 동일, 실차 2개 기록 재생 확인. 실차 폐루프 미검증

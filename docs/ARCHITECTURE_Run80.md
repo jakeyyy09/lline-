@@ -1,6 +1,6 @@
 # TT-02 Run80 아키텍처·결과 보고
 
-- 작성일: 2026-12-10 (R2 개정: 2026-12-11, 외부 검토 1~8항 반영 / R3 개정: 2026-12-11, 독립 검토 1~7항 반영 / R3.1 개정: 2026-12-11, 실차 기록 반영 / R3.1a: 2026-12-11, 증분 업데이트 도구)
+- 작성일: 2026-12-10 (R2 개정: 2026-12-11, 외부 검토 1~8항 반영 / R3 개정: 2026-12-11, 독립 검토 1~7항 반영 / R3.1 개정: 2026-12-11, 실차 기록 반영 / R3.1a: 2026-12-11, 증분 업데이트 도구 / R3.1b: 2026-12-11, 원호 추종 중 장애물 진입 규칙 통일)
 - 대상: Run78A → Run80 공통 플랫폼 리팩터링
 - R2 단계별 상세: `docs/PROGRESS_R2.md`, `docs/results/R2_A~E_*.txt`
 - R3 상세: `docs/PROGRESS_R3.md`, `docs/results/R3_fixes.txt`, `R3_final_regression.txt`, `R3_pre_*_6391abc.txt`
@@ -23,6 +23,15 @@
 | F 설치·로그 | ROS_DOMAIN_ID=77, start/stop alias 충돌 방지(run80_start/run80_stop 병행), `colcon --base-paths src`, `status80`(준비 상태·dry_run), start/stop 수락·거부 사유 표시, DriveState path_x/y·drive.csv 기록, 실행 파라미터 사본 로그 보존 | lane_straight 경로 게시 0 → 386틱 |
 
 - 모든 시험은 x86 합성 시뮬레이션이며 주행 성공을 의미하지 않습니다. ROS2·Jetson·CUDA·TensorRT·실차는 [미검증]입니다(§9.3).
+
+## R3.1b 개정 요약 (실차 기록 run80_20261211_212459, 횡단보도 직후 우코너 정지)
+
+- 증상: 우코너 원호 추종 중 차로 모델 기준 막힘(lane_blocked)으로 OBSTACLE 즉시 진입 → 코너 도중 차량이 차로 모델 corridor 밖(veh_d -0.74 m, 49°)으로 계산되어 회피 계획 실패(vehicle_outside_corridor) → 정지 후 같은 이유로 재계획 실패, 정지 고착. 상자는 약 2.2 m 앞
+- 변경(A안만): 원호(Arc) 추종 중에는 lane_blocked·path_blocked 모두 "회피 경로가 계획될 때만 OBSTACLE 진입". 계획 불가면 진입하지 않고 v_block(0.25 m/s) 감속 + 원호 추종 유지, 근접 정지는 기존 SafetySupervisor
+  - 막힘 판정이 주기마다 깜빡여도 마지막 확인 후 obstacle_mem_s(2.0 s) 동안 감속 유지, 원호가 끝나면 해제(이후 기존 차로 기준 규칙)
+  - 원호 추종 밖(차선 경로 등)의 lane_blocked 진입은 기존과 동일
+- 변경 없음: CorridorPlanner, 코너 추종, 차선 생성, 횡단보도, 안전 검사, 다른 미션. B안(계획 실패 시 서행 허용)·C안(차선 모델 투영 변경) 미적용
+- 상세: `docs/results/R3_1b_fix.txt`, `R3_1_real_run_20261211_212459.txt`
 
 ## R3.1 개정 요약 (실차 기록 run80_20261211_202026, 코너 출구 장애물)
 

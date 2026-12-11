@@ -96,6 +96,7 @@ struct LocalRoad {
   double lane_d = 0;                  // 자차가 속한 차로 중심 횡위치 (frame.center 기준)
   bool blocked = false;               // 자차 차로 전방 점유 (LiDAR, 차선 모델 차로 중심 기준)
   bool path_blocked = false;          // 실제 추종 중인 코너 원호 경로 전방 점유 (LiDAR) (R3.1: 원호 위 장애물 조기 판정)
+  bool on_arc = false;                // (R3.1b) 코너 원호(Arc) 추종 중: 막힘 시 회피 경로 확보 후에만 장애물 진입
   double block_s = kNaN, path_block_s = kNaN;   // 첫 점유 위치 [m] (차로 기준 / 추종 경로 기준)
   static LocalRoad build(const LaneFrame* last, const Pose2& P, double odo, double now, const Polyline& pts, const DriveConfig& c);
 };

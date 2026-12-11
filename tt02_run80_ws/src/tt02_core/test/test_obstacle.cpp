@@ -46,6 +46,11 @@ int main(int argc, char** argv) {
     // ---- R3.1 추가: 우코너(k .8, 62°) 출구 0.85 m 뒤 장애물 (실차 run80_20261211_202026 형상 단순화). 회귀용:
     //      시뮬레이터 차선 모델은 확폭부 중심선 오차를 재현하지 않으므로 수정 전에도 통과 (결함 재현은 test_path_block·replay80)
     {"corner_exit_right_obstacle", {}, true, 9.0, 0, 1, nullptr, {{3, 0}, {1.35, -.8}, {9, 0}}, {{5.20, .05}, {5.20, -.08}}},
+    // ---- R3.1g 추가: 진입 직후 카메라 obstacle 검출 중단 (매칭 기억 유지 -> 조기 종료·재진입 없이 회피 완주) ----
+    {"cam_lost_after_entry", {{3.0, 0., .15, .15}}, true, 6.0, 0, 1, [](Options& o) { o.obstacle_cam_x1 = 1.5; }},
+    {"cam_lost_after_entry_noisy", {{3.0, 0., .15, .15}}, true, 6.0, 0, 1, [](Options& o) { noise_all(o); o.obstacle_cam_x1 = 1.5; }},
+    // ---- R3.1g 추가: 카메라 미검출 장애물(LiDAR 만) -> 회피 미션 미진입, 기존 감속·안전 정지로 무충돌 정지 ----
+    {"lidar_only_unconfirmed", {{3.0, 0., .15, .15, false, true}}, false, 6.0, 0, 0},
     {"popup_on_kept_path", {{3.0, 0., .15, .15}}, true, 6.0, 0, 99, [](Options& o) { o.popup_t = 6.0; o.popup = {4.0, -.52, .15, .15}; }},
   };
   const char* only = argc > 1 ? argv[1] : nullptr;
@@ -71,7 +76,7 @@ int main(int argc, char** argv) {
     Projection pe = r.proj({m.end.x, m.end.y}); double bd = kInf; for (double l : r.lanes) bd = std::min(bd, std::abs(pe.lateral - l));
     bool aligned = m.reached && bd < .05 && std::abs(wrap(m.end.yaw - pe.heading)) < .06;
     bool passage = s.pass.s < 0 || (pass_lat >= s.pass.lo && pass_lat <= s.pass.hi);
-    bool ok = s.expect_pass ? (m.reached && !m.collided && !m.offroad && aligned && entries <= s.max_entries && passage) : (!m.collided && !m.reached && m.stopped_t > 0);
+    bool ok = s.expect_pass ? (m.reached && !m.collided && !m.offroad && aligned && entries <= s.max_entries && passage) : (!m.collided && !m.reached && m.stopped_t > 0 && entries <= s.max_entries);
     if (o.popup_t >= 0) {   // 출현 후 기존 경로 유지 중단(재계획·정지)까지 스캔 1주기(.10 s) + 계획 1주기(.05 s) 이내
       ok = ok && m.popup_resp >= 0 && m.popup_resp <= .15 + 1e-9;
       std::printf("  popup_response=%.3f s (기준 <= 0.15 s)\n", m.popup_resp);

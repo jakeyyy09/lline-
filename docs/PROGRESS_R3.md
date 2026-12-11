@@ -103,3 +103,12 @@
 - 결과: docs/results/R3_1f_branch_exit.txt. ctest 10/10, test_branch 시나리오 16·단위 16 PASS, 다른 시험 R3.1e 와 동일.
   035611 재생 58.65 s 종료·경로 유실 없음, 외곽선 유실 0. 023723·003813 회귀 없음. 짧은 깔때기(fun_L <= .65) 폐루프 FAIL 은 R3.1e 와 동일(미해결).
   실차 폐루프·Jetson 미검증
+
+## R3.1g 장애물 미션 판단 기준 통일 (R3.1f 기반)
+
+- 사용자 지시: 진입·유지·종료를 카메라-LiDAR 매칭 대상 기준으로 통일, 프레임 미수신과 실제 해제 구분, 미션 종료와 경로 주행 가능 판단 분리,
+  표지 기둥 예외 금지, 안전 기준·다른 미션 변경 금지, 051441·035611·003813 검증
+- 변경: ObstacleMission 매칭 대상 기억(target_w_) + target_blocked(기존 lane_blocked/path_blocked 재사용)을 진입·종료·확인 전 감속에 적용. 파라미터 추가 없음
+- 결과: docs/results/R3_1g_obstacle_target.txt. ctest 10/10, 단위 E1~E3·폐루프 3종 추가 PASS, 기존 폐루프 출력 R3.1f 와 동일.
+  051441 재생 avoid_done 7.25 -> B 진입 7.55, 035611·003813·023723 행 단위 동일. 실차·Jetson 미검증
+

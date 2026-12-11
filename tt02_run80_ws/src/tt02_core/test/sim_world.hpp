@@ -82,6 +82,7 @@ struct Options {
   double fork_s = -1;                                    // V(갈림) 꼭짓점 station (표지판 동반). 분기 도로는 road.apex_s()
   char fork_sign = 'A'; double sign_t0 = 0, sign_ds = -.6;   // 갈림길 표지판 'A'/'B'/0(없음), 이 시각 이후에만 검출, 위치 = fork_s + sign_ds
   double obstacle_det_dy = 0;                            // 카메라 obstacle 지면점 횡오차 [m] (투영 오차·오검출 모사)
+  double obstacle_cam_x1 = 1e9;                         // (R3.1g) 차량 x 가 이 값 이상이면 카메라 obstacle 미검출 (검출 중단·지연 모사)
   // 측정 오차 (R2-E): 오도메트리 추정 자세 = 곡률 적분(곡률 배율 오차 + 주행거리당 방향 편류) / 차선 프레임 강체 잡음 / 스캔 시각 오차
   double yaw_drift = 0, k_scale_err = 0, odo_scale = 1;  // [rad/m], 곡률 배율 오차, 주행거리 배율
   double lane_noise = 0, lane_noise_h = 0, lane_jitter = 0;   // 차선 프레임 횡 이동 σ [m], 회전 σ [rad] (x=0.9 m 기준), 점 잡음 σ [m]
@@ -238,6 +239,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
       for (auto& b : boxes) {
         if (b.pole) continue;
         if (b.cone) { if (!o.cone_cam) continue; Vec2 q = pose.to_local({b.cx, b.cy}); if (q.x > .30 && q.x < 2.5 && std::abs(q.y) < 1.0) sf.dets.push_back({"cone", .8, q.x, q.y, t}); continue; }
+        if (pose.x >= o.obstacle_cam_x1) continue;
         Vec2 q = pose.to_local({b.cx - b.lx / 2, b.cy + o.obstacle_det_dy}); if (q.x > .45 && q.x < 1.8 && std::abs(q.y) < .9) sf.dets.push_back({"obstacle", .8, q.x, q.y, t}); }
       if (o.fork_s > 0 && o.fork_sign && t >= o.sign_t0) { Vec2 q = pose.to_local(road.at(o.fork_s + o.sign_ds, 0)); if (q.x > .3 && q.x <= .9 && std::abs(q.y) < .7) sf.dets.push_back({o.fork_sign == 'A' ? "A_way" : "B_way", .9, q.x, q.y, t}); }
       if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s + .25, 0)); if (q.x > 0 && q.x <= 1.25 && std::abs(q.y) < .35) sf.dets.push_back({"crosswalk", .9, q.x, q.y, t}); }

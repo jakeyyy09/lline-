@@ -395,6 +395,7 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
   - `stop_coast_m` 0.03, `stop_profile_decel` 0.3, `safety_latency` 0.15 s
   - `brake_us` 1350, `ff_offset_us` 1590, `obstacle_stop_gap` 0.15
   - (R3.1f) 파라미터 추가 없음. 갈림길 종료 차선쌍의 시작점(.85 m)·차량 위치(.23 m) 조건은 코너 출구에만 적용
+  - (R3.1g) 장애물 미션 진입·종료·확인 전 감속 = 카메라 obstacle 매칭 LiDAR 군집 기억(world) 기준 lane_blocked/path_blocked. 기억 관리 상수(중복 .02 m, 차량 뒤 1.0 m 삭제)는 판정 범위 밖
   - (R3.1e) 갈림길 종료 동시 유지 0.5 s, 역 V 확정 3프레임, 외곽선 추적 게이트(.10 m / 20도), 섬 경계선 간격 상한 1.25 차로폭 (코드 상수 [가정]); branch_min_m/branch_max_m 삭제
   - (R2) `road_max_age` 1.2 s / `road_max_m` 1.0 m, `v_branch_search` 0.15, `branch_stop_gap` 0.60, `branch_veto_s/m` 0.65 s/0.35 m,
     `obstacle_match_conf` 0.30, `obstacle_link` 0.06, `arbiter_equiv_tol/age/m` 0.015/0.55/0.18, `arbiter_blend_dk/gain` 0.10/0.05, 스캔 유효 최소 광선 360·반사 100

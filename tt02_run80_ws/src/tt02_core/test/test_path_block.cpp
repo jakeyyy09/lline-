@@ -47,11 +47,14 @@ int main() {
   // ---------- 2. 장애물 미션 진입 ----------
   DriveConfig cfg;
   auto run = [&](const char* name, bool lane_blk, bool path_blk, bool confirm, double road_yaw, double road_y0, bool exp_trigger, const char* exp_cap, bool on_arc = true, bool road_ok = true) {
+    // (R3.1g) 상자는 자차 차로(도로 모델에서 차량에 가장 가까운 차로) 중앙 전방 1.4 m: 매칭 점(obstacle_pts)도 실제 sense_obstacles 와 같이 전달
     ObstacleMission ob(cfg); MissionBoard b(cfg.mission); PlanTelemetry tel; b.tel = &tel;
-    Polyline pts = box_pts(1.4, 0., .075);
-    LocalRoad road; road.ok = road_ok; road.on_arc = on_arc; road.frame = straight_road(road_y0, road_yaw); road.blocked = lane_blk; road.path_blocked = path_blk; road.path_block_s = 1.3;
+    LocalRoad road; road.ok = road_ok; road.on_arc = on_arc; road.frame = straight_road(road_y0, road_yaw);
+    { Projection pv = project(road.frame.center, {0, 0}); double bd = 1e9; for (double l : road.frame.lanes) if (std::abs(l - pv.lateral) < bd) { bd = std::abs(l - pv.lateral); road.lane_d = l; } }
+    Polyline pts = box_pts(1.4, road_y0 + road.lane_d, .075);
+    road.blocked = lane_blk; road.path_blocked = path_blk; road.path_block_s = 1.3;
     PlanContext c; c.t = 2.0; c.odo = 5; c.speed = .25; c.pts = &pts; c.road = &road;
-    if (confirm) { b.obstacle_blocking = true; ob.observe(c, b); }
+    if (confirm) { b.obstacle_blocking = true; b.obstacle_pts = pts; ob.observe(c, b); }
     bool tr = ob.trigger(c, b);
     MissionPlan p; p.v_cap = cfg.mission.v_cruise; p.cap_source = "cruise"; ob.advise_idle(c, b, p);
     char buf[200]; std::snprintf(buf, sizeof buf, "trigger=%d cap=%s v=%.2f probe=%s", tr, p.cap_source.c_str(), p.v_cap, tel.avoid_reason.c_str());
@@ -75,11 +78,11 @@ int main() {
   // (R3.1b) 막힘 판정 깜빡임: 원호 추종 중 확인된 막힘 뒤 판정이 꺼져도 obstacle_mem_s 동안 감속 유지, 원호 종료 시 해제
   {
     ObstacleMission ob(cfg); MissionBoard b(cfg.mission); PlanTelemetry tel; b.tel = &tel;
-    Polyline pts = box_pts(1.4, 0., .075);
-    LocalRoad road; road.ok = true; road.on_arc = true; road.frame = straight_road(1.0, 0.); road.blocked = true; road.block_s = 1.3;
+    Polyline pts = box_pts(1.4, .48, .075);   // (R3.1g) 자차 차로(lane_d -.52) 중앙 전방 상자, 매칭 점 전달
+    LocalRoad road; road.ok = true; road.on_arc = true; road.frame = straight_road(1.0, 0.); road.lane_d = -.52; road.blocked = true; road.block_s = 1.3;
     PlanContext c; c.odo = 5; c.speed = .25; c.pts = &pts; c.road = &road;
     auto tick = [&](double t) { c.t = t; ob.observe(c, b); bool tr = ob.trigger(c, b); MissionPlan p; p.v_cap = cfg.mission.v_cruise; p.cap_source = "cruise"; ob.advise_idle(c, b, p); return std::make_pair(tr, p); };
-    b.obstacle_blocking = true; auto r1 = tick(2.0); b.obstacle_blocking = false;
+    b.obstacle_blocking = true; b.obstacle_pts = pts; auto r1 = tick(2.0); b.obstacle_blocking = false; b.obstacle_pts.clear();
     road.blocked = false; auto r2 = tick(2.05);
     auto r3 = tick(2.0 + cfg.mission.obstacle_mem_s + .1);
     road.on_arc = false; auto r4 = tick(2.10);
@@ -87,6 +90,45 @@ int main() {
                                  r2.second.cap_source.c_str(), r2.second.v_cap, tel.avoid_reason.c_str(), r3.second.cap_source.c_str(), r4.second.cap_source.c_str());
     check("M10_arc_block_flicker_holds_slow_then_releases", !r1.first && !r2.first && r1.second.cap_source == "arc_blocked_no_plan" && r2.second.cap_source == "arc_blocked_no_plan"
           && r2.second.v_cap <= cfg.mission.v_block + 1e-9 && r3.second.cap_source == "cruise" && r4.second.cap_source == "cruise", buf);
+  }
+  // ---------- 3. (R3.1g) 장애물 미션 진입·종료 = 카메라-LiDAR 매칭 대상 기준 (실차 run80_20261212_051441·003813) ----------
+  {
+    auto mk_road = [](double y0) { LocalRoad r; r.ok = true; r.on_arc = false; r.frame = straight_road(y0, 0.);
+      Projection pv = project(r.frame.center, {0, 0}); double bd = 1e9; for (double l : r.frame.lanes) if (std::abs(l - pv.lateral) < bd) { bd = std::abs(l - pv.lateral); r.lane_d = l; } return r; };
+    auto enter_box = [&](ObstacleMission& ob, MissionBoard& b, Polyline& box) {   // t=2.0, 자세 원점: 자차 차로 전방 1.4 m 상자 카메라 매칭 -> 진입
+      LocalRoad road = mk_road(0.); road.blocked = true; PlanContext c; c.t = 2.0; c.odo = 5; c.speed = .3; c.pts = &box; c.road = &road;
+      b.obstacle_blocking = true; b.obstacle_pts = box; ob.observe(c, b); b.obstacle_blocking = false; b.obstacle_pts.clear();
+      const bool tr = ob.trigger(c, b); if (tr) { ob.enter(c, b); b.active = ob.name(); } return tr; };
+    auto exit_at = [&](ObstacleMission& ob, MissionBoard& b, PlanContext& c) {   // 새 카메라 프레임 없음 (obstacle_blocking false, 매칭 점 없음)
+      PlanTelemetry tel; b.tel = &tel; ob.observe(c, b); MissionPlan p; ob.propose(c, p, tel); MissionPlan p2; return ob.update(c, b, p2).why == "avoid_done"; };
+    // E1: 상자가 자차 차로 전방에 그대로 있고 카메라 프레임이 3 s 끊김(확인 기억 만료) -> 종료하지 않음 (프레임 미수신 != 해제)
+    {
+      ObstacleMission ob(cfg); MissionBoard b(cfg.mission); Polyline box = box_pts(1.4, 0., .075);
+      const bool tr = enter_box(ob, b, box);
+      LocalRoad road = mk_road(0.); road.blocked = true; PlanContext c; c.t = 5.0; c.odo = 5; c.speed = .3; c.pts = &box; c.road = &road;
+      const bool done = exit_at(ob, b, c);
+      check("E1_target_ahead_camera_silent_no_exit", tr && !done, tr ? (done ? "avoid_done (조기 종료)" : "유지") : "진입 실패");
+    }
+    // E2: 상자 통과(차량 뒤 .6 m) 후 정렬 + 자차 차로 전방 1.0 m 비매칭 기둥(LiDAR 만, road.blocked) -> 종료 (기둥은 일반 주행의 경로 검사·안전 감시가 판단)
+    {
+      ObstacleMission ob(cfg); MissionBoard b(cfg.mission); Polyline box = box_pts(1.4, 0., .075);
+      const bool tr = enter_box(ob, b, box);
+      Polyline pole = box_pts(1.0, 0., .02); LocalRoad road = mk_road(0.); road.blocked = true;
+      PlanContext c; c.t = 5.0; c.odo = 7; c.speed = .3; c.pose = {2.0, 0., 0.}; c.pts = &pole; c.road = &road;
+      const bool done = exit_at(ob, b, c);
+      check("E2_target_passed_unmatched_pole_ahead_exits", tr && done, tr ? (done ? "avoid_done" : "유지 (기둥이 종료 차단)") : "진입 실패");
+    }
+    // E3: 매칭 상자 확인 직후(기억 시간 안) 차로 변경, 새 차로 전방에 비매칭 기둥 -> 기둥으로는 진입하지 않음, 확인 전 감속만 (실차 run80_20261212_003813 유형)
+    {
+      ObstacleMission ob(cfg); MissionBoard b(cfg.mission); Polyline box = box_pts(1.4, 0., .075);
+      LocalRoad r0 = mk_road(0.); r0.blocked = true; PlanContext c0; c0.t = 2.0; c0.odo = 5; c0.pts = &box; c0.road = &r0;
+      b.obstacle_blocking = true; b.obstacle_pts = box; ob.observe(c0, b); b.obstacle_blocking = false; b.obstacle_pts.clear();
+      Polyline pole = box_pts(1.0, 0., .02); LocalRoad road = mk_road(.52); road.blocked = true;   // 자차 = 오른쪽 차로 중앙, 상자 = 왼쪽(원래) 차로
+      PlanContext c; c.t = 2.3; c.odo = 5.3; c.speed = .3; c.pose = {.3, -.52, 0.}; c.pts = &pole; c.road = &road;
+      ob.observe(c, b); const bool tr = ob.trigger(c, b); MissionPlan p; p.v_cap = cfg.mission.v_cruise; p.cap_source = "cruise"; ob.advise_idle(c, b, p);
+      char buf[120]; std::snprintf(buf, sizeof buf, "trigger=%d cap=%s v=%.2f", tr, p.cap_source.c_str(), p.v_cap);
+      check("E3_unmatched_block_within_confirm_memory_no_entry", !tr && p.v_cap <= cfg.mission.v_block + 1e-9, buf);
+    }
   }
   std::printf("fails=%d\n", fails);
   return fails ? 1 : 0;

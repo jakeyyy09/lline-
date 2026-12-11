@@ -59,7 +59,11 @@ class ObstacleMission : public PathMission {   // 차로 점유물 회피 (LiDAR
   bool blend_ok(const PlanContext&, const MissionPlan&, const ActivePath&) const override { return true; }
  private:
   bool confirmed(const PlanContext& c) const;
+  // (R3.1g) 회피 대상 = 카메라 obstacle 과 매칭된 LiDAR 군집 점 기억(world). 진입·종료의 막힘 판정을 같은 대상으로 적용
+  //   lane: 자차 차로 전방(lane_blocked), arc: 원호 추종 중이면 추종 경로 전방(path_blocked)도 포함
+  bool target_blocked(const PlanContext& c, bool arc) const;
   const DriveConfig& c_; CorridorPath gen_; bool done_ = false;
+  Polyline target_w_;   // (R3.1g) 매칭 장애물 점 기억 (새 카메라 프레임이 없어도 유지, 미션 종료·확인 만료 시 삭제)
   double obs_odo_ = kNaN, obs_t_ = -1e18, block_t_ = -1e18;
   double exit_odo_ = -1e18;   // (R3.1) 추종 경로 막힘으로만 진입한 경우: 진입 시 막힘 위치에 도달하기 전에는 회피 종료 금지
   mutable double arc_block_t_ = -1e18;   // (R3.1b) 원호 추종 중 막힘(확인됨) 마지막 관측 시각: 막힘 판정 깜빡임에도 감속 유지 (obstacle_mem_s)

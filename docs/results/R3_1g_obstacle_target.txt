@@ -1,0 +1,47 @@
+R3.1g 장애물 미션 판단 기준 통일 (R3.1f 기반)
+==================================================================
+표기: [재생]=실차 기록 개루프 재생, [폐루프]=가정 형상 합성 시뮬레이션, [단위]=단위 시험, [미검증]=실차·Jetson 미확인
+
+1. 원인 (실차 run80_20261212_051441, docs/results/R3_1f_real_run_20261212_051441.txt)
+ - R3.1d A안은 진입에만 "카메라 obstacle 과 매칭된 LiDAR 군집이 막힘" 기준 적용
+ - 종료는 비매칭 포함 LiDAR 차로 막힘(road.blocked) 사용 -> 섬 꼭짓점 표지 기둥이 종료 차단 -> OBSTACLE 유지 -> 정지
+ - 확인 전 감속(advise_idle)도 시간 기억(confirmed)만 사용 -> 기억 시간 안 비매칭 막힘은 감속 없이 통과 (단위 시험 E3 에서 확인)
+
+2. 수정 (mission_paths.cpp ObstacleMission, mission_manager.cpp sense_obstacles, 파라미터 추가 없음)
+ - 회피 대상 = 기존 obstacle_match 의 매칭 군집 점(obstacle_pts)을 world 로 기억(target_w_)
+   * 미션 중: 새 카메라 프레임이 없거나 매칭이 없어도 유지 (프레임 미수신 != 해제)
+   * 미션 밖: 기존 확인 기억(confirmed, obstacle_mem_s/m) 만료 시 삭제. 회피 종료 시 삭제
+   * 기억 관리 상수: 중복 점 .02 m, 차량 뒤 1.0 m 밖 점 삭제 (막힘 판정 범위 밖, 판단 결과에 영향 없음)
+ - target_blocked = 기억 대상에 기존 lane_blocked(자차 차로 전방 1.6 m, 반폭 .20) / 원호 추종 중 path_blocked 를 그대로 적용
+ - 진입: 기존 조건 AND target_blocked (현재 막힘이 매칭 대상 자체일 때만)
+ - 종료: !road.blocked -> !target_blocked (정렬 조건 |lat| < .05, |heading| < .05, exit_odo 는 기존 그대로)
+ - 확인 전 감속: !confirmed -> !(confirmed && target_blocked) (비매칭 막힘은 항상 v_block 감속)
+ - 변경 없음: LiDAR 점군, 회피 경로 생성·충돌 검사(verify), SafetySupervisor, 갈림길·외곽선·합류 복귀, 코너
+
+3. 검증
+ 3-1 [재생] 4개 실차 기록 (replay80, R3.1f 대비)
+   | 기록   | R3.1f                         | R3.1g                                           |
+   | 051441 | OBSTACLE 고착 (avoid_done 없음) | 46.55 s(odo 7.25) avoid_done -> 47.61 s(odo 7.55) BRANCH committed B |
+   | 035611 | avoid_done 7.12, B 진입·종료   | 행 단위 동일                                    |
+   | 003813 | avoid_done 6.91, B 진입       | 행 단위 동일                                    |
+   | 023723 | avoid_done 7.18, B 진입       | 행 단위 동일                                    |
+   051441: 종료 시점 옆 상자(카메라 obstacle (0.67,+0.38))와 꼭짓점 기둥(B_way/A_way 표지, LiDAR 차로 막힘) 동시 존재.
+   종료 후 LANE: lane_blocked_unconfirmed(.25) 감속, fork_rejected:obstacle_scene ~1 s 후 B 진입. 48.3 s 이후는 개루프로 판단 불가
+ 3-2 [단위] test_path_block 추가 3종 PASS
+   E1 상자 전방 + 카메라 3 s 무프레임(확인 기억 만료) -> 종료 안 함
+   E2 상자 통과 + 정렬 + 전방 1.0 m 비매칭 기둥 -> 종료 (R3.1f 는 종료 불가 구조)
+   E3 확인 기억 시간 안 차로 변경 후 비매칭 기둥 -> 진입 안 함 + lane_blocked_unconfirmed 감속 (R3.1f: 진입)
+   기존 M1~M10: 시험 입력에 매칭 점(obstacle_pts)을 실제 sense_obstacles 와 같이 전달하도록 하네스만 수정, 판정 기대값 변경 없음
+ 3-3 [폐루프] test_obstacle 추가 3종 PASS (R3.1f 와 결과 동일)
+   cam_lost_after_entry(+noisy): 진입 직후 카메라 obstacle 검출 중단 -> 진입 1회, 조기 종료·재진입 없이 회피 완주, 정렬
+   lidar_only_unconfirmed: 카메라 미검출 상자(LiDAR 만) -> 미진입, 무충돌 정지
+ 3-4 회귀: ctest 10/10 PASS. test_branch·test_drive·test_obstacle·test_corner·test_crosswalk·test_keep 출력 R3.1f 와 동일(시간 열 제외)
+
+4. 확인된 한계 (수정 안 함, 보고)
+ - [폐루프] 3차로 중앙 차로 상자 회피 직후 꼭짓점 기둥 형상(가정 치수)에서 회피 경로가 기둥까지 피하려고 차로 중심에서 .11~.16 m 벗어나
+   정렬 조건이 성립하지 않음 -> OBSTACLE 유지 -> path_lost 정지 (R3.1f·R3.1g 동일, 무충돌). 회피 경로 생성기는 모든 LiDAR 점을 피함(안전 기준).
+   실차 051441 에서는 odo 7.26 에서 정렬이 성립했으나, 정렬 전 기둥 회피가 시작되면 같은 정지가 재발할 수 있음. 정렬 조건 유지 지시로 미수정
+ - 갈림길 V 거부(obstacle_scene / obstacle_matched)도 위치·막힘과 무관한 카메라 장면 기준 -> 이미 지나친 옆 상자가 V 진입을 지연
+   (051441 재생 약 1 s / .3 m 지연 후 진입). 실패 근거 없음, 미수정
+ - 일반 주행 확인 전 감속(lane_blocked_unconfirmed)은 차로 기준. 선택 경로 기준 충돌은 기존 경로 검사·SafetySupervisor 가 판단
+ - [미검증] 실차 폐루프, Jetson 빌드·ROS2·카메라 프레임 지연 실측

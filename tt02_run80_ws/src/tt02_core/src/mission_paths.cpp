@@ -183,9 +183,28 @@ constexpr int kReverseVConfirm = 3;       // [가정] 역 V 관측 이력 확정
 
 // ================= Obstacle =================
 ObstacleMission::ObstacleMission(const DriveConfig& c) : c_(c) { gen_.planner.cfg = c.avoid; gen_.planner.fp = c.fp; }
-void ObstacleMission::reset() { gen_.reset(); done_ = false; obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = -1e18; exit_odo_ = -1e18; arc_block_t_ = -1e18; }
+void ObstacleMission::reset() { gen_.reset(); done_ = false; target_w_.clear(); obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = -1e18; exit_odo_ = -1e18; arc_block_t_ = -1e18; }
 void ObstacleMission::observe(const PlanContext& c, MissionBoard& b) {   // 카메라 obstacle 이 LiDAR 군집과 유일 매칭될 때만 기억 (LiDAR 막힘과 함께 진입 조건)
   if (b.obstacle_blocking && c.t >= block_t_) { obs_odo_ = c.odo; obs_t_ = c.t; }   // (R3.1d A안) 막힘 군집 자체의 매칭만
+  // (R3.1g) 회피 대상 기억: 매칭 군집 점을 world 로 누적. 미션 중에는 카메라 새 프레임 유무와 무관하게 유지
+  //   (매칭 없는 프레임·프레임 미수신 = 해제 아님. 해제 판단은 기억한 대상이 차로 전방에 없는지로만)
+  //   미션 밖에서는 기존 확인 기억(confirmed: obstacle_mem_s/m)이 만료되면 삭제
+  const bool active = std::strcmp(b.active, name()) == 0;
+  if (!active && !confirmed(c)) target_w_.clear();
+  if (c.t >= block_t_) for (auto& q : b.obstacle_pts) {
+    Vec2 w = c.pose.to_world(q); bool dup = false;
+    for (auto& e : target_w_) if (std::abs(e.x - w.x) < .02 && std::abs(e.y - w.y) < .02) { dup = true; break; }   // 정지 물체 중복 점 제외 (기억 크기 제한)
+    if (!dup) target_w_.push_back(w);
+  }
+  // 차량 뒤 1 m 밖 점은 막힘 판정(전방 .05~blocked_ahead)에 쓰이지 않음 -> 삭제
+  target_w_.erase(std::remove_if(target_w_.begin(), target_w_.end(), [&](const Vec2& w) { return c.pose.to_local(w).x < -1.0; }), target_w_.end());
+}
+bool ObstacleMission::target_blocked(const PlanContext& c, bool arc) const {
+  if (target_w_.empty() || !c.road) return false;
+  const Polyline tl = to_local(c.pose, target_w_);
+  if (c.road->frame.center.size() > 1 && CorridorPlanner::lane_blocked(c.road->frame, tl, c.road->lane_d, c_.blocked_ahead, c_.blocked_half)) return true;
+  return arc && c.road->on_arc && c.active && c.active->world.size() > 1 &&
+         CorridorPlanner::path_blocked(to_local(c.pose, c.active->world), tl, c_.blocked_ahead, c_.blocked_half);
 }
 bool ObstacleMission::confirmed(const PlanContext& c) const {
   const MissionConfig& m = c_.mission;
@@ -193,6 +212,8 @@ bool ObstacleMission::confirmed(const PlanContext& c) const {
 }
 bool ObstacleMission::trigger(const PlanContext& c, const MissionBoard& b) const {
   if (!confirmed(c) || b.cone_corridor) return false;
+  // (R3.1g) 현재 LiDAR 막힘(road.blocked/path_blocked)이 매칭으로 확인한 대상 자체에서 생긴 경우만 진입 (다른 비매칭 물체로 진입 금지)
+  if (!target_blocked(c, true)) return false;
   if (c.road->blocked && !c.road->on_arc) return true;    // 원호 추종 밖(차선 경로 등): 차로 기준 막힘 + 카메라 확인이면 기존과 같이 즉시 진입
   if (!(c.road->blocked || c.road->path_blocked) || !c.road->ok) return false;
   // (R3.1 path_blocked / R3.1b lane_blocked 통일) 코너 원호 추종 중 막힘: 지금 도로 모델로 회피 경로가 계획될 때만 진입.
@@ -212,11 +233,12 @@ MissionResult ObstacleMission::update(const PlanContext& c, MissionBoard&, Missi
   p.path = PathRequest::Avoid; cap(p, m.v_obstacle, "obstacle");
   if (!gen_.ok) { cap(p, 0, "avoid_no_path"); p.info = "no safe avoid path: stop and replan"; }
   bool done = done_; done_ = false;
-  if (done) { obs_odo_ = kNaN; obs_t_ = -1e18; block_t_ = c.t + m.obstacle_retry_s; p.path = PathRequest::Lane; return {MissionNext::Lane, "avoid_done"}; }
+  if (done) { obs_odo_ = kNaN; obs_t_ = -1e18; target_w_.clear(); block_t_ = c.t + m.obstacle_retry_s; p.path = PathRequest::Lane; return {MissionNext::Lane, "avoid_done"}; }
   return {};
 }
 void ObstacleMission::advise_idle(const PlanContext& c, const MissionBoard& b, MissionPlan& p) const {
-  if ((c.road->blocked || c.road->path_blocked) && !confirmed(c)) cap(p, c_.mission.v_block, "lane_blocked_unconfirmed");   // 확인 전 감속
+  // 확인 전 감속: 막힘이 카메라 매칭 대상에서 생긴 것이 아니면(미확인·비매칭 물체) v_block (R3.1g: 진입과 같은 대상 기준)
+  if ((c.road->blocked || c.road->path_blocked) && !(confirmed(c) && target_blocked(c, true))) cap(p, c_.mission.v_block, "lane_blocked_unconfirmed");
   else if (c.road->on_arc) {
     // (R3.1/R3.1b) 원호 추종 중 막힘 확인, 회피 경로 아직 없음: 감속 + 원호 유지 (원호가 끝나면 기존 차로 기준 진입 규칙).
     // 막힘 판정이 주기마다 깜빡여도 마지막 관측 후 obstacle_mem_s 동안 감속 유지 (실차 run80_20261211_212459 에서 lane_blocked 1/0 교대)
@@ -233,10 +255,12 @@ std::optional<ActivePath> ObstacleMission::propose(const PlanContext& c, const M
   if (!road.ok) tel.avoid_reason = "road_stale";
   std::optional<ActivePath> cand;
   if (auto w = gen_.step(road.frame, c, PathSource::Avoid, &tel.avoid_reason)) cand = make_path(*w, PathSource::Avoid, c);
-  // 회피 종료: 자차 차로 전방 비어 있음(진입과 같은 막힘 판정 LocalRoad.blocked) + 차로 중심/평행 정렬
+  // 회피 종료: 회피 대상(카메라-LiDAR 매칭 기억)이 자차 차로 전방에 없음 (진입과 같은 대상·같은 lane_blocked 판정) + 차로 중심/평행 정렬
+  // (R3.1g) 비매칭 LiDAR 막힘(예: 섬 꼭짓점 표지 기둥, 실차 run80_20261212_051441)은 미션 유지 조건이 아님.
+  //   그 물체와 실제 경로의 충돌은 일반 주행의 경로 충돌 검사·SafetySupervisor 가 판단 (기준 변경 없음)
   if (road.ok && road.frame.center.size() > 1) {
     Projection pv = project(road.frame.center, {0, 0});
-    if (!road.blocked && c.odo >= exit_odo_ && std::abs(pv.lateral - road.lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) done_ = true;
+    if (!target_blocked(c, false) && c.odo >= exit_odo_ && std::abs(pv.lateral - road.lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) done_ = true;
   }
   return cand;
 }

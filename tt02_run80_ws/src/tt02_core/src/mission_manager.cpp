@@ -153,7 +153,7 @@ void MissionManager::reset() {
 }
 
 void MissionManager::sense_obstacles(const PlanContext& c) {
-  board_.obstacle_scene = false; board_.obstacle_matched = 0; board_.obstacle_blocking = false;
+  board_.obstacle_scene = false; board_.obstacle_matched = 0; board_.obstacle_blocking = false; board_.obstacle_pts.clear();
   if (!c.new_signs) return;
   const MissionConfig& m = c_.mission;
   board_.obstacle_scene = obstacle_scene(c.new_signs->dets, c.t, m.det_max_age_s);
@@ -164,6 +164,7 @@ void MissionManager::sense_obstacles(const PlanContext& c) {
     Vec2 q = c.pose.to_local(ps.pose.to_world({d.x, d.y})); d.x = q.x; d.y = q.y; ds.push_back(d); }
   ObstacleMatch om = obstacle_match(*c.pts, ds, m.obstacle_link, m.obstacle_match_conf);
   board_.obstacle_matched = om.matched;
+  board_.obstacle_pts = om.points;
   // (R3.1d A안) 장애물 확인 = 막힘을 만든 군집이 카메라 obstacle 과 매칭될 때. 매칭 군집 점만으로 기존 막힘 판정 함수를 같은 기준으로 다시 적용
   //   (다른 위치의 매칭 군집 - 예: 옆을 지나는 상자 - 이 표지판 기둥 등 비매칭 막힘을 장애물로 확정하지 않음. 실차 run80_20261212_003813)
   if (om.matched > 0 && c.road && c.road->frame.center.size() > 1)

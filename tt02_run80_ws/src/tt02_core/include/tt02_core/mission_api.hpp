@@ -138,6 +138,7 @@ struct MissionBoard {
   // 이번 주기 새 표지판 프레임 기준 (없으면 false/0): 카메라 obstacle 장면, LiDAR 군집과 유일 매칭된 obstacle 수
   bool obstacle_scene = false; int obstacle_matched = 0;
   bool obstacle_blocking = false;   // (R3.1d) 카메라 매칭 군집 자체가 기존 막힘 판정(lane_blocked / 원호 path_blocked)에 걸림
+  Polyline obstacle_pts;            // (R3.1g) 이번 새 프레임에서 카메라 obstacle 과 유일 매칭된 LiDAR 군집 점 (현재 차량좌표)
   PlanTelemetry* tel = nullptr;
 };
 

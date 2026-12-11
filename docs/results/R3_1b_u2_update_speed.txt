@@ -1,0 +1,14 @@
+R3.1b-u2: 업데이트 스크립트 속도·편의성 개선 (다음 주행 알고리즘 수정 버전과 함께 배포) - 2026-12-11
+주행 코드·파라미터·C++ 변경 없음. 무결성(MANIFEST), 실행파일 검증(Build ID), 자동 롤백 유지
+[변경] tt02_run80_ws/update_run80.sh, tools/replay/build_replay.sh, tools/replay/.gitignore
+ - ROS2 환경 자동 적용 (/opt/ros/jazzy -> ~/ros2_ws -> ~/tt02_run80_ws/install). 없으면 백업 전 중단
+ - 병렬 작업 수 자동: min(CPU, 가용 메모리/1.5 GB). RUN80_JOBS 로 지정 가능. colcon --parallel-workers 동일 값
+ - ccache 있으면 사용 (CCACHE_BASEDIR=워크스페이스): build_core_check 와 colcon tt02_core 의 같은 소스 중복 컴파일 제거
+   (실험: 16/16 적중, 런처만 바꾸는 재구성은 재컴파일 없음). 없으면 그대로 진행. RUN80_CCACHE=0 으로 끔
+ - 시험 선택: 코어 라이브러리·빌드설정·공용 시험 코드 변경 -> 전체 / 시험 파일만 -> 그 시험+안전 회귀 / 그 외 빌드 -> 안전 회귀.
+   필요한 시험 대상만 빌드(tool_* 제외), ctest -j 병렬 (test_threads 는 시각 아닌 불변조건 검사라 병렬 가능)
+ - replay80: 재생 코드·코어 헤더·load_config 변경 시만 컴파일, 그 외 재링크 또는 생략
+ - 검사 빌드 폴더가 재구성 불가(폴더 이동 등)면 새로 구성. 단계별 소요 시간·ccache 적중 표시
+[x86 시험, 가짜 colcon(ELF+RUNPATH)] R3.1 -> R3.1b: 기존 44 s -> 37 s(빈 캐시), 롤백 후 재업데이트 12 s(ccache 15/15)
+ 노드만 변경 9 s(코어 재컴파일 없음, replay80 생략), 시험만 변경 10 s(colcon 없음), 롤백 2회 = 기준 상태, --selftest FAIL 0
+[미검증] Jetson 실측 (colcon 실제 tt02_core 중복 제거 효과 포함). 패치 배포본은 만들지 않음(사용자 지시)

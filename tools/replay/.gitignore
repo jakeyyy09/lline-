@@ -1,2 +1,4 @@
 load_config.inc
 replay80
+replay80.o
+load_config.inc.new

@@ -24,11 +24,24 @@ BK="$BKROOT/run80_update_$STAMP"
 NPZ="${RUN80_BEV_NPZ:-$HOME/.ros/tt02_bev_20261208.npz}"
 YML="${NPZ%.npz}.yml"
 PY="${RUN80_PYTHON:-/usr/bin/python3}"
-JOBS="${RUN80_JOBS:-2}"
 ROS_SETUP="${RUN80_ROS_SETUP:-/opt/ros/jazzy/setup.bash}"
 KEEP="${RUN80_UPDATE_KEEP:-10}"          # 보관할 업데이트 백업 수 (run80_update_* 만 정리)
-# install_run80.sh 5단계와 같은 인자 (다르면 CMake 재구성·전체 재빌드가 일어나므로 바꾸지 말 것)
-COLCON_ARGS=(--base-paths src --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=OFF)
+# 병렬 작업 수 (R3.1b-u2): CPU 수와 가용 메모리(작업당 1.5 GB 가정, rclcpp·OpenCV 노드 컴파일 기준) 중 작은 값. RUN80_JOBS 로 지정 가능
+auto_jobs() {
+  local n m; n=$(nproc 2>/dev/null || echo 2)
+  m=$(awk '/^MemAvailable:/{print int($2/1572864)}' /proc/meminfo 2>/dev/null)
+  [ -n "$m" ] && [ "$m" -lt "$n" ] && n=$m; [ "$n" -ge 1 ] 2>/dev/null || n=1; echo "$n"
+}
+JOBS="${RUN80_JOBS:-$(auto_jobs)}"
+# ccache (R3.1b-u2): 있으면 컴파일러 앞에 붙임. build_core_check 와 colcon tt02_core 의 같은 소스 중복 컴파일을 캐시로 제거
+#   (실험: 런처만 바꾸는 CMake 재구성은 재컴파일을 일으키지 않음). 없으면 그대로 진행. RUN80_CCACHE=0 으로 끔
+LAUNCH=()
+if [ "${RUN80_CCACHE:-1}" != 0 ] && command -v ccache >/dev/null; then
+  LAUNCH=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+  export CCACHE_BASEDIR="$WS" CCACHE_NOHASHDIR=1 CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-2G}"   # 워크스페이스 안 경로를 상대경로로 해시 -> 빌드 폴더가 달라도 적중
+else LAUNCH=(-DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER=); fi
+# CMAKE_BUILD_TYPE·TT02_CORE_TESTS 는 install_run80.sh 5단계와 같게 유지 (다르면 전체 재빌드). 패키지 병렬: 코어 이후 노드 패키지들은 서로 독립(각 1개 소스)
+COLCON_ARGS=(--base-paths src --parallel-workers "$JOBS" --cmake-args -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=OFF "${LAUNCH[@]}")
 declare -A EXE=([tt02_hw]=hw_driver_node [tt02_perception]=perception_node [tt02_drive]=drive_node [tt02_recorder]=recorder_node)
 CORE_USERS=(tt02_hw tt02_perception tt02_drive)      # tt02_core 정적 라이브러리를 링크하는 패키지
 MSG_USERS=(tt02_perception tt02_drive tt02_recorder) # tt02_msgs 를 쓰는 패키지
@@ -45,7 +58,18 @@ case "${1:-}" in
 esac
 
 die()  { echo; echo "[실패] $*"; [ -n "${LOGF:-}" ] && echo "로그: $LOGF"; exit 1; }
-step() { echo; echo "================ [$1/8] $2 ================"; }
+T_LAST=$(date +%s); T_START=$T_LAST; STEP_LOG=(); STEP_CUR=""
+step_end() { local now; now=$(date +%s); [ -n "$STEP_CUR" ] && STEP_LOG+=("$STEP_CUR $((now - T_LAST))s"); T_LAST=$now; }
+step() { step_end; STEP_CUR="[$1]"; echo; echo "================ [$1/8] $2 ================"; }
+# ROS2 환경 자동 적용 (R3.1b-u2): ROS2 -> ~/ros2_ws(rplidar 등) -> 기존 Run80 설치본. 사용자가 미리 source 하지 않아도 됨
+ros_env() {
+  [ -f "$ROS_SETUP" ] || return 1
+  # shellcheck disable=SC1090
+  source "$ROS_SETUP" >/dev/null 2>&1 || return 1
+  [ -f "$HOME/ros2_ws/install/setup.bash" ] && source "$HOME/ros2_ws/install/setup.bash" >/dev/null 2>&1
+  [ -f "$WS/install/setup.bash" ] && source "$WS/install/setup.bash" >/dev/null 2>&1
+  return 0
+}
 warn() { echo "[경고] $*"; WARN+=("$*"); }
 info() { echo "  $*"; }
 
@@ -229,6 +253,11 @@ for p in tt02_core tt02_msgs tt02_hw tt02_perception tt02_drive tt02_recorder tt
 NEW_VER=$(head -1 "$SRC_WS/VERSION" 2>/dev/null); OLD_VER=$(head -1 "$WS/VERSION" 2>/dev/null)
 info "설치본 버전: ${OLD_VER:-(VERSION 없음: R3.1 이전 설치본)}   MANIFEST $( [ -f "$WS/MANIFEST.sha256" ] && sha256sum "$WS/MANIFEST.sha256" | cut -c1-12 || echo 없음)"
 info "새 소스 버전: ${NEW_VER:-(VERSION 없음)}   MANIFEST $(sha256sum "$SRC_WS/MANIFEST.sha256" | cut -c1-12)"
+if ros_env; then info "ROS2 환경 자동 적용: ${ROS_DISTRO:-?} + $( [ -f "$HOME/ros2_ws/install/setup.bash" ] && echo '~/ros2_ws + ')~/tt02_run80_ws/install"
+elif [ "$MODE" = update ]; then die "ROS2 설정 없음: $ROS_SETUP (RUN80_ROS_SETUP 로 지정 가능)"
+else warn "ROS2 설정 없음: $ROS_SETUP"; fi
+info "병렬 작업 $JOBS (CPU $(nproc 2>/dev/null), 가용 메모리 $(awk '/^MemAvailable:/{printf "%.1f GB", $2/1048576}' /proc/meminfo))  ccache $( [ "${LAUNCH[1]}" = "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" ] && echo 사용 || echo '없음(설치 시 중복 컴파일 제거: sudo apt install ccache)')"
+[ "$MODE" = update ] && [ "${LAUNCH[1]}" = "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" ] && ccache -z >/dev/null 2>&1   # 이번 업데이트 적중률만 집계
 command -v colcon >/dev/null || die "colcon 없음"
 command -v cmake >/dev/null || die "cmake 없음"
 R=$(running)
@@ -311,10 +340,28 @@ info "colcon 증분 빌드: ${BUILD_SET[*]:-(없음)}   (변경 패키지: ${PKG
 NEEDL="${!NEED[*]}"; info "새 실행파일이어야 하는 노드: ${NEEDL:-(없음)}"
 [ $CORE_SRC = 1 ] && info "tt02_core 라이브러리 변경 -> ${CORE_USERS[*]} 재링크"
 [ $MSGS = 1 ] && info "ROS2 메시지 변경 -> ${MSG_USERS[*]} 재생성 헤더로 재컴파일"
-if [ $CORE_LIB = 1 ] || [ $CORE_TEST = 1 ] || [ ! -f "$CB/CMakeCache.txt" ]; then TESTPLAN=full; info "코어 시험: 증분 빌드 + 단위시험 전체"
-elif [ ${#BUILD_SET[@]} -gt 0 ]; then TESTPLAN=safety; info "코어 시험: 안전 회귀(test_safety_core, test_drive)"
-else TESTPLAN=none; info "코어 시험: 없음 (빌드 대상 없음)"; fi
-[ $REPLAY = 1 ] && info "기록 재생 도구 재빌드"
+# 시험 선택 (R3.1b-u2): 코어 라이브러리·빌드설정·공용 시험 헤더 변경 -> 전체 / 시험 파일만 -> 그 시험 + 안전 회귀 / 그 외 빌드 -> 안전 회귀
+ALL_TESTS=(); for f in "$SRC_WS"/src/tt02_core/test/test_*.cpp; do [ -f "$f" ] && ALL_TESTS+=("$(basename "$f" .cpp)"); done
+SAFETY_TESTS=(test_safety_core test_drive)
+TESTSEL=(); TOOLSEL=(); TEST_ALL=0
+[ $CORE_LIB = 1 ] || [ ! -f "$CB/CMakeCache.txt" ] && TEST_ALL=1
+while read -r p; do case "$p" in
+  src/tt02_core/test/test_*.cpp) [ -f "$SRC_WS/$p" ] && TESTSEL+=("$(basename "$p" .cpp)") ;;
+  src/tt02_core/test/tool_*.cpp) [ -f "$SRC_WS/$p" ] && TOOLSEL+=("$(basename "$p" .cpp)") ;;
+  src/tt02_core/test/*) TEST_ALL=1 ;;          # sim_world.hpp 등 공용 시험 코드
+esac; done < <(cat "$TMPD/changed" "$TMPD/added" "$TMPD/removed")
+if [ $TEST_ALL = 1 ]; then TESTSEL=("${ALL_TESTS[@]}"); TESTPLAN=full
+elif [ ${#TESTSEL[@]} -gt 0 ] || [ ${#BUILD_SET[@]} -gt 0 ] || [ ${#TOOLSEL[@]} -gt 0 ]; then TESTSEL+=("${SAFETY_TESTS[@]}"); TESTPLAN=part
+else TESTPLAN=none; fi
+mapfile -t TESTSEL < <(printf '%s\n' "${TESTSEL[@]}" | awk 'NF && !s[$0]++')
+case $TESTPLAN in
+  full) info "코어 시험: 전체 ${#TESTSEL[@]}종 (코어 라이브러리·공용 시험 코드 변경), 병렬 $JOBS" ;;
+  part) info "코어 시험: ${TESTSEL[*]} (변경 범위 기준, 안전 회귀 포함), 병렬 $JOBS" ;;
+  none) info "코어 시험: 없음 (빌드 대상 없음)" ;;
+esac
+[ ${#TOOLSEL[@]} -gt 0 ] && info "분석 도구 컴파일 확인: ${TOOLSEL[*]}"
+[ $CORE_LIB = 1 ] && info "분석 도구 tool_* 는 업데이트에서 빌드하지 않음 (필요 시: cmake --build ~/tt02_run80_ws/build_core_check --target <tool_이름>)"
+[ $REPLAY = 1 ] && info "기록 재생 도구 갱신 (재생 코드·코어 헤더·load_config 변경 시만 컴파일, 그 외 재링크만)"
 [ $BEV = 1 ] && info "BEV 변환기 변경 -> yml 재생성 후 내용이 다를 때만 교체"
 [ $CMDS = 1 ] && info "install_run80.sh 변경 -> 명령 파일 재생성 후 내용이 다를 때만 교체"
 [ ${#MODEL_NEW[@]} -gt 0 ] && info "YOLO 엔진 교체: ${MODEL_NEW[*]}" || info "YOLO 엔진·BEV 캘리브레이션: 유지"
@@ -381,31 +428,33 @@ for p in "${YAMLCHK[@]}"; do "$PY" -I -c "import yaml,sys; yaml.safe_load(open(s
 
 # ------------------------------------------------------------------ 5. 코어 증분 빌드·시험
 step 5 "C++ 코어 증분 빌드·시험 (합성 시험: 실주행 검증 아님)"
-if [ "$TESTPLAN" != none ]; then
-  if [ ! -f "$CB/CMakeCache.txt" ]; then
-    cmake -S "$WS/src/tt02_core" -B "$CB" -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=ON >/dev/null || fail "코어 cmake 실패"
+if [ "$TESTPLAN" != none ] || [ ${#TOOLSEL[@]} -gt 0 ]; then
+  if [ -f "$CB/CMakeCache.txt" ] && ! grep -q "^CMAKE_CXX_COMPILER_LAUNCHER:[A-Z]*=${LAUNCH[1]#-DCMAKE_CXX_COMPILER_LAUNCHER=}\$" "$CB/CMakeCache.txt"; then
+    # ccache 사용 여부만 바뀜 (재컴파일 없음). 재구성이 안 되는 검사 빌드(폴더 이동 등)는 새로 구성 (주행 설치본과 무관한 시험 전용 폴더)
+    cmake "${LAUNCH[@]}" "$CB" >/dev/null 2>&1 || { warn "코어 검사 빌드 재구성 실패 -> 새로 구성: $CB"; rm -rf "$CB"; }
   fi
-  if [ "$TESTPLAN" = full ]; then
-    cmake --build "$CB" -j"$JOBS" || fail "코어 빌드 실패"
-    ( cd "$CB" && ctest --output-on-failure ) || fail "코어 단위시험 실패"
-  else
-    cmake --build "$CB" -j"$JOBS" --target test_safety_core test_drive || fail "안전 회귀시험 빌드 실패"
-    ( cd "$CB" && ctest --output-on-failure -R '^(test_safety_core|test_drive)$' ) || fail "안전 회귀시험 실패"
+  if [ ! -f "$CB/CMakeCache.txt" ]; then
+    cmake -S "$WS/src/tt02_core" -B "$CB" -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=ON "${LAUNCH[@]}" >/dev/null || fail "코어 cmake 실패"
+  fi
+  # 필요한 시험·도구 대상만 빌드 (분석 도구 tool_* 는 바뀐 경우만). 라이브러리는 의존성으로 함께 빌드
+  cmake --build "$CB" -j"$JOBS" --target "${TESTSEL[@]}" "${TOOLSEL[@]}" || fail "코어 빌드 실패"
+  if [ ${#TESTSEL[@]} -gt 0 ]; then
+    RX="^($(IFS='|'; echo "${TESTSEL[*]}"))\$"
+    ( cd "$CB" && ctest --output-on-failure -j"$JOBS" -R "$RX" ) || fail "코어 단위시험 실패"
+    n=$(cd "$CB" && ctest -N -R "$RX" | awk '/Total Tests:/{print $3}')
+    [ "${n:-0}" -eq ${#TESTSEL[@]} ] || fail "선택한 시험 ${#TESTSEL[@]}종 중 ${n:-0}종만 등록됨"
   fi
 else echo "건너뜀 (빌드 대상 없음)"; fi
 if [ $REPLAY = 1 ] && [ -f "$WS/tools/replay/build_replay.sh" ]; then
   { [ -f "$CB/libtt02_core.a" ] || cmake --build "$CB" -j"$JOBS" --target tt02_core >/dev/null; } &&
-  bash "$WS/tools/replay/build_replay.sh" "$CB" "$WS/tools/replay" >/dev/null 2>&1 \
-    && echo "기록 재생 도구 재빌드: $WS/tools/replay/replay80" || warn "기록 재생 도구 빌드 실패 (주행과 무관)"
+  RP=$(bash "$WS/tools/replay/build_replay.sh" "$CB" "$WS/tools/replay" 2>&1) \
+    && echo "기록 재생 도구: $(echo "$RP" | tr '\n' ' ')" || warn "기록 재생 도구 빌드 실패 (주행과 무관)"
 fi
 
 # ------------------------------------------------------------------ 6. colcon 증분 빌드
 step 6 "ROS2 colcon 증분 빌드"
 if [ ${#BUILD_SET[@]} -gt 0 ]; then
-  set +u
-  [ -f "$ROS_SETUP" ] || fail "ROS2 설정 없음: $ROS_SETUP"
-  source "$ROS_SETUP"
-  [ -f "$HOME/ros2_ws/install/setup.bash" ] && source "$HOME/ros2_ws/install/setup.bash"
+  [ -n "${ROS_DISTRO:-}" ] || ros_env || fail "ROS2 환경 적용 실패: $ROS_SETUP"
   cd "$WS" || fail "cd $WS"
   echo "대상: ${BUILD_SET[*]}  (build/ 재사용, 바뀐 대상만 컴파일·링크)"
   MAKEFLAGS="-j$JOBS" colcon build "${COLCON_ARGS[@]}" --packages-above "${PKGS[@]}" || fail "colcon 빌드 실패 (로그: $WS/log/latest_build)"
@@ -482,4 +531,6 @@ echo "버전        : ${OLD_VER:-(이전 VERSION 없음)} -> ${NEW_VER:-?}"
 echo "빌드 패키지 : ${BUILD_SET[*]:-(없음)}"
 echo "백업        : $BK   (되돌리기: bash $SRC_WS/update_run80.sh --rollback)"
 if [ ${#WARN[@]} -gt 0 ]; then echo "경고 ${#WARN[@]}건:"; for w in "${WARN[@]}"; do echo "  - $w"; done; fi
+step_end; echo "소요 시간  : 총 $(( $(date +%s) - T_START ))s  (${STEP_LOG[*]})"
+command -v ccache >/dev/null && [ "${RUN80_CCACHE:-1}" != 0 ] && echo "ccache     : $(ccache -s 2>/dev/null | awk '/Hits:/{print "적중 "$2"/"$4; exit}')"
 echo "실행 방법은 그대로: run80 (다른 창) -> status80 / start / stop / log80"

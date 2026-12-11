@@ -22,6 +22,27 @@ Polyline lane_resample(const Polyline& poly, double step) {
   return out;
 }
 
+Polyline smooth_path(const Polyline& poly, double step, double half) {
+  if (poly.size() < 3) return poly;
+  std::vector<double> s(poly.size(), 0.);
+  for (size_t i = 1; i < poly.size(); ++i) s[i] = s[i - 1] + norm(poly[i] - poly[i - 1]);
+  if (s.back() < 2 * step) return poly;
+  Polyline out;
+  for (double u = 0; u <= s.back() + 1e-9; u += step) {
+    double S[5] = {0, 0, 0, 0, 0}, X[3] = {0, 0, 0}, Y[3] = {0, 0, 0};   // 가중 최소제곱 x(s), y(s) = a + b t + c t^2, t = s - u
+    for (size_t i = 0; i < poly.size(); ++i) {
+      double t = s[i] - u; if (std::abs(t) > half) continue;
+      double w = 1 - (t / half) * (t / half), tp = 1;
+      for (int k = 0; k < 5; ++k) { S[k] += w * tp; if (k < 3) { X[k] += w * tp * poly[i].x; Y[k] += w * tp * poly[i].y; } tp *= t; }
+    }
+    double det = S[0] * (S[2] * S[4] - S[3] * S[3]) - S[1] * (S[1] * S[4] - S[3] * S[2]) + S[2] * (S[1] * S[3] - S[2] * S[2]);
+    if (std::abs(det) < 1e-12 || S[0] < 3) continue;   // 창 안 점 부족 (양 끝): 건너뜀
+    auto a0 = [&](const double* R) { return (R[0] * (S[2] * S[4] - S[3] * S[3]) - S[1] * (R[1] * S[4] - S[3] * R[2]) + S[2] * (R[1] * S[3] - S[2] * R[2])) / det; };
+    out.push_back({a0(X), a0(Y)});
+  }
+  return out.size() >= 3 ? out : poly;
+}
+
 Polyline clean_path_prefix(const Polyline& raw) {
   // r62_prefix 원문
   int n = int(raw.size());

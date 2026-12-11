@@ -89,6 +89,8 @@ class LaneExtractor {
 
 // 공용 기하 함수 (원본과 동일)
 Polyline lane_resample(const Polyline& poly, double step);  // 등간격 + 3점 평활
+// 국부 2차 회귀 평활 (호길이 ±half 창, step 등간격): 곡률을 줄이지 않고 점 잡음만 제거 (계획 기준선용)
+Polyline smooth_path(const Polyline& poly, double step = .05, double half = .20);
 Polyline clean_path_prefix(const Polyline& poly);           // r62_prefix
 bool usable_path(const Polyline& p, double min_radius, size_t min_points);
 std::vector<double> path_curvatures(const Polyline& p);

@@ -15,7 +15,7 @@
 | B | 완료 | docs/results/R2_B_modules.txt |
 | C | 완료 | docs/results/R2_C_g2_arbiter.txt |
 | D | 완료 | docs/results/R2_D_branch.txt |
-| E | 대기 | |
+| E | 완료 | docs/results/R2_E_obstacle.txt (잡음 하 재승인 증가는 한계로 기록) |
 | F | 대기 | |
 
 ## 작업 로그
@@ -69,3 +69,9 @@
   방향 미확인 시 감속 -> 꼭짓점 앞 .60 m 정지 -> 재탐색. 같은 꼭짓점 거부 유지. ObstacleMission 진입은 카메라-LiDAR 매칭 필수.
 - 시뮬레이터 실제 분기·합류 형상. branch_then_obstacle 은 test_branch 로 이동.
 - E 입력: 진입 1.6 m / 종료 1.4 m 불일치, 점선 미관측 시 vehicle_outside_corridor 정지.
+
+### E. CorridorPlanner 추가 검증 (완료)
+- test_obstacle 9종 추가(곡선·차선/자세 잡음·스캔 시각 오차·점선 미관측). 수정 전 8 FAIL -> 수정 후 16종 PASS.
+- 진입/종료 판정 통일(LocalRoad.blocked), smooth_path 기준선 평활, 흰 점선 경계일 때 옆 차로 통로 생성.
+- 한계: 차선 잡음 하 회피경로 재승인 약 3배. world 기준선 평활 시도했으나 악화되어 원복.
+- F 입력: 설치 스크립트(ROS_DOMAIN_ID 77, alias 충돌, --base-paths src, dry_run·준비 표시), path_x/y, Replay·성능 로그, MANIFEST.

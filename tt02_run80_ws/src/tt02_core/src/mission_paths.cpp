@@ -85,11 +85,10 @@ std::optional<ActivePath> ObstacleMission::propose(const PlanContext& c, const M
   if (!road.ok) tel.avoid_reason = "road_stale";
   std::optional<ActivePath> cand;
   if (auto w = gen_.step(road.frame, c, PathSource::Avoid, &tel.avoid_reason)) cand = make_path(*w, PathSource::Avoid, c);
-  // 회피 종료: 자차 차로 전방 비어 있음 + 차로 중심/평행 정렬
-  if (road.frame.center.size() > 1) {
+  // 회피 종료: 자차 차로 전방 비어 있음(진입과 같은 막힘 판정 LocalRoad.blocked) + 차로 중심/평행 정렬
+  if (road.ok && road.frame.center.size() > 1) {
     Projection pv = project(road.frame.center, {0, 0});
-    bool free = !CorridorPlanner::lane_blocked(road.frame, *c.pts, road.lane_d, 1.4, c_.blocked_half);
-    if (free && std::abs(pv.lateral - road.lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) done_ = true;
+    if (!road.blocked && std::abs(pv.lateral - road.lane_d) < .05 && std::abs(wrap(-pv.heading)) < .05) done_ = true;
   }
   return cand;
 }

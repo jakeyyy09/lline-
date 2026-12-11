@@ -52,6 +52,11 @@ struct Options {
   double fork_s = -1;                                    // V(갈림) 꼭짓점 station (표지판 동반). 분기 도로는 road.apex_s()
   char fork_sign = 'A'; double sign_t0 = 0, sign_ds = -.6;   // 갈림길 표지판 'A'/'B'/0(없음), 이 시각 이후에만 검출, 위치 = fork_s + sign_ds
   double obstacle_det_dy = 0;                            // 카메라 obstacle 지면점 횡오차 [m] (투영 오차·오검출 모사)
+  // 측정 오차 (R2-E): 오도메트리 추정 자세 = 곡률 적분(곡률 배율 오차 + 주행거리당 방향 편류) / 차선 프레임 강체 잡음 / 스캔 시각 오차
+  double yaw_drift = 0, k_scale_err = 0, odo_scale = 1;  // [rad/m], 곡률 배율 오차, 주행거리 배율
+  double lane_noise = 0, lane_noise_h = 0, lane_jitter = 0;   // 차선 프레임 횡 이동 σ [m], 회전 σ [rad] (x=0.9 m 기준), 점 잡음 σ [m]
+  double scan_stamp_err = 0;                             // 스캔 시각 기록 오차 [s] (+: 실제보다 늦게 기록)
+  bool lane_colors = false;                              // 차로 경계 색(노랑/흰 점선) 보고 (false: 미상 -1, 기존 시험 조건)
   double hide_dash_s1 = -1;                              // 이 station 전까지 흰 점선 관측 없음 (장애물 구간 입구: 점선 미관측)
   double coast_brake = .9, coast_neutral = .5;
   double t_max = 40, s_end = 1e9; bool verbose = false; double y0 = 0; bool cone_cam = true;   // false: 카메라 cone 검출 누락
@@ -88,17 +93,18 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
   struct Hist { double t; Pose2 p; double odo; }; std::vector<Hist> hist;
   double next_lane = 0, next_scan = 0, next_sign = 0, next_plan = 0, next_steer = 0; uint32_t seq = 0, sseq = 0;
   PlanTelemetry pt; ControlTelemetry ct; bool prev_brake = false; int steer_us = 1730; uint32_t last_seq = 0; double last_kc = kNaN;
+  Pose2 est = pose; std::mt19937 nrng(11); std::normal_distribution<double> N01(0, 1);   // est: 코어가 받는 추정 자세 (오차 없으면 pose 와 동일)
   for (int it = 0; it * .02 < o.t_max; ++it) {
     double t = it * .02;
     if (o.popup_t >= 0 && t >= o.popup_t && !popped) { boxes.push_back(o.popup); popped = true; }
     hist.push_back({t, pose, car.odo});
-    if (!(o.motion_drop && t >= o.motion_drop_t)) core.on_motion({t, pose, car.odo, car.v, k, true});
+    if (!(o.motion_drop && t >= o.motion_drop_t)) core.on_motion({t, est, car.odo * o.odo_scale, car.v * o.odo_scale, k, true});
     // 차선 인식
     if (t >= next_lane) {
       next_lane += 1. / o.lane_hz;
       bool drop = t >= o.lane_drop_t0 && t <= o.lane_drop_t1;
       if (!drop) {
-        LaneFrame f; f.stamp = t; f.pose = pose; f.odo = car.odo; f.pose_ok = true; f.seq = ++seq;
+        LaneFrame f; f.stamp = t; f.pose = est; f.odo = car.odo * o.odo_scale; f.pose_ok = true; f.seq = ++seq;
         Projection pv = road.proj({pose.x, pose.y}); double bd = kInf, ego = 0;
         for (double l : road.lanes) if (std::abs(pv.lateral - l) < bd) { bd = std::abs(pv.lateral - l); ego = l; }
         // d(st): 횡위치 함수, ok(st): 그 station 에 선이 실제로 있는지
@@ -133,6 +139,12 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         }
         f.has_left = f.left.size() >= 8; f.has_right = f.right.size() >= 8;
         if (hide) { f.has_left = false; f.has_right = false; }
+        if (o.lane_colors && !road.branch()) { f.left_yellow = std::abs(ego + .26) > .5 ? 1 : 0; f.right_yellow = std::abs(ego - .26) > .5 ? 1 : 0; }   // 차로 경계 색 (인식기 yellow 판정 모사)
+        if (o.lane_noise > 0 || o.lane_noise_h > 0 || o.lane_jitter > 0) {   // 프레임 단위 강체 잡음 (BEV 투영·피치) + 점 잡음
+          double dy = o.lane_noise * N01(nrng), dh = o.lane_noise_h * N01(nrng), c = std::cos(dh), sn = std::sin(dh);
+          auto tf = [&](Polyline& l) { for (auto& q : l) { double x = q.x - .9, y = q.y; q = {.9 + c * x - sn * y + o.lane_jitter * N01(nrng), sn * x + c * y + dy + o.lane_jitter * N01(nrng)}; } };
+          tf(f.center); tf(f.left); tf(f.right); for (auto& ob : f.observed) tf(ob.xy);
+        }
         if (o.fork_s > 0 && pv.station < o.fork_s) { Vec2 q = pose.to_local(road.at(o.fork_s, road.branch() ? 0. : ego)); if (q.x >= .45 && q.x <= 1.8) f.fork_x = q.x; }
         if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s, ego)); if (q.x >= .45 && q.x <= 1.8) { static std::mt19937 rng(7); std::normal_distribution<double> n(0, .01); f.stop_line_x = q.x + n(rng); } }
         if (f.center.size() >= 8 || f.has_left || f.has_right) lanes.push_back({t + o.lane_latency, f});   // 중심선이 끊겨도(V 꼭짓점) 경계선 관측이면 게시
@@ -141,7 +153,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     for (auto itl = lanes.begin(); itl != lanes.end();) { if (itl->avail <= t) { core.on_lane(itl->f); itl = lanes.erase(itl); } else ++itl; }
     // LiDAR
     if (t >= next_scan && !(o.scan_drop && t >= o.scan_drop_t)) {
-      next_scan += .1; ScanFrame s; s.stamp = t; s.odo = car.odo;   // 자세는 DriveCore 가 PoseHistory 로 결합
+      next_scan += .1; ScanFrame s; s.stamp = t + o.scan_stamp_err; s.odo = car.odo * o.odo_scale;   // 자세는 DriveCore 가 PoseHistory 로 결합
       const bool blind = t >= o.scan_blind_t; s.n_beams = 360; s.n_valid = blind ? 0 : 360;   // [합성] 장애물 없는 광선은 rmax 밖 벽 반사
       Vec2 org{pose.x + lc.lx * std::cos(pose.yaw), pose.y + lc.lx * std::sin(pose.yaw)};
       for (int a = 0; a < 360; ++a) {
@@ -180,6 +192,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     prev_brake = ct.brake;
     double o0 = car.odo; car.step(us, .02); double v = (car.odo - o0) / .02; M.dist += std::abs(car.odo - o0);
     kinematic_step(pose, k, v, .02);
+    kinematic_step(est, k * (1 + o.k_scale_err), v * o.odo_scale, .02); est.yaw += o.yaw_drift * std::abs(v * .02);   // 추정 자세: 곡률 적분 (IMU 없음)
     for (auto& b : boxes) { double c = body_clear(pose, b); M.min_clear = std::min(M.min_clear, c); if (c <= 0) M.collided = true; }
     Projection pr = road.proj({pose.x, pose.y});
     double bd = kInf; for (double l : road.lanes) bd = std::min(bd, std::abs(pr.lateral - l));

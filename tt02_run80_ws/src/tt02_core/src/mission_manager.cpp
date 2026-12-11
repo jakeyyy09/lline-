@@ -15,7 +15,7 @@ namespace {
 // 인식 프레임 -> 현재 차량좌표 도로 모델 (최신 관측 1프레임, 장거리 world 지도 사용 안 함)
 RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width) {
   RoadFrame r; r.lane_width = lane_width;
-  Polyline ctr = f.center;
+  Polyline ctr = smooth_path(f.center);   // 인식 점 잡음 제거 (곡률 보존 국부 2차 회귀): 계획 기준선
   if (ctr.size() < 2) return r;
   // 중심선을 차량 뒤 0.4 m 까지 접선 연장
   Vec2 a = ctr[0], b = ctr[std::min<size_t>(3, ctr.size() - 1)]; Vec2 t = b - a; double L = norm(t);
@@ -30,8 +30,10 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
     return v[v.size() / 2];
   };
   for (auto& o : f.observed) { double d = line_off(o.xy); if (std::isfinite(d)) offs.push_back(d); }
-  if (f.has_left) { double d = line_off(f.left); if (std::isfinite(d)) offs.push_back(d); }
-  if (f.has_right) { double d = line_off(f.right); if (std::isfinite(d)) offs.push_back(d); }
+  // 자차 차로 경계가 흰 점선(yellow == 0)이면 그 너머는 차로 (점선 = 차로 구분선). 노란선·미상(-1)은 경계로만 사용 (보수적)
+  const double ol = f.has_left ? line_off(f.left) : kNaN, orr = f.has_right ? line_off(f.right) : kNaN;
+  if (std::isfinite(ol)) offs.push_back(f.left_yellow == 0 ? ol + lane_width : ol);
+  if (std::isfinite(orr)) offs.push_back(f.right_yellow == 0 ? orr - lane_width : orr);
   double dl = lane_width / 2, dr = -lane_width / 2;
   for (double d : offs) { dl = std::max(dl, d); dr = std::min(dr, d); }
   r.d_left = dl; r.d_right = dr;   // 관측된 가장 바깥 차선까지만 주행 가능 (보수적)

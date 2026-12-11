@@ -16,7 +16,7 @@ static DriveConfig base() { DriveConfig c; c.mission.start_state = "WAIT_START";
 static Road branch_road() { Road r; r.build({{24, 0}}); r.lanes = {0.}; r.edge = .26; r.br_s0 = 6.0; return r; }
 
 struct BranchTrace {
-  bool committed = false, exited = false, obstacle = false; double commit_t = -1, stop_gap = kNaN, lat_mid = kNaN, t_stopped_before_apex = -1;
+  bool committed = false, exited = false, obstacle = false, cam_rejected = false; double commit_t = -1, stop_gap = kNaN, lat_mid = kNaN, t_stopped_before_apex = -1;
   std::string last_reason, modes;
 };
 static BranchTrace trace(const Road& r, const Options& o, Metrics& m, DriveConfig cfg = base()) {
@@ -25,6 +25,7 @@ static BranchTrace trace(const Road& r, const Options& o, Metrics& m, DriveConfi
     if (p.path_mode == "BRANCH:committed" && !b.committed) { b.committed = true; b.commit_t = t; }
     if (b.committed && p.path_mode == "LANE") b.exited = true;
     if (p.path_mode == "OBSTACLE") b.obstacle = true;
+    if (p.reason.rfind("fork_rejected:obstacle", 0) == 0) b.cam_rejected = true;
     if (b.modes.find(p.path_mode) == std::string::npos) b.modes += p.path_mode + " ";
     Projection pr = r.proj({pose.x, pose.y});
     if (std::isfinite(mid) && std::abs(pr.station - mid) < .05) b.lat_mid = pr.lateral;
@@ -105,6 +106,27 @@ int main(int argc, char** argv) {
     check("branch_then_obstacle_pass", b.committed && b.exited && b.obstacle && m.reached && !m.collided && !m.offroad,
           fmt("committed=%d exited=%d obstacle_mission=%d reached=%d collided=%d offroad=%d min_clear=%.3f t=%.1f modes=%s", b.committed, b.exited, b.obstacle,
               m.reached, m.collided, m.offroad, m.min_clear, m.t_end, b.modes.c_str()));
+  }
+  // (R3.1d) 실차 run80_20261212_003813 유형: 꼭짓점 위 표지판 기둥(LiDAR 만, 직진 차로 중앙) + 꼭짓점 앞 옆 상자(카메라 장애물 장면 일시 거부)
+  //   기대: 장애물 미션 미진입(A안), 장면 거부 만료 후 같은 꼭짓점 재인식, 분기 경로 기준 검사 통과 -> 갈림길 진입·종료, 무충돌
+  for (char sg : {'A', 'B'}) {
+    const char* n = sg == 'A' ? "branch_apex_pole_scene_A" : "branch_apex_pole_scene_B";
+    if (!want(n)) continue;
+    Road r = branch_road(); Options o = vo; o.fork_s = r.apex_s(); o.fork_sign = sg; o.s_end = r.merge_s() + 3; o.t_max = 60;
+    o.boxes = {{r.apex_s() - 3, 0., .035, .035, false, true}, {r.apex_s() - 1.3 - 3, sg == 'A' ? -.45 : .45, .15, .15}};
+    Metrics m; BranchTrace b = trace(r, o, m);
+    bool side = sg == 'A' ? b.lat_mid > .30 : b.lat_mid < -.30;
+    check(n, b.cam_rejected && b.committed && b.exited && side && !b.obstacle && m.reached && !m.offroad && !m.collided,
+          fmt("cam_rejected=%d committed=%d exited=%d lat_mid=%.3f obstacle_mission=%d reached=%d collided=%d min_clear=%.3f modes=%s last=%s", b.cam_rejected, b.committed, b.exited, b.lat_mid,
+              b.obstacle, m.reached, m.collided, m.min_clear, b.modes.c_str(), b.last_reason.c_str()));
+  }
+  // (R3.1d) 분기 경로 위 장애물: 선택 방향 차로 안 상자 -> 진입하지 않고 감속·꼭짓점 앞 정지 (회피 없음), 무충돌
+  if (want("branch_path_blocked")) {
+    Road r = branch_road(); Options o = vo; o.fork_s = r.apex_s(); o.fork_sign = 'A'; o.s_end = r.merge_s() + 3; o.t_max = 30;
+    o.boxes = {{r.apex_s() + .4 - 3, .30, .15, .15, false, true}};   // 꼭짓점 0.4 m 뒤 A 차로 (카메라 미검출: 장애물 미션 대신 분기 경로 검사만 시험)
+    Metrics m; BranchTrace b = trace(r, o, m);
+    check("branch_path_blocked", !b.committed && b.t_stopped_before_apex > 0 && !m.collided && !m.offroad && b.last_reason.find("branch_path_blocked") != std::string::npos,
+          fmt("committed=%d stopped_before_apex_t=%.1f bumper_gap=%.3f collided=%d last=%s", b.committed, b.t_stopped_before_apex, b.stop_gap, m.collided, b.last_reason.c_str()));
   }
 #ifdef HAVE_FORK
   // ---------- 8. 단위: 점선쌍 / 장애물 장면 / 카메라-LiDAR 매칭 ----------

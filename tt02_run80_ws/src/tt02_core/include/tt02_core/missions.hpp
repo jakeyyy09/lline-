@@ -12,10 +12,7 @@ namespace tt02 {
 class CorridorPath {
  public:
   CorridorPlanner planner; bool ok = true; RoadFrame rf;   // rf: 이번 주기 계획 기준 도로 (verify 공용)
-  bool use_obs = false;             // (R3.1c) 장애물 점 = LiDAR + 카메라 가상 점유 (PlanContext.obs_pts). 회피 미션만 사용, 라바콘은 LiDAR만
-  double pref_lane = kNaN;          // (R3.1c) 복귀 선호 차로 횡위치 (NaN: 기존 현재 차로). 기존 경로 끝이 다르면 새 차선 프레임마다 재계획 시도
-  void reset() { ok = true; rf = RoadFrame{}; edge_n_ = end_n_ = 0; pref_lane = kNaN; }
-  const Polyline& obs(const PlanContext& c) const { return use_obs && c.obs_pts ? *c.obs_pts : *c.pts; }
+  void reset() { ok = true; rf = RoadFrame{}; edge_n_ = end_n_ = 0; }
   // 기존 확정 경로 우선: 남은 전체 구간을 최신 스캔으로 검증(충돌·추종 실패·근접 이격은 즉시 재계획, 도로 경계·끝 정렬은 연속 프레임 확인)해
   // 유지 가능하면 DP 재계획 없이 유지(ok, nullopt). 아니면 기존 CorridorPlanner DP 로 새 경로 생성 -> world 경로 반환.
   // 새 경로 실패 시 기존 확정 경로를 최신 스캔으로 재검증(ok)
@@ -65,9 +62,6 @@ class ObstacleMission : public PathMission {   // 차로 점유물 회피 (LiDAR
   const DriveConfig& c_; CorridorPath gen_; bool done_ = false;
   double obs_odo_ = kNaN, obs_t_ = -1e18, block_t_ = -1e18;
   double exit_odo_ = -1e18;   // (R3.1) 추종 경로 막힘으로만 진입한 경우: 진입 시 막힘 위치에 도달하기 전에는 회피 종료 금지
-  // (R3.1c) 원래 차로 기억: 진입 시 차로 중심선(world) + 그 기준 차로 횡위치. 차량 전체가 장애물을 지난 뒤(passed_) 복귀 선호
-  Polyline origin_w_; double origin_ld_ = kNaN, enter_odo_ = 0, enter_s_ = kNaN; bool passed_ = false;
-  double origin_d(const PlanContext& c) const;   // 원래 차로의 현재 도로좌표 횡위치 (현재 차로 목록에 대응되지 않으면 NaN)
   mutable double arc_block_t_ = -1e18;   // (R3.1b) 원호 추종 중 막힘(확인됨) 마지막 관측 시각: 막힘 판정 깜빡임에도 감속 유지 (obstacle_mem_s)
   mutable double probe_t_ = kNaN; mutable bool probe_ok_ = false; mutable std::string probe_reason_;   // (R3.1) 추종 경로 막힘 시 회피 경로 사전 계획 결과 (같은 주기 기록용)
 };
@@ -112,12 +106,18 @@ class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override;
  private:
   void forget_fork() { fork_n_ = 0; apex_odo_ = kNaN; }
+  int side() const { return choice_ ? (((choice_ == 'A') == c_.mission.branch_a_left) ? 1 : -1) : 0; }
+  // (R3.1d) 분기 경로 (선택 방향 경계선 + 차로폭/2 안쪽, f 차량좌표) - propose 와 진입 전 검사가 같은 경로를 사용
+  std::optional<Polyline> branch_ref(const LaneFrame& f, int side) const;
+  // (R3.1d B안) 진입 전 생성한 분기 경로를 기준으로 기존 충돌 검사(path_blocked, blocked_ahead/blocked_half) - 매 주기 재계산
+  bool branch_clear(const PlanContext& c, double* s_first = nullptr) const;
   const DriveConfig& c_; std::string phase_ = "committed";
   // 방향 판단 (A/B 표지판만, 기본 방향 없음)
   char choice_ = 0; std::string choice_why_;
-  // V 판단 (V 관측 + 거부: 점선쌍 3차로 / 카메라 장애물 장면 / 카메라-LiDAR 장애물 매칭 / 차로 막힘)
+  // V 판단 (V 관측 + 거부: 점선쌍 3차로 / 카메라 장애물 장면 / 카메라-LiDAR 장애물 매칭). (R3.1d) 차로 막힘은 V 거부가 아니라 분기 경로 충돌 검사로 판단
   int fork_n_ = 0; double apex_odo_ = kNaN; std::string veto_; double veto_t_ = -1e18, veto_odo_ = 0;
   double rejected_apex_ = kNaN;   // 거부된 V 꼭짓점(odo): 같은 꼭짓점(±.30 m)은 통과할 때까지 다시 V 로 해석하지 않음
+  bool rejected_cam_ = false;     // (R3.1d) 그 거부가 카메라 장애물 장면·매칭 근거 -> A/B 방향 확정 시 해제
   double cool_ = -1e18, commit_odo_ = 0, exit_odo_ = 0; int pair_n_ = 0; bool exit_ = false;
   bool fork_confirmed() const { return fork_n_ >= c_.mission.fork_confirm && std::isfinite(apex_odo_); }
 };

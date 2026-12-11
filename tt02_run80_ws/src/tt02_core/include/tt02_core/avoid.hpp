@@ -46,9 +46,8 @@ class CorridorPlanner {
  public:
   AvoidConfig cfg; Footprint fp; SteerModel sm;
   // pts: 장애물 점(계획 시점 차량좌표). prev_d: 이전 계획을 현재 도로좌표로 옮긴 (s,d) (없으면 빈 벡터)
-  // pref_lane (R3.1c): 유지 비용(w_stay) 기준 차로 횡위치. NaN 이면 현재 점유 차로 (기존). 장애물 회피 후 원래 차로 복귀 선호용 (강제 아님)
   AvoidPlan plan(const RoadFrame& road, const Polyline& pts, double k0, double speed,
-                 const std::vector<Vec2>& prev_sd, double pref_lane = kNaN) const;
+                 const std::vector<Vec2>& prev_sd) const;
   // 현재 차로 전방 점유 여부 (회피 필요 판단)
   static bool lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead, double half_w,
                            double* s_first = nullptr);

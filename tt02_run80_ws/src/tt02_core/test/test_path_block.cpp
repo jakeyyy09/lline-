@@ -51,7 +51,7 @@ int main() {
     Polyline pts = box_pts(1.4, 0., .075);
     LocalRoad road; road.ok = road_ok; road.on_arc = on_arc; road.frame = straight_road(road_y0, road_yaw); road.blocked = lane_blk; road.path_blocked = path_blk; road.path_block_s = 1.3;
     PlanContext c; c.t = 2.0; c.odo = 5; c.speed = .25; c.pts = &pts; c.road = &road;
-    if (confirm) { b.obstacle_matched = 1; ob.observe(c, b); }
+    if (confirm) { b.obstacle_blocking = true; ob.observe(c, b); }
     bool tr = ob.trigger(c, b);
     MissionPlan p; p.v_cap = cfg.mission.v_cruise; p.cap_source = "cruise"; ob.advise_idle(c, b, p);
     char buf[200]; std::snprintf(buf, sizeof buf, "trigger=%d cap=%s v=%.2f probe=%s", tr, p.cap_source.c_str(), p.v_cap, tel.avoid_reason.c_str());
@@ -79,7 +79,7 @@ int main() {
     LocalRoad road; road.ok = true; road.on_arc = true; road.frame = straight_road(1.0, 0.); road.blocked = true; road.block_s = 1.3;
     PlanContext c; c.odo = 5; c.speed = .25; c.pts = &pts; c.road = &road;
     auto tick = [&](double t) { c.t = t; ob.observe(c, b); bool tr = ob.trigger(c, b); MissionPlan p; p.v_cap = cfg.mission.v_cruise; p.cap_source = "cruise"; ob.advise_idle(c, b, p); return std::make_pair(tr, p); };
-    b.obstacle_matched = 1; auto r1 = tick(2.0); b.obstacle_matched = 0;
+    b.obstacle_blocking = true; auto r1 = tick(2.0); b.obstacle_blocking = false;
     road.blocked = false; auto r2 = tick(2.05);
     auto r3 = tick(2.0 + cfg.mission.obstacle_mem_s + .1);
     road.on_arc = false; auto r4 = tick(2.10);

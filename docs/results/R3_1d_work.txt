@@ -1,0 +1,62 @@
+R3.1d 작업 기록 (기준 R3.1b af2bc3e 코드, R3.1c 코드는 되돌림 - git 이력 b23c0fe 에 보존) - 2026-12-12
+사용자 지시: A안(장애물 확인 = 막힘 군집과 카메라 매칭) + B안(분기 경로 생성 후 그 경로 기준 기존 충돌 검사, 안전하면 BRANCH, 아니면 감속·꼭짓점 앞 정지·재계획)
+ lane_blocked 갈림길 거부 제거, obstacle_scene/obstacle_match 는 인식 보호로 유지, 검사 결과는 매 주기 trigger 에만 반영
+ 확인 2건: obstacle_scene 일시 거부 후 같은 꼭짓점 재인식 / 검사 반폭과 차량 반폭 중복 여부
+ lidar_x 0.213 반영, 증분 업데이트 시험
+
+[1단계] 코드 R3.1b 로 복원 (tt02_run80_ws 전체 af2bc3e 상태, cam_obstacle 파일 삭제)
+[사전 확인]
+ - 같은 꼭짓점 재인식: 현재 불가. BranchMission::observe 가 거부 시 rejected_apex_ 기록 -> 거부 기억(.65 s/.35 m) 만료 후에도
+   same_apex_rejected 로 꼭짓점 통과(+.5 m)까지 계속 거부 (R2-D 에서 추가, Run78A guard74 에는 없음)
+ - 충돌 검사 반폭: path_blocked/lane_blocked 는 경로 중심선에서 점까지 거리 <= blocked_half(.20) 한 번만 비교. 차량 반폭(.09) 별도 가산 없음
+   -> .20 = 차량 반폭 .09 + 여유 .11 에 해당 (중복 없음)
+ - 기존 분기 경로(선택 방향 경계선 + 차로폭/2 안쪽): 이 트랙(3차로 중앙 차로가 V 섬으로 갈림)에서는 꼭짓점 앞 오른쪽 경계가
+   직진 흰 점선(y -.24) -> B 경로 = 현재 차로 중앙(y +.02) 직진 -> 기둥(y +.05~+.25)과 이격 약 .03~.15 m
+   시뮬레이터 갈림길은 단일 차로가 벌어지는 형상이라 이 차이가 드러나지 않았음
+
+[2단계 소스 변경] (tt02_run80_ws/src)
+ A안 tt02_core fork.hpp/.cpp  ObstacleMatch.points (obstacle 로만 매칭된 군집의 점) 추가
+     mission_api.hpp  MissionBoard.obstacle_blocking
+     mission_manager.cpp sense_obstacles  매칭 군집 점만으로 기존 lane_blocked(원호 추종 중이면 path_blocked 도) 재적용 -> obstacle_blocking
+     mission_paths.cpp ObstacleMission::observe  obstacle_matched > 0 -> obstacle_blocking (막힘 군집 자체가 카메라 매칭일 때만 확인)
+     갈림길 V 거부(obstacle_match)는 기존 obstacle_matched 그대로 (인식 보호 유지)
+ B안 mission_paths.cpp / missions.hpp BranchMission
+     branch_ref(): 기존 propose 분기 경로 생성 코드를 함수로 분리 (propose 와 진입 검사가 같은 경로)
+     branch_clear(): 분기 경로를 현재 차량좌표로 변환 -> 기존 CorridorPlanner::path_blocked(blocked_ahead 1.6, blocked_half .20) 그대로
+     trigger: !road->blocked -> branch_clear() (매 주기 재계산, 거부 기억에 넣지 않음)
+     advise_idle: V 확정 + 방향 확정 + 분기 경로 막힘 -> 기존 방향 미확인과 같은 감속(v_branch_search) -> 꼭짓점 앞 정지(branch_stop_gap), cap_source branch_path_blocked
+     observe: V 거부 조건에서 lane_blocked 제거. obstacle_scene/obstacle_match/dash_pair 유지
+     같은 꼭짓점 거부 기억: 카메라 장애물 거부(rejected_cam_)는 A/B 방향 확정 시 해제 -> 거부 기억(.65 s/.35 m) 만료 후 V 재확인
+       (방향 미확정이면 기존과 같이 꼭짓점 통과까지 거부: fork_false_obstacle_entry 보호 유지)
+ 새 파라미터 없음. 새 상태 rejected_cam_(bool), obstacle_blocking(bool)
+ tt02_bringup run80.yaml lidar_x 0.17 -> 0.213 [실측], drive_node.cpp 기본값 0.213
+ 시험: sim_world.hpp Box.pole (LiDAR 만, 카메라 obstacle 미검출 = 표지판 기둥)
+       test_branch: branch_apex_pole_scene_A/B (꼭짓점 기둥 + 옆 상자 장면 거부 후 재인식), branch_path_blocked
+       test_path_block: 확인 플래그 obstacle_matched -> obstacle_blocking (시험 의도 동일)
+
+[3단계 검증] (x86 합성·재생, 실차 아님)
+ ctest 10/10 통과. test_branch 13항목 PASS (신규 3). R3.1b 라이브러리로 같은 신규 시험: 3건 FAIL (pole_scene A/B: OBSTACLE 진입 후 path_lost, branch_path_blocked: 막힌 분기로 진입)
+ R3.1b 대비: test_corner keep crosswalk g2 safety_core 차이 0
+   test_obstacle 2줄, test_drive 5줄 수치 차이 (전부 PASS): A안으로 확인 시점이 막힘 판정 구간 진입 후로 늦어져 진입 소폭 지연
+   예 avoid_single min_clear .138->.134, t 25.8->26.5 / avoid_run78a_like .236->.214 / avoid_staggered .115->.121
+ 파라미터 대조 mismatch 0
+ 확인 1 (같은 꼭짓점 재인식): 합성 branch_apex_pole_scene 에서 fork_rejected:obstacle 발생 후 진입 확인(cam_rejected=1, committed=1)
+   실차 재생에서도 52.75 s 거부 사유가 obstacle_scene -> dash_pair 로 바뀜 = 같은 꼭짓점 거부 기억이 해제되어 V 를 다시 판단함
+ 확인 2 (반폭 중복): path_blocked 는 경로 중심선-점 거리 <= blocked_half(.20) 1회 비교, 차량 반폭 .09 별도 가산 없음 (코드 확인). 중복 없음
+
+[실차 기록 재생 run80_20261212_003813] replay80 개루프 (51.95 s 이후 차량 운동은 기록값 = 실제로는 R3.1b 회피 시도 궤적)
+ 40.25 s 첫 장애물 OBSTACLE 진입: R3.1b 와 같음 (A안 후에도 실제 장애물 확인 유지)
+ 51.30 s fork_rejected:obstacle_scene (옆 상자 x .70~.80, y +.40, 52.1 s까지 계속 검출)
+ 51.95 s R3.1b 는 OBSTACLE 진입 -> R3.1d 는 진입 없음 (LANE, lane_blocked_unconfirmed 0.25 m/s 감속)  = A안 효과
+ 52.75 s 장면 거부 만료 후 fork_rejected:dash_pair -> 이후 계속 거부, 갈림길 미진입
+   원인: 이 트랙은 3차로 중앙 차로가 V 섬으로 갈림 -> 꼭짓점까지 중앙 차로 양쪽 흰 점선쌍이 보임
+         dash_pair 거부(Run78A multi74 이식: 점선쌍이 보이면 3차로 도로로 보고 V 거부)가 실제 갈림길을 거부
+ 추가 확인: dash_pair 를 통과하더라도 기존 분기 경로(선택 방향 경계선 + 차로폭/2)는 이 트랙에서 B 경로 = 오른쪽 점선(y -.24)+.26
+   = 현재 차로 중앙(y +.02) 직진 -> 기둥(y +.05~+.14)과 이격 .03~.12 m < blocked_half .20 -> branch_path_blocked 로 꼭짓점 앞 정지 예상
+   (차량 반폭 .09 보다 작은 구간도 있어, 검사 없이 진입하면 기둥 접촉 경로)
+ 결론: A안·B안 동작은 확인했으나 이 기록의 갈림길 통과는 해결되지 않음. 남은 원인 2건(점선쌍 거부, 분기 경로 생성 형상)은 사용자 결정 필요
+ Run78A 가 이 형상의 갈림길을 통과했는지 확인할 기록 없음 (보유 Run78A 기록에 갈림길 없음)
+
+[미완료/미검증]
+ - 갈림길 통과 (위 2건 미해결), 증분 업데이트 시험(최종 버전 확정 후 실시), TSan·노드 모의 컴파일(스레드·노드 구조 변경 없음, lidar_x 기본값만 변경) 미실시
+ - Jetson 빌드·ROS2·실차 폐루프 미검증

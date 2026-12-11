@@ -12,7 +12,7 @@ namespace tt02 {
 bool dash_pair(const std::vector<ObservedLine>& lines, double lane_width);
 // conf >= .65, .31 < x <= 2.8, |y| <= 1.45, 최근 max_age 이내 obstacle 이 2개 이상(.16 m 이상 떨어짐) 또는 1개가 x < 1.25 & |y| < .65
 bool obstacle_scene(const std::vector<Detection>& dets, double now, double max_age);
-struct ObstacleMatch { int matched = 0, clusters = 0; Polyline centers; };   // matched: obstacle 로만 매칭된 군집 수
+struct ObstacleMatch { int matched = 0, clusters = 0; Polyline centers, points; };   // matched: obstacle 로만 매칭된 군집 수, points: 그 군집들의 점 (R3.1d)
 // pts: 스캔 순서 점 (같은 시각 차량좌표). 연속 간격 > link 로 군집 분할(끝-처음 연결). 매칭: |dx| <= .45, |dy| <= .35, 점 2개 이상 군집,
 // 1·2순위 점수 차 < .18 이면 모호(미승인). 표지판(A_way/B_way 등)이 같은 군집과 겹치면 미승인.
 ObstacleMatch obstacle_match(const Polyline& pts, const std::vector<Detection>& dets, double link, double obstacle_conf, double sign_conf = .50);

@@ -76,7 +76,7 @@ ObstacleMatch obstacle_match(const Polyline& pts, const std::vector<Detection>& 
   r.clusters = int(ids.size());
   for (size_t j = 0; j < ids.size(); ++j) {
     bool only = !tags[j].empty(); for (auto& t : tags[j]) if (t != "obstacle") only = false;
-    if (only) { ++r.matched; r.centers.push_back(ctr[j]); }
+    if (only) { ++r.matched; r.centers.push_back(ctr[j]); for (int i : ids[j]) r.points.push_back(pts[i]); }
   }
   return r;
 }

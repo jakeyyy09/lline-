@@ -10,7 +10,6 @@
 #include <string>
 #include <vector>
 #include "tt02_core/avoid.hpp"
-#include "tt02_core/cam_obstacle.hpp"
 #include "tt02_core/cone.hpp"
 #include "tt02_core/corner.hpp"
 #include "tt02_core/lane.hpp"
@@ -55,7 +54,6 @@ struct DriveConfig {
                                       // (조향 응답·곡률 한계는 vehicle_model.hpp 단일 출처 SteerModel 공용)
   MissionConfig mission; SafetyConfig safety; AvoidConfig avoid; ArbiterConfig arbiter;
   SpeedPI speed;                      // 속도 PI 이득 (Run78A speed_controller 값 기본)
-  CamObsConfig cam_obs;               // (R3.1c) 카메라 obstacle 가상 점유 (막힘 판정·회피 계획 전용)
   ConeConfig cone;                    // 라바콘 인식 (Run78A obstacle_gap cone_* 값)
   double lane_width = .52, lane_hold_m = .45, lane_hold_s = 1.2, lane_max_age = .50;
   double path_lat_accel = .09, path_decel = .60, cap_delay = .15, k_rate_max = 2.5;
@@ -111,9 +109,6 @@ struct PlanContext {
   const SignFrame* new_signs = nullptr;   // 이번 주기에 처음 처리하는 표지판 프레임
   const ScanFrame* scan = nullptr;        // 최신 유효 스캔 (스캔 시각 좌표·자세 결합됨)
   const Polyline* pts = nullptr;          // 최신 스캔 점 (현재 차량좌표)
-  const Polyline* obs_pts = nullptr;      // (R3.1c) 장애물 점 = LiDAR + 카메라 가상 점유 (막힘 판정·회피 계획용, 없으면 pts)
-  int cam_obs_n = 0;                      // (R3.1c) 가상 점유 중인 카메라 장애물 수 (확정, LiDAR 미관측)
-  bool cam_blocked = false;               // (R3.1c) 가상 점유만으로 자차 차로(또는 추종 원호) 전방 막힘
   const LocalRoad* road = nullptr;
   const PoseHistory* hist = nullptr;
   const ActivePath* active = nullptr;     // 현재 확정 경로 (PathArbiter 결정 전)
@@ -143,6 +138,7 @@ struct MissionBoard {
   bool stop_pending = false;          // 정지선 미션 진행 중 (서행 종료선 판정 보류)
   // 이번 주기 새 표지판 프레임 기준 (없으면 false/0): 카메라 obstacle 장면, LiDAR 군집과 유일 매칭된 obstacle 수
   bool obstacle_scene = false; int obstacle_matched = 0;
+  bool obstacle_blocking = false;   // (R3.1d) 카메라 매칭 군집 자체가 기존 막힘 판정(lane_blocked / 원호 path_blocked)에 걸림
   PlanTelemetry* tel = nullptr;
 };
 

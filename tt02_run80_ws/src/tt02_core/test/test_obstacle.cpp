@@ -2,7 +2,6 @@
 // R2-B: 기존 test_avoid.cpp(미션·계획기를 시험 안에서 따로 조립한 중복 실행 경로)를 실주행 코드(DriveCore)로 대체.
 // 직선·곡선 3차로(폭 0.52 m, 경계 ±0.78 m) + 사각 장애물. 인식 모사·지연은 sim_world.hpp.
 // R2-E: 곡선 도로 장애물, 차선 프레임 잡음, 오도메트리 자세 오차, 스캔 시각 오차, 흰 점선 미관측, 미션 진입 횟수(진입·종료 판정 일치), 중앙 통로 통과.
-#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include "sim_world.hpp"
@@ -16,13 +15,11 @@ struct Scenario {
   std::vector<std::pair<double, double>> segs = {};       // 도로 (길이, 곡률). 비면 직선
   std::vector<std::pair<double, double>> sd = {};         // 장애물 (station, 횡위치) - 곡선 도로용 (boxes 대신, 크기 .15)
   Passage pass = {};
-  bool safe_only = false;                                 // (R3.1c) 경계 배치: 통과 또는 충돌·이탈 없는 정지 모두 허용 (카메라 잡음 시드별 결과가 갈림)
 };
 static void noise_lane(Options& o) { o.lane_noise = .02; o.lane_noise_h = .02; o.lane_jitter = .005; }
 static void noise_pose(Options& o) { o.yaw_drift = .02; o.k_scale_err = .05; o.odo_scale = 1.03; }
 static void noise_all(Options& o) { noise_lane(o); noise_pose(o); o.scan_stamp_err = .03; }
 static int fails = 0;
-static void cam_real(Options& o) { o.cam_x_max = 3.0; o.cam_err_k = .05; o.cam_bias_k = .05; }   // (R3.1c) 카메라 3 m, 위치 잡음 σ 5%·거리, 편향 +5%
 
 int main(int argc, char** argv) {
   std::vector<Scenario> sc = {
@@ -49,20 +46,6 @@ int main(int argc, char** argv) {
     // ---- R3.1 추가: 우코너(k .8, 62°) 출구 0.85 m 뒤 장애물 (실차 run80_20261211_202026 형상 단순화). 회귀용:
     //      시뮬레이터 차선 모델은 확폭부 중심선 오차를 재현하지 않으므로 수정 전에도 통과 (결함 재현은 test_path_block·replay80)
     {"corner_exit_right_obstacle", {}, true, 9.0, 0, 1, nullptr, {{3, 0}, {1.35, -.8}, {9, 0}}, {{5.20, .05}, {5.20, -.08}}},
-    // ---- R3.1c 추가: 실차 run80_20261211_223520 형상 단순화 [추정 배치]. 좌측 차로 막힘 -> 상자1(중앙 차로) 우측 회피,
-    //      0.96 m 뒤 우측 차로 상자2. 상자는 낮아 LiDAR 는 0.95 m 안에서만 반사, 카메라는 3 m 까지 검출 (위치 잡음 σ 5%·거리, 편향 +5%)
-    // 상자 간격 0.96 m(실차 추정): 완전한 LiDAR 관측이면 통과(최소 이격 0.05 m, 여유 없음). 카메라 위치오차로는 통로 판단 불가 -> 충돌 없이 정지가 기대 결과
-    {"real_223520_like", {{3.0, .52, .25, .45}, {3.0, 0., .25, .40, false, .95}, {4.21, -.52, .25, .30, false, .95}}, false, 7.0, 0, 99, cam_real},
-    // 상자1 은 LiDAR 관측(실차는 약 1 m 에서 관측·회피), 상자2 만 낮음
-    //   간격 0.96 m 는 경계 배치: 시드 10개 중 통과 5 (R3.1b 동작 0), 나머지 충돌 없이 정지 -> 안전 조건만 판정
-    {"real_223520_b1vis_gap096", {{3.0, .52, .25, .45}, {3.0, 0., .25, .40}, {4.21, -.52, .25, .30, false, .95}}, true, 7.0, 0, 99, cam_real, {}, {}, {7.0, -.30, .30}, true},
-    {"real_223520_b1vis_gap136", {{3.0, .52, .25, .45}, {3.0, 0., .25, .40}, {4.61, -.52, .25, .30, false, .95}}, true, 7.0, 0, 99, cam_real, {}, {}, {7.4, -.30, .30}},
-    //   두 상자 모두 낮고 간격 1.36 m: 시드 10개 중 통과 2 (R3.1b 동작 0) -> 안전 조건만 판정. 1.76 m 이상은 통과 판정 (시드 10개 중 9)
-    {"real_223520_gap136", {{3.0, .52, .25, .45}, {3.0, 0., .25, .40, false, .95}, {4.61, -.52, .25, .30, false, .95}}, true, 7.0, 0, 99, cam_real, {}, {}, {7.4, -.30, .30}, true},
-    {"real_223520_gap176", {{3.0, .52, .25, .45}, {3.0, 0., .25, .40, false, .95}, {5.01, -.52, .25, .30, false, .95}}, true, 7.5, 0, 99, cam_real, {}, {}, {7.8, -.30, .30}},
-    {"real_223520_gap216", {{3.0, .52, .25, .45}, {3.0, 0., .25, .40, false, .95}, {5.41, -.52, .25, .30, false, .95}}, true, 8.0, 0, 99, cam_real, {}, {}, {8.2, -.30, .30}},
-    // ---- R3.1c: 원래 차로 복귀 (상자 통과 후 원래 차로 0 으로 복귀, 강제 아님) — 통과 확인 station 5.2 에서 원래 차로 근처
-    {"return_origin_lane", {{3.0, 0., .15, .15}}, true, 7.0, 0, 1, nullptr, {}, {}, {8.2, -.10, .10}},   // station 8.2 = x 5.2
     {"popup_on_kept_path", {{3.0, 0., .15, .15}}, true, 6.0, 0, 99, [](Options& o) { o.popup_t = 6.0; o.popup = {4.0, -.52, .15, .15}; }},
   };
   const char* only = argc > 1 ? argv[1] : nullptr;
@@ -72,12 +55,8 @@ int main(int argc, char** argv) {
     Options o; o.verbose = only != nullptr; o.boxes = s.boxes; o.y0 = s.y0; o.s_end = s.x_end + 3; o.t_max = 45; o.lane_colors = true;
     for (auto [st, d] : s.sd) { Vec2 q = r.at(st, d); o.boxes.push_back({q.x, q.y, .15, .15}); }
     if (s.setup) s.setup(o);
-    if (argc > 3) o.cam_seed = unsigned(std::atoi(argv[3]));   // (R3.1c) 카메라 잡음 시드 변경 평가
     int entries = 0; double pass_lat = kNaN; std::string prev_mode;
     DriveConfig cfg; cfg.mission.v_cruise = .5;
-    if (argc > 2) {   // (R3.1c) 비교: off = 카메라 가상 점유·원래 차로 복귀 모두 끔(R3.1b 동작), cam = 카메라만, ret = 복귀만
-      const std::string v = argv[2]; cfg.cam_obs.enable = v == "cam" || v == "on"; cfg.mission.obstacle_return = v == "ret" || v == "on";
-    }
     int approvals = 0, no_path = 0; uint32_t last_seq = 0; double max_k = 0, last_t = -1;
     auto m = run(r, cfg, o, [&](double, const PlanTelemetry& p, const ControlTelemetry& c, const Pose2& pose) {
       max_k = std::max(max_k, std::abs(c.k_cmd));
@@ -93,7 +72,6 @@ int main(int argc, char** argv) {
     bool aligned = m.reached && bd < .05 && std::abs(wrap(m.end.yaw - pe.heading)) < .06;
     bool passage = s.pass.s < 0 || (pass_lat >= s.pass.lo && pass_lat <= s.pass.hi);
     bool ok = s.expect_pass ? (m.reached && !m.collided && !m.offroad && aligned && entries <= s.max_entries && passage) : (!m.collided && !m.reached && m.stopped_t > 0);
-    if (s.safe_only) ok = !m.collided && !m.offroad && ((m.reached && aligned && passage) || (!m.reached && m.stopped_t > 0));
     if (o.popup_t >= 0) {   // 출현 후 기존 경로 유지 중단(재계획·정지)까지 스캔 1주기(.10 s) + 계획 1주기(.05 s) 이내
       ok = ok && m.popup_resp >= 0 && m.popup_resp <= .15 + 1e-9;
       std::printf("  popup_response=%.3f s (기준 <= 0.15 s)\n", m.popup_resp);

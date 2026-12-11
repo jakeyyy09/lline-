@@ -4,6 +4,7 @@
 #   bash ~/lline-/tt02_run80_ws/update_run80.sh             업데이트
 #   bash ~/lline-/tt02_run80_ws/update_run80.sh --check     변경 목록·빌드 계획만 표시 (아무것도 바꾸지 않음)
 #   bash ~/lline-/tt02_run80_ws/update_run80.sh --rollback  가장 최근 성공 업데이트를 되돌림 (반복하면 한 단계씩 이전으로)
+#   bash ~/lline-/tt02_run80_ws/update_run80.sh --selftest  실행파일 설치 검증 자체시험 (임시 폴더에서 실제 CMake ELF 빌드·설치, 워크스페이스 무관)
 # 전제: install_run80.sh 로 ~/tt02_run80_ws 설치 완료, 새 소스가 ~/lline- 에 있음 (다른 위치면 RUN80_SRC_ROOT)
 # 하는 일: 1 소스 무결성·버전 / 2 변경 목록·계획 / 3 백업(변경 파일·영향 패키지 설치본만) / 4 변경 파일만 교체
 #          5 코어 증분 빌드·시험 / 6 colcon 증분 빌드(변경 패키지+의존 패키지) / 7 새 코드 반영 검증 / 8 마무리
@@ -38,14 +39,111 @@ case "${1:-}" in
   "") ;;
   --check) MODE=check ;;
   --rollback) MODE=rollback; RB_DIR="${2:-}" ;;
-  -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
-  *) echo "알 수 없는 인자: $1  (--check | --rollback [백업폴더])"; exit 2 ;;
+  --selftest) MODE=selftest ;;
+  -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+  *) echo "알 수 없는 인자: $1  (--check | --rollback [백업폴더] | --selftest)"; exit 2 ;;
 esac
 
 die()  { echo; echo "[실패] $*"; [ -n "${LOGF:-}" ] && echo "로그: $LOGF"; exit 1; }
 step() { echo; echo "================ [$1/8] $2 ================"; }
 warn() { echo "[경고] $*"; WARN+=("$*"); }
 info() { echo "  $*"; }
+
+# ------------------------------------------------------------------ 실행파일 설치 검증 (R3.1b-u1)
+# CMake 설치는 실행파일을 복사한 뒤 RPATH_CHANGE/RPATH_REMOVE 로 RUNPATH 를 고치므로 빌드본·설치본의 SHA256 은 원래 다름.
+# 따라서 링크 시점에 정해지는 GNU Build ID 로 "설치본 = 이번 빌드 산출물" 을 판정. Build ID 가 없으면 코드·데이터 섹션 해시로 대신함
+# (RUNPATH 는 .dynamic/.dynstr 에만 있어 .text/.rodata/.data 해시에 영향 없음)
+is_elf() { [ "$(head -c4 "$1" 2>/dev/null | od -An -c | tr -d ' ')" = '177ELF' ]; }
+elf_id() {
+  local f="$1" id t s
+  id=$(readelf -n "$f" 2>/dev/null | awk '/Build ID:/{print $3; exit}')
+  if [ -n "$id" ]; then echo "bid:$id"; return 0; fi
+  command -v objcopy >/dev/null || return 1
+  t=$(mktemp) || return 1
+  s=$(for sec in .text .rodata .data; do objcopy -O binary --only-section="$sec" "$f" "$t" 2>/dev/null && sha256sum < "$t"; done | sha256sum | cut -c1-40)
+  rm -f "$t"; [ -n "$s" ] && echo "sec:$s"
+}
+# verify_installed <빌드 산출물> <설치본> [입력 파일...]
+#   1) 설치본이 이번 빌드 산출물과 같은 링크 결과인지 (ELF: Build ID, 그 외: 바이트 비교) -> 다르면 구버전·다른 빌드 설치로 판정
+#   2) 빌드 산출물이 입력(바뀐 소스, 링크하는 정적 라이브러리)보다 오래되지 않았는지 -> 오래됐으면 빌드 캐시가 새 소스를 반영하지 못한 것
+#   해시가 이전 설치본과 같은 것은 허용 (변경 코드를 쓰지 않는 노드는 재링크해도 같을 수 있음). 결과 문구는 VERIFY_MSG
+verify_installed() {
+  local bld="$1" inst="$2" d a b; shift 2; VERIFY_MSG=""
+  [ -f "$inst" ] || { VERIFY_MSG="설치본 없음: $inst"; return 1; }
+  [ -f "$bld" ] || { VERIFY_MSG="빌드 산출물 없음: $bld"; return 1; }
+  for d in "$@"; do [ -e "$d" ] && [ "$d" -nt "$bld" ] && { VERIFY_MSG="빌드 산출물이 입력보다 오래됨: $(basename "$d") (빌드 캐시가 새 소스를 반영하지 못함)"; return 1; }; done
+  if is_elf "$bld" && is_elf "$inst"; then
+    a=$(elf_id "$bld") && b=$(elf_id "$inst") || { VERIFY_MSG="ELF 식별 실패 (readelf/objcopy 확인)"; return 1; }
+    [ "$a" = "$b" ] || { VERIFY_MSG="설치본이 이번 빌드 산출물과 다른 링크 결과 (빌드 ${a:0:20} / 설치 ${b:0:20}) -> 구버전 또는 다른 빌드가 설치됨"; return 1; }
+    cmp -s "$bld" "$inst" && VERIFY_MSG="일치 ${a:0:20} (바이트 동일)" || VERIFY_MSG="일치 ${a:0:20} (설치 시 RUNPATH 변경으로 바이트만 다름: 정상)"
+  else
+    cmp -s "$bld" "$inst" || { VERIFY_MSG="설치본이 빌드 산출물과 다름 (ELF 아님, 바이트 비교)"; return 1; }
+    VERIFY_MSG="일치 (바이트 동일)"
+  fi
+  return 0
+}
+
+# ------------------------------------------------------------------ 자체시험: 실제 CMake ELF 실행파일로 설치 검증 확인
+if [ "$MODE" = selftest ]; then
+  for c in cmake c++ readelf; do command -v $c >/dev/null || { echo "[자체시험] $c 없음"; exit 1; }; done
+  ST=$(mktemp -d); trap 'rm -rf "$ST"' EXIT; F=0
+  ok()  { echo "  PASS  $1  ($2)"; }
+  bad() { echo "  FAIL  $1  ($2)"; F=$((F+1)); }
+  mkdir -p "$ST/src"
+  cat > "$ST/src/CMakeLists.txt" <<'CM'
+cmake_minimum_required(VERSION 3.8)
+project(st CXX)
+add_library(core STATIC core.cpp core2.cpp)  # tt02_core 와 같은 정적 라이브러리 (core.cpp 만 버전마다 바뀜)
+add_library(dep SHARED dep.cpp)              # 빌드 트리 RUNPATH 를 만들기 위한 공유 라이브러리
+add_executable(node main.cpp)
+add_executable(other other.cpp)              # core 를 링크하지만 바뀐 함수를 쓰지 않는 노드
+target_link_libraries(node core dep)
+target_link_libraries(other core dep)
+install(TARGETS node other dep RUNTIME DESTINATION lib/st LIBRARY DESTINATION lib)
+CM
+  echo 'int dep_f(){return 1;}' > "$ST/src/dep.cpp"
+  echo 'const char* ver(); int dep_f(); int main(){ return ver()[0] + dep_f() > 0 ? 0 : 1; }' > "$ST/src/main.cpp"
+  echo 'int dep_f(); int other_f(); int main(){ return dep_f() + other_f() > 0 ? 0 : 1; }' > "$ST/src/other.cpp"
+  echo 'int other_f(){ return 7; }' > "$ST/src/core2.cpp"
+  setver() { printf 'const char* ver(){ return "SELFTEST_VER_%s"; }\n' "$1" > "$ST/src/core.cpp"; }
+  bi() { cmake --build "$ST/b" -j2 >/dev/null 2>&1 && cmake --install "$ST/b" --prefix "$ST/i" >/dev/null 2>&1; }
+  B="$ST/b/node"; I="$ST/i/lib/st/node"; BO="$ST/b/other"; IO="$ST/i/lib/st/other"
+  setver v1; cmake -S "$ST/src" -B "$ST/b" -DCMAKE_BUILD_TYPE=Release >/dev/null 2>&1 && bi || { echo "[자체시험] CMake 빌드 실패"; exit 1; }
+  echo "[자체시험] 실제 CMake ELF 빌드·설치 ($(cmake --version | head -1))"
+  rp=$(readelf -d "$B" | grep -cE 'RUNPATH|RPATH'); rpi=$(readelf -d "$I" | grep -cE 'RUNPATH|RPATH')
+  [ "$rp" -gt 0 ] && [ "$rpi" -eq 0 ] && ! cmp -s "$B" "$I" && ok "T1 설치 시 RUNPATH 제거로 SHA256 다름(재현)" "빌드 RUNPATH $rp개, 설치 $rpi개" \
+    || bad "T1 RUNPATH 변경 재현" "빌드 $rp / 설치 $rpi"
+  verify_installed "$B" "$I" "$ST/src/core.cpp" "$ST/src/main.cpp" && ok "T2 정상 설치 통과" "$VERIFY_MSG" || bad "T2 정상 설치" "$VERIFY_MSG"
+  cp -p "$I" "$ST/node_v1_inst"; cp -p "$B" "$ST/node_v1_build"; o1=$(sha256sum < "$IO")
+  sleep 1; setver v2; bi
+  verify_installed "$B" "$I" "$ST/src/core.cpp" && grep -aq SELFTEST_VER_v2 "$I" && ! grep -aq SELFTEST_VER_v1 "$I" \
+    && ok "T3 코드 변경 -> 새 버전 설치 통과" "$VERIFY_MSG" || bad "T3 코드 변경" "$VERIFY_MSG"
+  verify_installed "$BO" "$IO" "$ST/b/libcore.a" && [ "$(sha256sum < "$IO")" = "$o1" ] \
+    && ok "T4 정적 라이브러리 재링크 후 해시 동일 노드 허용" "$VERIFY_MSG" || bad "T4 해시 동일 허용" "$VERIFY_MSG / 해시 $( [ "$(sha256sum < "$IO")" = "$o1" ] && echo 동일 || echo 다름)"
+  cp -p "$I" "$ST/node_v2_inst"; cp -p "$ST/node_v1_inst" "$I"
+  verify_installed "$B" "$I" && bad "T5 구버전 설치본 검출" "검출 못함" || ok "T5 구버전 설치본(v1) 검출" "$VERIFY_MSG"
+  cp -p "$ST/node_v1_build" "$I"
+  verify_installed "$B" "$I" && bad "T6 RUNPATH 그대로인 구버전 빌드본 설치 검출" "검출 못함" || ok "T6 구버전 빌드본 설치 검출" "$VERIFY_MSG"
+  # 롤백 재현: 소스 v1 복원(수정 시각 현재), 설치본 v1 복원, build 캐시는 v2 그대로 -> 불일치 검출
+  sleep 1; setver v1; cp -p "$ST/node_v1_inst" "$I"
+  verify_installed "$B" "$I" "$ST/src/core.cpp" && bad "T7 롤백 직후 상태(build v2 / 설치 v1 / 소스 v1)" "검출 못함" \
+    || ok "T7 롤백 직후 build 캐시·설치본·소스 불일치 검출" "$VERIFY_MSG"
+  # 롤백 후 재업데이트: v2 소스를 새로 복사(수정 시각 현재) -> 남은 build 캐시 재사용 증분 빌드 -> v2 설치 확인
+  sleep 1; setver v2; bi
+  verify_installed "$B" "$I" "$ST/src/core.cpp" && grep -aq SELFTEST_VER_v2 "$I" && ! grep -aq SELFTEST_VER_v1 "$I" \
+    && ok "T8 롤백 후 build 캐시 재사용 재업데이트 -> v2 설치" "$VERIFY_MSG" || bad "T8 롤백 후 재업데이트" "$VERIFY_MSG"
+  # 빌드 없이 소스만 바뀐 경우(캐시가 새 소스 미반영) 검출
+  sleep 1; setver v3
+  verify_installed "$B" "$I" "$ST/src/core.cpp" && bad "T9 빌드 누락 검출" "검출 못함" || ok "T9 빌드되지 않은 소스 변경 검출" "$VERIFY_MSG"
+  # Build ID 가 없는 경우 섹션 해시 대체 경로
+  if command -v objcopy >/dev/null; then
+    cp -p "$B" "$ST/nb"; cp -p "$I" "$ST/ni"; objcopy --remove-section .note.gnu.build-id "$ST/nb" 2>/dev/null; objcopy --remove-section .note.gnu.build-id "$ST/ni" 2>/dev/null
+    touch "$ST/nb"; verify_installed "$ST/nb" "$ST/ni" && [ "$(elf_id "$ST/ni" | cut -c1-4)" = "sec:" ] && ok "T10 Build ID 없음 -> 섹션 해시로 판정" "$VERIFY_MSG" || bad "T10 섹션 해시 대체" "$VERIFY_MSG"
+    cp -p "$ST/node_v1_inst" "$ST/ni1"; objcopy --remove-section .note.gnu.build-id "$ST/ni1" 2>/dev/null
+    verify_installed "$ST/nb" "$ST/ni1" && bad "T11 섹션 해시로 구버전 검출" "검출 못함" || ok "T11 Build ID 없이도 구버전 검출" "$VERIFY_MSG"
+  fi
+  echo "[자체시험] FAIL $F"; exit $F
+fi
 # MANIFEST 경로 -> 워크스페이스 경로 (tt02_run80_ws/X -> X, tools/X -> tools/X)
 map_manifest() { awk '{p=$2; sub(/^tt02_run80_ws\//,"",p); print $1"  "p}' "$1"; }
 running() { pgrep -af "launch tt02_bringup run80|/tt02_(hw|perception|drive|recorder)/(hw_driver|perception|drive|recorder)_node|tt02_yolo_worker" 2>/dev/null | awk '$2 !~ /(^|\/)-?(ba|da|z)?sh$/ && $2 !~ /pgrep$/'; }   # 셸(명령줄에 문구만 포함)은 제외
@@ -315,22 +413,26 @@ else echo "건너뜀 (빌드 대상 패키지 없음)"; fi
 
 # ------------------------------------------------------------------ 7. 새 코드 반영 검증
 step 7 "설치본이 새 코드인지 검증"
+command -v readelf >/dev/null || command -v objcopy >/dev/null || fail "readelf/objcopy 없음 (binutils): 실행파일 검증 불가"
+LIBA="$WS/build/tt02_core/libtt02_core.a"
+if [ $CORE_SRC = 1 ]; then   # 정적 라이브러리는 설치 시 수정되지 않음 -> 바이트 비교, 바뀐 코어 .cpp 보다 새로워야 함
+  a="$WS/install/tt02_core/lib/libtt02_core.a"
+  cmp -s "$a" "$LIBA" || fail "설치본 libtt02_core.a 가 빌드 산출물과 다름"
+  while read -r p; do case "$p" in src/tt02_core/src/*.cpp) [ "$WS/$p" -nt "$LIBA" ] && fail "libtt02_core.a 가 바뀐 소스보다 오래됨: $p";; esac; done < <(cat "$TMPD/changed" "$TMPD/added")
+  info "libtt02_core.a 설치본 = 빌드 산출물, 바뀐 코어 소스 반영"
+fi
 for pk in "${!NEED[@]}"; do
   e="${EXE[$pk]}"; inst="$WS/install/$pk/lib/$pk/$e"; bld="$WS/build/$pk/$e"
   [ -x "$inst" ] || fail "실행파일 없음: $inst"
-  [ -f "$bld" ] && [ "$bld" -nt "$BK/.t0" ] || fail "$e 가 이번 빌드에서 다시 만들어지지 않음 (변경이 반영되지 않았을 수 있음)"
-  cmp -s "$bld" "$inst" || fail "설치본 $e 가 방금 빌드한 파일과 다름"
+  deps=()   # 이 노드의 입력: 패키지의 바뀐 소스, 링크하는 정적 라이브러리(코어 변경 시), 바뀐 메시지 정의
+  while read -r p; do case "$p" in src/$pk/*.cpp|src/$pk/*.c|src/$pk/*.hpp|src/$pk/*.h) deps+=("$WS/$p");; src/tt02_msgs/msg/*) [ $MSGS = 1 ] && deps+=("$WS/$p");; esac; done < <(cat "$TMPD/changed" "$TMPD/added")
+  [ $CORE_SRC = 1 ] && [[ " ${CORE_USERS[*]} " == *" $pk "* ]] && deps+=("$LIBA")
+  verify_installed "$bld" "$inst" "${deps[@]}" || fail "$e: $VERIFY_MSG"
   ldd "$inst" | grep -q "not found" && fail "공유 라이브러리 누락: $e"
   s=$(sha256sum "$inst" | cut -d' ' -f1)
-  if [ "$s" = "${OLD_EXE_SHA[$pk]:-}" ]; then warn "$e: 다시 빌드됐으나 내용이 이전과 같음 (주석 등 동작 무관 변경이면 정상)"
-  else info "새 실행파일 $e  ${OLD_EXE_SHA[$pk]:0:12} -> ${s:0:12}  ($(date -r "$inst" +%H:%M:%S))"; fi
+  if [ "$s" = "${OLD_EXE_SHA[$pk]:-}" ]; then info "$e: $VERIFY_MSG, 이전 설치본과 해시 동일 (변경 코드를 쓰지 않는 노드면 정상)"
+  else info "$e: $VERIFY_MSG, 설치본 갱신 ${OLD_EXE_SHA[$pk]:0:12} -> ${s:0:12}"; fi
 done
-if [ $CORE_SRC = 1 ]; then
-  a="$WS/install/tt02_core/lib/libtt02_core.a"
-  [ "$a" -nt "$BK/.t0" ] && cmp -s "$a" "$WS/build/tt02_core/libtt02_core.a" || fail "설치본 libtt02_core.a 가 새로 빌드된 것이 아님"
-  for u in "${CORE_USERS[@]}"; do [ "$WS/install/$u/lib/$u/${EXE[$u]}" -nt "$a" ] || [ "$WS/install/$u/lib/$u/${EXE[$u]}" -nt "$BK/.t0" ] || fail "${EXE[$u]} 가 새 libtt02_core.a 로 재링크되지 않음"; done
-  info "libtt02_core.a 새로 설치, 의존 실행파일 재링크 확인"
-fi
 for c in "${CMPCHK[@]}"; do
   s="${c%%|*}"; d="${c#*|}"
   cmp -s "$WS/$s" "$WS/$d" || fail "설치본이 새 소스와 다름: $d"

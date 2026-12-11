@@ -1,0 +1,30 @@
+R3.1b-u1: update_run80.sh 실행파일 설치 검증 수정 - 2026-12-11
+================================================================
+[Jetson 실패 (사용자 확인)] 코어 시험 10/10, colcon 5개 성공 후 7단계에서 실패 -> 자동 롤백
+ hw_driver/perception: 빌드·설치 Build ID 동일, SHA256 다름 (CMake 설치 시 RPATH_CHANGE 로 RUNPATH 제거)
+ 원인: 7단계가 빌드본·설치본을 cmp(바이트 비교)함 -> 정상 CMake 설치와 호환 안 됨. 또 노드 해시 동일 시 경고 처리
+
+[수정] update_run80.sh 만 (주행 코드·파라미터·C++·VERSION 변경 없음, VERSION 은 R3.1b 유지)
+ verify_installed(빌드본, 설치본, 입력...):
+   1) ELF 면 GNU Build ID 비교 (없으면 objcopy 로 .text/.rodata/.data 해시). 다르면 실패 = 구버전·다른 빌드 설치
+      ELF 아니면 바이트 비교
+   2) 빌드 산출물이 입력(바뀐 패키지 소스, 링크하는 libtt02_core.a, 바뀐 msg)보다 오래되면 실패 = 빌드 캐시 미반영
+   3) 이전 설치본과 해시 같음은 허용(정보 표시만)
+ libtt02_core.a: 설치본 = 빌드본(정적 라이브러리는 설치 시 수정 안 됨), 바뀐 코어 .cpp 보다 새로울 것
+   (이전의 "이번 실행 이후 생성" 강제 조건 제거: 사용 안 하는 헤더만 바뀐 경우 오검출 방지)
+ --selftest 추가. 자동 롤백·MANIFEST 무결성·나머지 단계 그대로
+ 전달: tools/patches/R3_1b_u1_update_verify_fix.sh (터미널 붙여넣기용. R3.1b 원본 해시 확인 후에만 교체, 백업, MANIFEST 줄 갱신·전체 검사, 실패 시 원본 복원, 끝에 --selftest)
+
+[시험] x86 (Jetson 아님)
+ --selftest (실제 CMake 3.28 ELF 빌드·설치): T1~T11 PASS
+   T1 설치 시 RUNPATH 제거로 SHA256 다름 재현 / T2 정상 설치 통과 / T3 코드 변경 설치 통과
+   T4 정적 라이브러리 재링크 후 해시 동일 노드 허용 / T5 구버전 설치본 검출 / T6 RUNPATH 그대로인 구버전 빌드본 설치 검출
+   T7 롤백 직후(build 새 / 설치·소스 구) 불일치 검출 / T8 롤백 후 남은 build 캐시 재사용 재업데이트 -> 새 버전 설치
+   T9 빌드 안 된 소스 변경 검출 / T10 Build ID 없을 때 섹션 해시 판정 / T11 Build ID 없이 구버전 검출
+ 전체 흐름 (가짜 HOME, R3.1 설치본, 가짜 colcon 이 gcc 로 ELF+RUNPATH 생성, 설치는 cmake file(RPATH_REMOVE)):
+   기존 스크립트(bba6ce1): "설치본 hw_driver_node 가 방금 빌드한 파일과 다름" -> 자동 롤백 (Jetson 증상 재현)
+   패치 적용(R3.1b 원본 해시 확인, 재실행 시 "이미 적용됨"), 소스 MANIFEST 전체 일치
+   롤백 후 상태에서 재업데이트: 성공, 노드 3개 Build ID 빌드=설치 (롤백 전 빌드 캐시 재사용)
+   --rollback -> R3.1 상태 동일 / drive 설치 누락 주입 -> Build ID 불일치로 실패, 자동 롤백 = R3.1 상태 / 다시 업데이트 성공
+   비 ELF 가짜 빌드(기존 시험 도구)도 성공
+[미검증] Jetson 실기 실행 (aarch64 binutils, colcon 실제 설치)

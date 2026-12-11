@@ -66,6 +66,8 @@ mkdir -p "$WS/tools/analysis" && cp -p "$SRC_ROOT/tools/analysis/self_filter_che
   || echo "경고: self_filter_check.py 복사 실패 (주행과 무관한 오프라인 분석 도구)"
 mkdir -p "$WS/tools/replay" && cp -p "$SRC_ROOT/tools/replay/replay80.cpp" "$SRC_ROOT/tools/replay/build_replay.sh" "$SRC_ROOT/tools/replay/plan_probe.cpp" "$WS/tools/replay/" \
   || echo "경고: 기록 재생 도구 복사 실패 (주행과 무관한 오프라인 분석 도구)"
+mkdir -p "$WS/tools/logs" && cp -p "$SRC_ROOT/tools/logs/upload_log80.sh" "$SRC_ROOT/tools/logs/fetch_log80.sh" "$WS/tools/logs/" \
+  || echo "경고: 로그 업로드 도구 복사 실패 (주행과 무관, log80 업로드 불가)"
 
 # ------------------------------------------------------------------ 3. 모델·캘리브레이션
 step 3 "YOLO 엔진·BEV 캘리브레이션"
@@ -170,12 +172,10 @@ run80_start() { _tt02_env || return 1; _tt02_call /run80/start start; }   # 차�
 run80_stop()  { _tt02_env || return 1; _tt02_call /run80/stop stop || echo "[stop] -> run80 창에서 Ctrl+C (hw 0.3 s 후 중립)"; }
 start() { run80_start "\$@"; }
 stop()  { run80_stop "\$@"; }
-log80() {   # 최신 Run80 로그 폴더 압축
-  local d n
-  d=\$(ls -1dt "\$HOME"/tt02_logs/run80_*/ 2>/dev/null | head -1); [ -n "\$d" ] || { echo "[log80] 로그 없음"; return 1; }
-  d=\${d%/}; n=\$(basename "\$d")
-  pgrep -f recorder_node >/dev/null && echo "[log80] 주의: 기록 중 (현재까지 내용만 압축)"
-  tar -czf "\$HOME/tt02_logs/\$n.tar.gz" -C "\$HOME/tt02_logs" "\$n" && ls -lh "\$HOME/tt02_logs/\$n.tar.gz"
+log80() {   # 최신 Run80 로그 압축 + 비공개 GitHub Releases 업로드·무결성 확인 (log80 --setup 최초 설정 / --local 압축만 / log80 <폴더>)
+  local u="\$HOME/tt02_run80_ws/tools/logs/upload_log80.sh"
+  [ -f "\$u" ] || { echo "[log80] 업로드 도구 없음: \$u (update_run80.sh 실행 필요)"; return 1; }
+  bash "\$u" "\$@"
 }
 CMDS
 MARK="# tt02_run80 commands"

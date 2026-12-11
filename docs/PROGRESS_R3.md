@@ -87,3 +87,9 @@
 - 결과: docs/results/R3_1e_branch_outer.txt. ctest 10/10, test_branch 시나리오 16·단위 11 전부 PASS. 023723 재생 조기 종료 없음(R3.1d 52.25 s 종료 → 없음), 003813 진입 52.80 s 유지.
   실차 합류 후 복귀·Jetson·실차 폐루프 미검증
 
+## 로그 업로드 도구 (log80 → 비공개 GitHub Releases, 주행 코드 변경 없음)
+
+- 추가: tools/logs/upload_log80.sh, fetch_log80.sh, docs/LOG_UPLOAD.md. install_run80.sh 의 log80 명령이 업로드 도구 호출, make_manifest 에 tools/logs 포함
+- 시험: GitHub API 모의 서버로 업로드·분할·재시도·이전 자산 정리·손상 감지·실패 시 보존·받기 확인, 실제 저장소 대상 --setup(비공개 확인) 확인
+- 미검증: 이 세션 정책상 실제 Release 생성 불가 -> Jetson 에서 첫 실제 업로드로 확인 필요
+

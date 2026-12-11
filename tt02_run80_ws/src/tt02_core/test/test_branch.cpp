@@ -182,6 +182,20 @@ int main(int argc, char** argv) {
     check("unit: sign competing for cluster", obstacle_match(pts, m4, .06, .30).matched == 0);
   }
 #endif
+  // ---------- 9. 단위 (R3.1f): exit_pair_evidence 근거리(코너 출구) / 전방(갈림길 종료) ----------
+  //   실차 run80_20261212_035611 58.1 s 형상 [근사]: 합류 후 차선쌍이 x 1.17 m 부터 관측, 중앙 y .45 (차로가 왼쪽으로 이동), 폭 .44
+  {
+    auto seg = [](double y, double x0, double x1) { Polyline p; for (double x = x0; x <= x1 + 1e-9; x += .02) p.push_back({x, y}); return p; };
+    Polyline L = seg(.67, 1.17, 1.78), R = seg(.23, 1.17, 1.78), C = seg(.45, 1.17, 1.78);
+    check("unit: far pair rejected (corner exit)", exit_pair_evidence(&L, &R, C, .52).empty());
+    check("unit: far pair accepted (branch exit)", !exit_pair_evidence(&L, &R, C, .52, false).empty());
+    Polyline Rw = seg(-.30, 1.17, 1.78), Cw = seg(.185, 1.17, 1.78);   // 폭 .97: 차로폭 범위 밖
+    check("unit: far pair width check kept", exit_pair_evidence(&L, &Rw, Cw, .52, false).empty());
+    Polyline Ls = seg(.67, 1.17, 1.40), Rs = seg(.23, 1.17, 1.40), Cs = seg(.45, 1.17, 1.40);   // 공통 관측 .23 m < .30
+    check("unit: far pair common length kept", exit_pair_evidence(&Ls, &Rs, Cs, .52, false).empty());
+    Polyline Ln = seg(.26, .45, 1.6), Rn = seg(-.26, .45, 1.6), Cn = seg(0., .45, 1.6);
+    check("unit: near pair accepted (corner exit)", !exit_pair_evidence(&Ln, &Rn, Cn, .52).empty());
+  }
   std::printf("TOTAL FAIL = %d\n", fails);
   return fails ? 1 : 0;
 }

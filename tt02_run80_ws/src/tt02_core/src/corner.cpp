@@ -194,7 +194,7 @@ bool path_is_straight(const Polyline& p, double max_deg) {
 }
 
 // exit_pair_evidence
-Polyline exit_pair_evidence(const Polyline* L, const Polyline* R, const Polyline& path, double width) {
+Polyline exit_pair_evidence(const Polyline* L, const Polyline* R, const Polyline& path, double width, bool near) {
   if (!L || !R) return {};
   std::vector<Polyline> lines;
   for (const Polyline* q : {L, R, &path}) {
@@ -206,12 +206,12 @@ Polyline exit_pair_evidence(const Polyline* L, const Polyline* R, const Polyline
   }
   double lo = .05, hi = kInf; for (auto& p : lines) { lo = std::max(lo, p[0].x); }
   hi = lo + .55; for (auto& p : lines) hi = std::min(hi, p.back().x);
-  if (lo > .85 || hi - lo < .30) return {};
+  if ((near && lo > .85) || hi - lo < .30) return {};
   auto xx = np_linspace(lo, hi, 12); std::vector<std::vector<double>> Y(3, std::vector<double>(12));
   for (int k = 0; k < 3; ++k) { std::vector<double> xs, ys; for (auto& p : lines[k]) { xs.push_back(p.x); ys.push_back(p.y); } for (int i = 0; i < 12; ++i) Y[k][i] = np_interp(xx[i], xs, ys); }
   std::vector<double> yc(12); for (int i = 0; i < 12; ++i) yc[i] = (Y[0][i] + Y[1][i]) / 2;
   double slope = np_polyfit(xx, yc, 1)[0], heading = std::atan(slope);
-  if (std::abs(heading) > 35 * kPi / 180 || std::abs(yc[0] - slope * lo) > .23) return {};
+  if (std::abs(heading) > 35 * kPi / 180 || (near && std::abs(yc[0] - slope * lo) > .23)) return {};
   for (int i = 0; i < 12; ++i) { double nrm = (Y[0][i] - Y[1][i]) * std::cos(heading); if (nrm < width - .17 || nrm > width + .17) return {}; if (std::abs(Y[2][i] - yc[i]) > .13) return {}; }
   Polyline out; for (int i = 0; i < 12; ++i) out.push_back({xx[i], Y[2][i]}); return out;
 }

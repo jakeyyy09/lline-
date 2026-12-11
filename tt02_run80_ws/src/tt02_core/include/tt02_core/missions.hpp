@@ -125,6 +125,8 @@ class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A
   double cool_ = -1e18, exit_odo_ = 0; bool exit_ = false;
   // (R3.1e) 외곽선 추적(world) / 역 V 연속 관측 수·관측 이력 / 종료 조건 동시 만족 시작 시각
   Polyline outer_w_; bool outer_new_ = false; int rv_n_ = 0; bool rv_seen_ = false; double ok_t0_ = kNaN;
+  // (R3.1f) 종료 연결 경로(world, 외곽선 offset 경로 -> 전방 차선쌍 중앙) / 이번 프레임 갱신 / 기본 주행 인계 가능(차량 근처 정상 차선쌍)
+  Polyline exit_w_; bool exit_new_ = false, handover_ = false;
   bool fork_confirmed() const { return fork_n_ >= c_.mission.fork_confirm && std::isfinite(apex_odo_); }
 };
 

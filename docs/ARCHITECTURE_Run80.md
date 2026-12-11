@@ -242,7 +242,7 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
 | 제거 | ctypes C++ 호출 | 직접 링크 | — |
 | 제거 | Python telemetry 영상 기록(lane.avi) | 원본 JPEG 5 Hz만 기록 | CPU 부하 |
 | 유지 | 코너 안쪽선 우선, 원호 유지, 연속 곡률, FF+FB 조향, 가변 lookahead, 운동학 한계 | 이식 (§6) | 보존 요구 |
-| 단순화 | 갈림길 주행·합류 판정(branch48/66/68, 역V 합류) | (R3.1e) A 왼쪽 / B 오른쪽 외곽 노란선을 진입부터 추적(위치·방향·연속성)해 안쪽 26 cm offset 경로. 종료 = 역 V 관측 이력 + 역 V 미관측 + 정상 차선쌍(exit_pair_evidence) + 중앙 경로 연결·충돌 검사 통과를 0.5 s 동시 유지 [가정]. 거리 상한 종료 없음(외곽선 유실 시 기존 경로 유지·안전 기능). BRANCH 중 코너 추적 미누적 | 실차 기록 023723·003813 재생. 합류 후 복귀는 실차 미확인 |
+| 단순화 | 갈림길 주행·합류 판정(branch48/66/68, 역V 합류) | (R3.1e) A 왼쪽 / B 오른쪽 외곽 노란선을 진입부터 추적(위치·방향·연속성)해 안쪽 26 cm offset 경로. 종료 = 역 V 관측 이력 + 역 V 미관측 + 정상 차선쌍(exit_pair_evidence) + 중앙 경로 연결·충돌 검사 통과를 0.5 s 동시 유지 [가정]. 거리 상한 종료 없음(외곽선 유실 시 기존 경로 유지·안전 기능). BRANCH 중 코너 추적 미누적 (R3.1f) 종료 차선쌍은 BEV 전체 전방 차선쌍(exit_pair_evidence near=false), 종료 단계는 외곽선 offset 경로 -> 전방 중앙 경로 hermite 연결 경로를 추종하고 근거리 정상 차선쌍(코너 출구 기준) 관측 시 LANE 인계. 외곽선 추적 = 직전 형상과의 겹침 구간 위치·국부 방향·연결성 | 실차 기록 023723·003813·035611 재생. 합류 후 복귀는 실차 미확인 |
 | 단순화 | 라바콘 완료(continuous58 차선 연결) | 통과 ≥1 + 전방 확정 콘 없음 0.5 m + 차선 관측 | 로그 없음 |
 | 미이식 | multi74 점선쌍 fork 취소 | — | §9 미완료 |
 | 슬롯만 | 카메라-LiDAR 장애물 군집 일치(`obstacle_match`) | YOLO obstacle 확인으로 대체 (원본 `obstacle_need_yolo: true`와 동작 동일) | — |
@@ -394,6 +394,7 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
 - 실차 파라미터 [가정·실측 필요]
   - `stop_coast_m` 0.03, `stop_profile_decel` 0.3, `safety_latency` 0.15 s
   - `brake_us` 1350, `ff_offset_us` 1590, `obstacle_stop_gap` 0.15
+  - (R3.1f) 파라미터 추가 없음. 갈림길 종료 차선쌍의 시작점(.85 m)·차량 위치(.23 m) 조건은 코너 출구에만 적용
   - (R3.1e) 갈림길 종료 동시 유지 0.5 s, 역 V 확정 3프레임, 외곽선 추적 게이트(.10 m / 20도), 섬 경계선 간격 상한 1.25 차로폭 (코드 상수 [가정]); branch_min_m/branch_max_m 삭제
   - (R2) `road_max_age` 1.2 s / `road_max_m` 1.0 m, `v_branch_search` 0.15, `branch_stop_gap` 0.60, `branch_veto_s/m` 0.65 s/0.35 m,
     `obstacle_match_conf` 0.30, `obstacle_link` 0.06, `arbiter_equiv_tol/age/m` 0.015/0.55/0.18, `arbiter_blend_dk/gain` 0.10/0.05, 스캔 유효 최소 광선 360·반사 100

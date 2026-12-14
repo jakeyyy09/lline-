@@ -61,9 +61,11 @@ void DriveCore::on_scan(ScanFrame f) {
   else ++st_.scan_no_pose;                                                 // 이력 공백 등: 버리고 직전 정상 스캔 유지
 }
 void DriveCore::on_lane(const LaneFrame& f) {
+  LaneFrame frame = f;
+  LocalScene::repair_guide(frame,c_.lane_width);
   std::lock_guard<std::mutex> l(in_mu_);
   if (in_.lane && !(f.stamp > in_.lane->stamp)) { ++st_.lane_stale; return; }
-  in_.lane = f;
+  in_.lane = std::move(frame);
 }
 void DriveCore::on_signs(const SignFrame& f) {
   std::lock_guard<std::mutex> l(in_mu_);

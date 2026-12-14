@@ -17,7 +17,7 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
       break;
     }
   Vec2 a = ctr[0], b = ctr[jb];
-  Vec2 t = b - a;
+  Vec2 t = norm(f.approach)>1e-6 ? f.approach : b-a;
   double L = norm(t);
   if (L > 1e-6) {
     t = t * (1 / L);
@@ -92,6 +92,39 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
 }
 }  // namespace
 
+void LocalScene::repair_guide(LaneFrame& f, double width) {
+  // Repair only a truncated, one-sided offset. Keep the old near-field
+  // direction separate: the new far arm must not steer the rear extension.
+  if (f.has_left != f.has_right) {
+    const auto& side = f.has_left ? f.left : f.right;
+    // A sharp bend may be reported as two adjacent yellow components.
+    // Use a unique forward continuation for guidance only, never to
+    // manufacture observed paint across a gap or disambiguate a fork.
+    const Polyline* next = nullptr;
+    if (side.size() >= 8 && (f.has_left ? f.left_yellow : f.right_yellow)==1) {
+      const Vec2 u = side.back()-side[side.size()-5];
+      for (const auto& line : f.observed) {
+        if (line.kind!='Y' || line.xy.size()<5) continue;
+        const Vec2 gap=line.xy.front()-side.back(), v=line.xy[4]-line.xy.front();
+        if (norm(gap)>.06 || dot(u,gap)<=0 || dot(v,gap)<=0 || dot(u,v)<=0) continue;
+        if (next) { next=nullptr; break; }
+        next=&line.xy;
+      }
+    }
+    if (next || length(f.center) + width/2 < length(side)) {
+      Polyline guide=side;
+      if (next) guide.insert(guide.end(),next->begin(),next->end());
+      auto repaired = unfold_offset(guide, (f.has_left ? -.5 : .5)*width);
+      if (length(repaired) > length(f.center)) {
+        // Preserve the R4.0d 0.5 m chord when the incoming arm supports it.
+        const bool long_arm = f.center.size() > 1 && norm(f.center.back()-f.center.front()) >= .50;
+        f.center = std::move(repaired);
+        if (!long_arm) f.approach = side[6]-side.front();
+      }
+    }
+  }
+}
+
 LocalScene LocalScene::build(const LaneFrame* last, const Pose2& P, double odo, double now, const Polyline& pts,
                              const DriveConfig& c) {
   LocalScene r;
@@ -122,7 +155,7 @@ namespace {
 // Measure in the scan frame. No-return holes may be bridged only with clear
 // support on BOTH sides. Never interpolate behind an actual return.
 enum class RayTest { ReplaceMemory, CheckFront };
-bool ray_support(const ScanFrame& s, Vec2 world, RayTest test, double gap = 0) {
+bool ray_support(const ScanFrame& s, Vec2 world, RayTest test, double gap = 0, bool* inferred = nullptr) {
   const int n = int(s.rays.size());
   const double step = std::abs(s.angle_step);
   if (!n || !(step > 1e-6) || !std::isfinite(s.first_angle)) return false;
@@ -148,6 +181,7 @@ bool ray_support(const ScanFrame& s, Vec2 world, RayTest test, double gap = 0) {
     return range(i) > r+.03 && range(i-1) > r+.03 && range(i+1) > r+.03;
   }
   if (range(i) > 0) return range(i) > r;
+  if (inferred) *inferred = true;
   // In the five recordings even open approaches lose up to 24 half-degree
   // beams at p95. Limit interpolation by physical width AND angular extent.
   const int span = int(std::min(.30, gap/std::max(.01,r))/step);
@@ -178,13 +212,19 @@ bool coherent(const RoadFrame& old, const RoadFrame& cur) {
 }  // namespace
 
 double LocalScene::visible(const ScanFrame& scan, const Pose2& pose, const std::vector<Pose2>& poses,
-                           const Footprint& fp, double margin) {
+                           const Footprint& fp, double margin, const ScanFrame* previous, bool starting) {
   double dist = 0;
   for (size_t i=0; i<poses.size(); ++i) {
     const Pose2 p = pose.compose(poses[i]);
     for (int j=-4; j<=4; ++j) {
       Vec2 edge = p.to_world({fp.front+margin,(fp.half+margin)*j/4.});
-      if (!ray_support(scan,edge,RayTest::CheckFront,fp.half+margin)) return dist;
+      // A shorter return or unknown sector always limits the current prefix.
+      // An interpolated gap may reopen only with independent support at
+      // the same physical point. When starting, require the same prefix in both scans.
+      bool inferred = false;
+      if (!ray_support(scan,edge,RayTest::CheckFront,fp.half+margin,&inferred)) return dist;
+      if ((starting || inferred) && previous && !ray_support(*previous,edge,RayTest::CheckFront,fp.half+margin))
+        return dist;
     }
     if (i) dist += std::hypot(poses[i].x-poses[i-1].x, poses[i].y-poses[i-1].y);
   }
@@ -199,6 +239,9 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
   if (valid) {
     current = to_local(pose,to_world(scan->pose,scan->pts));
     if (scan->stamp > scan_stamp_) {
+      previous_scan_ = std::move(last_scan_);
+      last_scan_ = *scan;
+      last_scan_->pts.clear();
       scan_stamp_ = scan->stamp;
       memory_.erase(std::remove_if(memory_.begin(),memory_.end(),[&](const Return& p) {
         return now-p.stamp > .60 || ray_support(*scan,p.world,RayTest::ReplaceMemory);
@@ -231,7 +274,39 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
     }
   }
   scene.stable = accepted_.has_value() && scene.ok && !scene.held;
+  // Keep finite paint independent of the estimated axis, even when the
+  // latter is held or missing. A dash never becomes an exterior wall.
+  const bool fresh = lane && lane->pose_ok && lane->stamp <= now &&
+                     now-lane->stamp <= cfg.lane_max_age && std::abs(odo-lane->odo) <= cfg.road_max_m;
+  auto add = [&](const Polyline& world, double stamp, bool remembered) {
+    if (world.size() >= 2) scene.frame.edges.push_back({to_local(pose,world),stamp,remembered});
+  };
+  for (int side=0; side<2; ++side) {
+    auto& track = sides_[side];
+    const bool measured = fresh && (side ? lane->has_right && lane->right_yellow==1
+                                         : lane->has_left && lane->left_yellow==1);
+    if (measured && lane->stamp > track.stamp) {
+      const auto& xy = side ? lane->right : lane->left;
+      if (xy.size() >= 2 && all_finite(xy))
+        track = {to_world(lane->pose,xy),lane->stamp,lane->odo};
+    }
+    if (now-track.stamp <= cfg.road_max_age && now >= track.stamp &&
+        std::abs(odo-track.odo) <= cfg.road_max_m)
+      add(track.world,track.stamp,!measured || lane->stamp!=track.stamp);
+  }
+  if (fresh) for (const auto& line : lane->observed) {
+    if (line.kind != 'Y' || line.xy.size()<2 || !all_finite(line.xy)) continue;
+    auto same = [&](const Polyline& p) {
+      return p.size()==line.xy.size() && std::equal(p.begin(),p.end(),line.xy.begin(),
+          [](Vec2 a,Vec2 b){ return norm(a-b)<1e-5; });
+    };
+    if ((lane->has_left && lane->left_yellow==1 && same(lane->left)) ||
+        (lane->has_right && lane->right_yellow==1 && same(lane->right))) continue;
+    add(to_world(lane->pose,line.xy),lane->stamp,false);
+  }
   scene.scan_fresh = valid;
+  if (valid && previous_scan_ && previous_scan_->stamp < scan->stamp &&
+      now-previous_scan_->stamp <= cfg.safety.max_scan_age) scene.previous_scan = previous_scan_;
   if (valid) for (const auto& m : memory_)
     if (m.stamp < scan->stamp && now-m.stamp <= .60) scene.occupied.push_back(pose.to_local(m.world));
   return scene;

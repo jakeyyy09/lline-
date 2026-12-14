@@ -28,6 +28,7 @@ struct LaneFrame {                    // 인식 1프레임 (촬영 시각 차량
   int left_yellow = -1, right_yellow = -1;   // 1 노랑, 0 아님(흰 점선), -1 미상. 코너 안쪽선 후보는 0 이 아닌 선만 (원본 left31/right31 규칙)
   std::vector<ObservedLine> observed; // 관측 차선 전체 ('Y' 노란 실선 / 'D' 흰 점선)
   double stop_line_x = kNaN, fork_x = kNaN;
+  Vec2 approach{};  // incoming paint tangent before a repaired offset fold
 };
 struct SignFrame { double stamp = kNaN; uint32_t seq = 0; std::vector<Detection> dets; };
 struct MotionState { double stamp = kNaN; Pose2 pose; double odo = 0, speed = 0, k_applied = 0; bool ok = false;
@@ -91,18 +92,21 @@ struct PlanTelemetry {
 };
 
 // ---------------- 공통 도로 모델 (LocalSceneModel) ----------------
-// 최근 차선 관측 1프레임을 현재 차량좌표로 옮긴 도로 (장거리 world 지도 사용 안 함). 유효시간·유효거리 밖이면 ok=false (모든 미션 공통)
+// 승인된 기준선과 좌우 실측 경계의 수명은 독립적이다. ok는 기준선의 유효성이다.
 struct LocalScene {
   RoadFrame frame; bool ok = false;
   Polyline observed, occupied;  // latest scan vs short-lived, pose-compensated union
   bool stable=true, scan_fresh=false;
   bool held = false, expired = false;
+  std::optional<ScanFrame> previous_scan;
   // Distance on this rollout before the swept front enters unobserved space.
-  static double visible(const ScanFrame&, const Pose2&, const std::vector<Pose2>&, const Footprint&, double margin);
+  static double visible(const ScanFrame&, const Pose2&, const std::vector<Pose2>&, const Footprint&, double margin,
+                        const ScanFrame* previous = nullptr, bool starting = false);
   double heading=0;
   double lane_d = 0;                  // 자차가 속한 차로 중심 횡위치 (frame.center 기준)
   bool blocked = false;               // 자차 차로 전방 점유 (LiDAR, 차선 모델 차로 중심 기준) - (R3.1h) 기록용 진단값 (판단은 기본 경로 차체 영역 검사)
   double block_s = kNaN;              // 첫 점유 위치 [m] (차로 기준)
+  static void repair_guide(LaneFrame&, double width);
   static LocalScene build(const LaneFrame* last, const Pose2& P, double odo, double now, const Polyline& pts, const DriveConfig& c);
 };
 
@@ -113,6 +117,12 @@ class SceneHistory {
  private:
   struct Return { Vec2 world; double stamp; };
   std::vector<Return> memory_;
+  struct EdgeTrack {
+    Polyline world;
+    double stamp = -kInf, odo = 0;
+  };
+  EdgeTrack sides_[2];
+  std::optional<ScanFrame> last_scan_, previous_scan_;
   double scan_stamp_ = -kInf;
   std::optional<LaneFrame> accepted_, pending_;
   int consistent_ = 0;

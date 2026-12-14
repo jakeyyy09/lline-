@@ -289,6 +289,39 @@ void LaneExtractor::pick(const std::vector<LaneLine>& lines, bool near_first, in
   }
 }
 
+// A parallel curve folds where its tangent reverses relative to the paint.
+// Trim the two overlapping arms at their intersection, not at the first
+// reversed sample. Never bridge missing paint or an open hairpin.
+Polyline unfold_offset(const Polyline& line, double d) {
+  if (line.size() < 8 || !all_finite(line)) return {};
+  auto t = tangents(line);
+  Polyline q;
+  size_t fold = 0;
+  for (size_t i = 0; i < line.size(); ++i) {
+    q.push_back(line[i] + Vec2{-t[i].y, t[i].x} * d);
+    if (!i) continue;
+    if (norm(line[i]-line[i-1]) > .06) return {};
+    if (!fold && dot(q[i]-q[i-1], line[i]-line[i-1]) < 0) fold = i;
+  }
+  if (!fold) return {};
+  for (size_t i = fold-1; i > 0; --i) {
+    Vec2 a = q[i-1], u = q[i]-a;
+    for (size_t j = fold; j+1 < q.size(); ++j) {
+      Vec2 v = q[j+1]-q[j];
+      double den = cross(u,v);
+      if (std::abs(den) < 1e-9 || dot(u,v) <= 0) continue;
+      double s = cross(q[j]-a,v)/den, r = cross(q[j]-a,u)/den;
+      if (s < 0 || s > 1 || r < 0 || r > 1) continue;
+      Polyline out(q.begin(),q.begin()+i);
+      out.push_back(a+u*s);
+      out.insert(out.end(),q.begin()+j+1,q.end());
+      out = clean_path_prefix(lane_resample(out,.02));
+      if (usable_path(out,.65,8)) return out;
+    }
+  }
+  return {};
+}
+
 Polyline LaneExtractor::offset(const Polyline& poly, int side, double dist, bool explicit_dist) const {
   auto t = tangents(poly); Polyline out(poly.size());
   for (size_t i = 0; i < poly.size(); ++i) out[i] = poly[i] + Vec2{-t[i].y, t[i].x} * (side * dist);

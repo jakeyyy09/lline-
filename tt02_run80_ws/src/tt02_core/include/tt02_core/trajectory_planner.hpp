@@ -45,7 +45,7 @@ class TrajectoryPlanner {
   bool preview(const PlanContext&, const RoadFrame&, const Polyline& lines, std::string& reason);
   int goal_state() const { return cache_.goal_state; }
   TrajectoryResult plan(const PlanContext&, MissionPlan&, PlanTelemetry&, PathMission*);
-  void limit_execution(const PlanContext&, const ActivePath&, MissionPlan&) const;
+  void limit_execution(const PlanContext&, const ActivePath&, MissionPlan&);
   bool preview_branch(const PlanContext&, const Polyline& reference, const Polyline& island, double* blocked);
   static std::optional<Polyline> connect(const DriveConfig& config, const Polyline& island, const PlanContext& c,
                                          Polyline ref, const Polyline* pts, double* s_first);
@@ -61,6 +61,7 @@ class TrajectoryPlanner {
   double branch_t_ = kNaN, branch_block_ = kNaN;
   std::optional<Polyline> branch_link_;
   double prepared_t_ = kNaN;
+  double last_blind_scan_ = -kInf;
   uint32_t seq_ = 0;
 };
 }  // namespace tt02

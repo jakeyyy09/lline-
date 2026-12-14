@@ -293,6 +293,7 @@ TrajectoryPlanner::TrajectoryPlanner(const DriveConfig& c) : cfg(c.arbiter), con
   cache_.planner.cfg.margin = c.safety.margin;
 }
 void TrajectoryPlanner::reset() {
+  last_blind_scan_ = -kInf;
   branch_t_ = kNaN;
   branch_link_.reset();
   source_ = PathSource::None;
@@ -367,6 +368,7 @@ TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& miss
     }
   }
   if (g.search) {
+    if (c.road && g.road.edges.empty()) g.road.edges = c.road->frame.edges;
     cache_.extra = g.lines;
     double limit = g.source == PathSource::Cones ? k.mission.v_cone : k.mission.v_obstacle;
     if (mission.v_cap > 0) limit = std::min(limit, mission.v_cap);
@@ -407,7 +409,7 @@ TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& miss
 }
 // Keep the long candidate for replanning. Authorize motion only over the
 // observed prefix, including the next 20 Hz planning interval in the delay.
-void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& path, MissionPlan& p) const {
+void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& path, MissionPlan& p) {
   if (p.v_cap <= 0 || !c.road || p.steer_override_us) return;
   if (c.road->held && path.lattice) cap(p, config_.mission.v_block, "road_hold");
   if (!c.scan || !c.road->scan_fresh || c.scan->rays.empty()) return;
@@ -427,11 +429,17 @@ void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& 
   double room = 0;
   if ((built || arc) && rollout(ref,arc ? &*arc : nullptr,{},c.k,std::max(.05,c.speed),
                                 std::min(s.horizon,need+.04),cache_.planner.sm,poses,1./kSteerRate,p.v_cap)) {
-    room = LocalScene::visible(*c.scan,c.pose,poses,config_.fp,s.margin);
+    room = LocalScene::visible(*c.scan,c.pose,poses,config_.fp,s.margin,
+                               c.road->previous_scan ? &*c.road->previous_scan : nullptr, c.speed <= .05);
+    room = std::min(room,cache_.planner.edge_free(c.road->frame,poses));
     room = std::min(room,SafetySupervisor::free_distance(poses,c.road->occupied,config_.fp,s.margin,nullptr));
   }
-  if (room <= stop(std::max(0.,c.speed), brake_delay)) {
-    cap(p,0,"visibility_stop");
+  // After a visibility stop, do not pulse launch on a recovery shorter
+  // than the reaction interval. Only real scan time advances this gate.
+  const bool unsafe = room <= stop(std::max(0.,c.speed), brake_delay);
+  if (unsafe) last_blind_scan_ = c.scan->stamp;
+  if (unsafe || (c.speed <= .05 && c.scan->stamp-last_blind_scan_ < brake_delay)) {
+    cap(p,0,unsafe ? "visibility_stop" : "visibility_recovery");
     p.hold_brake = true;
   } else if (room < need) {
     const double a = s.decel;

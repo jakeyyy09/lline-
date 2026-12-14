@@ -67,6 +67,45 @@ double LatticeSearch::cons_free(const std::vector<Pose2>& poses, const Polyline&
   }
   return f;
 }
+// Clip each finite paint segment against the predicted body in body XY.
+// Same paint overlap as island lines. This never changes obstacle margin.
+static bool hits_paint(const RoadFrame& road, const Pose2& p, const Footprint& fp, double inset) {
+  const double half = std::max(.01,fp.half-inset), front = std::max(.01,fp.front-inset);
+  const double rear = std::max(0.,fp.rear-inset);
+  const double c=std::cos(p.yaw), s=std::sin(p.yaw);
+  for (const auto& edge : road.edges) {
+    Vec2 a{};
+    for (size_t i=0; i<edge.xy.size(); ++i) {
+      const Vec2 q = edge.xy[i]-Vec2{p.x,p.y};
+      const Vec2 b{c*q.x+s*q.y,c*q.y-s*q.x};
+      if (i && std::min(a.x,b.x)<=front && std::max(a.x,b.x)>=-rear &&
+          std::min(a.y,b.y)<=half && std::max(a.y,b.y)>=-half) {
+        double lo=0, hi=1;
+        auto clip_axis = [&](double x, double dx, double l, double h) {
+          if (std::abs(dx)<1e-10) return x>=l && x<=h;
+          double u=(l-x)/dx, v=(h-x)/dx;
+          lo=std::max(lo,std::min(u,v));
+          hi=std::min(hi,std::max(u,v));
+          return lo<=hi;
+        };
+        if (clip_axis(a.x,b.x-a.x,-rear,front) && clip_axis(a.y,b.y-a.y,-half,half)) return true;
+      }
+      a=b;
+    }
+  }
+  return false;
+}
+
+double LatticeSearch::edge_free(const RoadFrame& road, const std::vector<Pose2>& poses) const {
+  if (road.edges.empty()) return kInf;
+  double dist = 0;
+  for (size_t k=0; k<poses.size(); ++k) {
+    const auto& p = poses[k];
+    if (hits_paint(road,p,fp,line_in())) return dist;
+    if (k) dist += std::hypot(p.x-poses[k-1].x,p.y-poses[k-1].y);
+  }
+  return kInf;
+}
 bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Polyline& pts, double k0, double speed,
                            double dist, double* min_clear, std::string* why, const Polyline* lines, bool lattice,
                            double target) const {
@@ -95,6 +134,10 @@ bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Po
   }
   if (lines && !lines->empty() && cons_free(poses, {}, lines, fp, 0., line_in()) < L - 1e-6) {
     if (why) *why = "line";
+    return false;
+  }
+  if (std::isfinite(edge_free(road,poses))) {
+    if (why) *why = "paint";
     return false;
   }
   // 도로 경계: 차체 4모서리 (도로 모델 없음 = 갈림길 경로: 생략)
@@ -234,6 +277,8 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
         double front = a.d + fp.front * std::sin(a.h), rear = a.d - fp.rear * std::sin(a.h);
         double half = fp.half * std::cos(a.h);
         if (std::max(front, rear) + half > road.d_left || std::min(front, rear) - half < road.d_right) continue;
+        // Prune before beam thinning so invalid arms cannot crowd out a turn.
+        if (!road.edges.empty() && hits_paint(road,a.pose,fp,line_in())) continue;
         double lane = std::abs(a.d);
         for (size_t n = 0; n < road.lanes.size(); ++n) {
           double e = std::abs(a.d - road.lanes[n]);

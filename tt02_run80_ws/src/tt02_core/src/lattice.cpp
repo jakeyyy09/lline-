@@ -1,0 +1,305 @@
+#include "tt02_core/lattice.hpp"
+#include "tt02_core/safety.hpp"
+
+namespace tt02 {
+namespace {
+struct Segment {
+  Vec2 a, tangent;
+  double length, heading;
+};
+struct Axis {
+  std::vector<Segment> segments;
+  explicit Axis(const Polyline& p) {
+    for (size_t i = 1; i < p.size(); ++i) {
+      Vec2 t = p[i] - p[i - 1];
+      double len = norm(t);
+      if (len > 1e-6) segments.push_back({p[i - 1], t * (1 / len), len, std::atan2(t.y, t.x)});
+    }
+  }
+  const Segment& nearest(Vec2 p) const {
+    double best = kInf;
+    const Segment* chosen = &segments.front();
+    for (auto& a : segments) {
+      Vec2 d = p - a.a;
+      Vec2 e = d - a.tangent * clip(dot(d, a.tangent), 0., a.length);
+      double dd = dot(e, e);
+      if (dd < best) {
+        best = dd;
+        chosen = &a;
+      }
+    }
+    return *chosen;
+  }
+};
+// Extend the tangent for guidance only. Never move a scan point onto a road sample.
+Polyline extended(const Polyline& center, double horizon) {
+  Polyline p = center;
+  if (p.size() < 2) return p;
+  Vec2 t = p.back() - p[p.size() - 2];
+  if (norm(t) > 1e-6) p.push_back(p.back() + t * (horizon / norm(t)));
+  return p;
+}
+}  // namespace
+bool LatticeSearch::lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead,
+                                 double half_w, double* s_first) {
+  if (road.center.size() < 2) return false;
+  auto axis = extended(road.center, s_ahead);
+  Projection v = project(axis, {0, 0});
+  double sf = kInf;
+  for (auto& p : pts) {
+    Projection q = project(axis, p);
+    double s = q.station - v.station;
+    if (s > .05 && s < s_ahead && std::abs(q.lateral - lane_d) <= half_w) sf = std::min(sf, s);
+  }
+  if (s_first) *s_first = sf;
+  return std::isfinite(sf);
+}
+
+double LatticeSearch::cons_free(const std::vector<Pose2>& poses, const Polyline& obs, const Polyline* lines,
+                                const Footprint& fp, double margin, double line_in) {
+  double f = SafetySupervisor::free_distance(poses, obs, fp, margin, nullptr);
+  if (lines && !lines->empty()) {
+    Footprint fl = fp;
+    fl.half = std::max(.01, fp.half - line_in);
+    fl.front = std::max(.01, fp.front - line_in);
+    fl.rear = std::max(.0, fp.rear - line_in);
+    f = std::min(f, SafetySupervisor::free_distance(poses, *lines, fl, 0., nullptr));
+  }
+  return f;
+}
+bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Polyline& pts, double k0, double speed,
+                           double dist, double* min_clear, std::string* why, const Polyline* lines, bool lattice,
+                           double target) const {
+  Reference ref;
+  ref.lattice = lattice;
+  if (!ref.build(path)) {
+    if (why) *why = "ref";
+    return false;
+  }
+  std::vector<Pose2> poses;
+  const double remaining = ref.end() - project(path, {0, 0}).station - .12;
+  const double check = std::min(dist, remaining);
+  if (check < .15 ||
+      !rollout(ref, nullptr, Pose2{}, k0, std::max(.05, speed), check, sm, poses, 1. / kSteerRate, target)) {
+    if (why) *why = "track_fail";
+    return false;
+  }
+  double clear = kInf;
+  double sfree = SafetySupervisor::free_distance(poses, pts, fp, cfg.margin, &clear);
+  double L = 0;
+  for (size_t i = 1; i < poses.size(); ++i) L += std::hypot(poses[i].x - poses[i - 1].x, poses[i].y - poses[i - 1].y);
+  if (min_clear) *min_clear = clear;
+  if (sfree < L - 1e-6) {
+    if (why) *why = "collision";
+    return false;
+  }
+  if (lines && !lines->empty() && cons_free(poses, {}, lines, fp, 0., line_in()) < L - 1e-6) {
+    if (why) *why = "line";
+    return false;
+  }
+  // 도로 경계: 차체 4모서리 (도로 모델 없음 = 갈림길 경로: 생략)
+  Axis axis(extended(road.center, dist + fp.front));
+  // An executable lattice solution cannot spend measurement tolerance
+  // as extra lane width (e.g. squeeze past a box on a single lane).
+  const double tol = lattice ? 0. : line_in();
+  if (!axis.segments.empty())
+    for (auto& p : poses)
+      for (double x : {-fp.rear, fp.front})
+        for (double y : {-fp.half, fp.half}) {
+          double c = std::cos(p.yaw), s = std::sin(p.yaw);
+          Vec2 q{p.x + c * x - s * y, p.y + s * x + c * y};
+          const auto& seg = axis.nearest(q);
+          const double d = cross(seg.tangent, q - seg.a);
+          if (d > road.d_left + tol || d < road.d_right - tol) {
+            if (why) *why = "road_edge";
+            return false;
+          }
+        }
+  return true;
+}
+
+namespace {
+constexpr int samples = 5;
+struct State {
+  Pose2 pose;
+  double k = 0, v = 0, target = 0, cost = 0, rank = 0, d = 0, h = 0;
+  int parent = 0, lane = 0;
+  std::array<Vec2, samples> points;
+};
+double sq(double x) { return x * x; }
+// Euclidean distance to a rotated body in sensor XY, independent of road length.
+double clearance(const Pose2& p, const Polyline& nearby, const Footprint& fp) {
+  const double c = std::cos(p.yaw), s = std::sin(p.yaw);
+  double d2 = kInf;
+  for (Vec2 q : nearby) {
+    double x = q.x - p.x, y = q.y - p.y;
+    double u = c * x + s * y, v = c * y - s * x;
+    d2 = std::min(d2, sq(std::max({0., u - fp.front, -fp.rear - u})) + sq(std::max(0., std::abs(v) - fp.half)));
+  }
+  return std::sqrt(d2);
+}
+bool advance(State& a, double cmd, double ds, const SteerModel& sm, const Footprint& fp, const Polyline& nearby,
+             const AvoidConfig& cfg, double& gap) {
+  gap = kInf;
+  for (auto& point : a.points) {
+    double left = ds / samples;
+    while (left > 1e-7) {
+      double dt = std::min(1. / kSteerRate, left / a.v);
+      a.v += clip(a.target - a.v, -.6 * dt, .4 * dt);
+      dt = std::min(dt, left / a.v);
+      a.k = sm.response(a.k, cmd, dt);
+      kinematic_step(a.pose, a.k, a.v, dt);
+      left -= a.v * dt;
+    }
+    point = {a.pose.x, a.pose.y};
+    gap = std::min(gap, clearance(a.pose, nearby, fp));
+    if (gap < cfg.margin) return false;
+  }
+  return true;
+}
+// Retain different lateral corridors before filling remaining cells with
+// alternative headings, applied curvatures and speed profiles.
+void thin(std::vector<State>& pool, std::vector<State>& beam, int width) {
+  std::stable_sort(pool.begin(), pool.end(), [](const State& a, const State& b) { return a.rank < b.rank; });
+  for (int pass = 0; pass < 2; ++pass)
+    for (auto& a : pool) {
+      if (int(beam.size()) >= width) return;
+      bool seen = false;
+      for (auto& b : beam) {
+        if (std::lround(a.d / .055) != std::lround(b.d / .055)) continue;
+        if (!pass || (std::abs(a.h - b.h) < .10 && std::abs(a.k - b.k) < .4 && a.target == b.target)) {
+          seen = true;
+          break;
+        }
+      }
+      if (!seen) beam.push_back(a);
+    }
+}
+}  // namespace
+
+AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double k0, double speed,
+                              const std::vector<Vec2>& prev, double limit, const Polyline* lines) const {
+  AvoidPlan out;
+  const bool goal = std::isfinite(road.goal);
+  out.goal_state = goal ? 3 : 0;
+  Axis axis(extended(road.center, cfg.horizon + fp.front));
+  if (axis.segments.empty() || !std::isfinite(k0) || !std::isfinite(speed) || !(limit > 0) ||
+      !(cfg.ds >= .1 && cfg.ds <= .3) || !(cfg.horizon >= 1 && cfg.horizon <= 5)) {
+    out.reason = "invalid_scene";
+    return out;
+  }
+  const auto& start = axis.nearest({});
+  const double initial = cross(start.tangent, Vec2{} - start.a);
+  const double goal_tol = std::max(.03, road.lane_width / 2 - fp.half - cfg.edge_margin);
+  const int depth = int(std::ceil(cfg.horizon / cfg.ds));
+  const double step = cfg.horizon / depth;
+  std::vector<std::vector<State>> layers(depth + 1);
+  State root;
+  root.k = clip(k0, kKMin, kKMax);
+  root.v = std::max(.05, speed);
+  root.d = initial;
+  root.h = wrap(-start.heading);
+  for (double v : {limit, std::min(.18, limit)}) {
+    root.target = v;
+    layers[0].push_back(root);
+    if (limit <= .18) break;
+  }
+  std::vector<State> pool;
+  Polyline nearby;
+  const double reach = step + std::hypot(std::max(fp.front, fp.rear), fp.half) + cfg.margin + cfg.soft;
+  for (int i = 1; i <= depth; ++i) {
+    pool.clear();
+    const double station = i * step;
+    double prior = kNaN;
+    for (auto q : prev)
+      if (q.x >= station) {
+        prior = q.y;
+        break;
+      }
+    for (size_t j = 0; j < layers[i - 1].size(); ++j) {
+      const auto& b = layers[i - 1][j];
+      nearby.clear();
+      for (auto q : pts)
+        if (std::abs(q.x - b.pose.x) < reach && std::abs(q.y - b.pose.y) < reach) nearby.push_back(q);
+      for (double cmd : {kKMin, -.50, 0., .50, kKMax}) {
+        ++out.expanded;
+        State a = b;
+        a.parent = int(j);
+        double gap;
+        if (!advance(a, cmd, step, sm, fp, nearby, cfg, gap)) continue;
+        const auto& seg = axis.nearest(a.points.back());
+        a.d = cross(seg.tangent, a.points.back() - seg.a);
+        a.h = wrap(a.pose.yaw - seg.heading);
+        if (std::abs(a.h) > 1.2) continue;
+        double front = a.d + fp.front * std::sin(a.h), rear = a.d - fp.rear * std::sin(a.h);
+        double half = fp.half * std::cos(a.h);
+        if (std::max(front, rear) + half > road.d_left || std::min(front, rear) - half < road.d_right) continue;
+        double lane = std::abs(a.d);
+        for (size_t n = 0; n < road.lanes.size(); ++n) {
+          double e = std::abs(a.d - road.lanes[n]);
+          if (n == 0 || e < lane) {
+            lane = e;
+            a.lane = int(n);
+          }
+        }
+        const double goal_err = goal ? std::abs(a.d - road.goal) : 0.;
+        const double stay = goal ? goal_err : std::abs(a.d - initial);
+        const double near = std::max(0., cfg.margin + cfg.soft - gap);
+        a.cost += step * (cfg.w_lane * sq(lane) + cfg.w_stay * sq(stay) + cfg.w_soft * sq(near) + .08 * sq(cmd) +
+                          .055 * sq(cmd - b.k) + .3 * sq(a.h) + .45 * (limit - a.target) +
+                          (std::isfinite(prior) ? cfg.w_prev * sq(a.d - prior) : 0.));
+        a.rank = a.cost + .40 * sq(a.h + .25 * a.k) + .3 * sq(lane);
+        if (i == depth)
+          a.rank += cfg.w_end * sq(lane) + 6 * sq(a.h) + .15 * sq(a.k) + 30 * sq(std::max(0., goal_err - goal_tol));
+        pool.push_back(a);
+      }
+    }
+    thin(pool, layers[i], cfg.beam);
+    if (layers[i].empty()) {
+      out.reason = "no_corridor";
+      return out;
+    }
+  }
+  auto reached = [&](const State& a) { return goal && std::abs(a.d - road.goal) <= goal_tol && std::abs(a.h) < .20; };
+  const auto& ends = layers.back();
+  std::stable_sort(layers.back().begin(), layers.back().end(),
+                   [](const State& a, const State& b) { return a.rank < b.rank; });
+  const bool possible = std::any_of(ends.begin(), ends.end(), reached);
+  out.reason = "goal_unreachable";
+  for (size_t n = 0; n < ends.size() && out.checked < cfg.finalists; ++n) {
+    const auto& a = ends[n];
+    if (road.goal_hard && !reached(a)) continue;
+    Polyline path(depth * samples + 1);
+    int parent = int(n);
+    std::vector<double> offsets(depth);
+    for (int i = depth; i > 0; --i) {
+      const auto& q = layers[i][parent];
+      std::copy(q.points.begin(), q.points.end(), path.begin() + (i - 1) * samples + 1);
+      offsets[i - 1] = q.d;
+      parent = q.parent;
+    }
+    // Keep reference data past the last verified station for the tracker.
+    Vec2 t{std::cos(a.pose.yaw), std::sin(a.pose.yaw)};
+    for (int j = 0; j < 5; ++j) path.push_back(path.back() + t * .04);
+    std::string why;
+    double mc;
+    ++out.checked;
+    if (!verify(road, path, pts, k0, speed, cfg.horizon, &mc, &why, lines, true, a.target)) {
+      out.reason = "verify_" + why;
+      continue;
+    }
+    out.ok = true;
+    out.path = std::move(path);
+    out.cost = a.rank;
+    out.min_clear = mc;
+    out.speed = a.target;
+    out.lane = a.lane;
+    out.reason = "lattice";
+    out.goal_state = !goal ? 0 : reached(a) ? 1 : possible ? 2 : 3;
+    out.d = std::move(offsets);
+    for (int i = 1; i <= depth; ++i) out.s.push_back(step * i);
+    break;
+  }
+  return out;
+}
+}  // namespace tt02

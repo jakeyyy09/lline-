@@ -96,9 +96,10 @@ int geometric_track(const Reference& r, double speed, const Pose2& pose, const A
     if (r.lens[j] < 1e-5) return 0;
     double dx = x - r.p[j].x, dy = y - r.p[j].y, vx = r.vx[j], vy = r.vy[j];
     double f = clip((dx * vx + dy * vy) / (r.lens[j] * r.lens[j]), 0., 1.);
-    double qx = r.p[j].x + f * vx, qy = r.p[j].y + f * vy, dd = std::hypot(qx - x, qy - y);
+    double qx = r.p[j].x + f * vx, qy = r.p[j].y + f * vy, dd = (qx - x)*(qx - x) + (qy - y)*(qy - y);
     if (dd < best) { best = dd; station = r.s[j] + f * r.lens[j]; px = qx; py = qy; nearest = j; f0 = f; }
   }
+  best = std::sqrt(best);
   if (nearest == 0 && f0 < 1e-7) {
     double along = ((x - r.p[0].x) * r.vx[0] + (y - r.p[0].y) * r.vy[0]) / r.lens[0];
     if (along < -.75) return 0;
@@ -108,6 +109,17 @@ int geometric_track(const Reference& r, double speed, const Pose2& pose, const A
   if (best > .45 || r.s[n - 1] - std::max(0., station) < .10) return 0;
   const double s0 = std::max(0., station), end = r.s[n - 1];
   double tangent = tangent_at(r, s0), err = wrap(tangent - yaw);
+  if (r.lattice) {
+    // A primitive already contains actuator lag. Preview only the servo delay,
+    // not the long lane fit which would cut across successive reversals.
+    const double lead = clip(speed * .15, .02, .08);
+    const double at = std::min(s0 + lead, end - .05);
+    const double ff = interp(at, r.mid.data(), r.k.data(), n - 1);
+    const double e = -(px - x) * std::sin(tangent) + (py - y) * std::cos(tangent);
+    if (std::abs(err) > 1.25) return 0;
+    out = {clip(ff + 4 * e + 3 * err, LOW, HIGH), ff, e, err, lead, 6};
+    return 6;
+  }
   double u0 = s0, u1 = std::min(end, s0 + .65), cx = 0, cy = 0, tx = 0, ty = 0;
   if (u1 - u0 > .30) {
     for (int i = 0; i < 12; i++) { double u = u0 + (u1 - u0) * i / 11., dx = r.coord(u, 0), dy = r.coord(u, 1); cx += dx; cy += dy; tx += (u - (u0 + u1) / 2) * dx; ty += (u - (u0 + u1) / 2) * dy; }
@@ -164,13 +176,16 @@ double path_speed_cap(const Reference& g, double cmd_k, double cruise, double la
 }
 
 bool rollout(const Reference& r, const ArcModel* arc, Pose2 p, double k, double speed, double dist,
-             const SteerModel& sm, std::vector<Pose2>& poses, double dt) {
+             const SteerModel& sm, std::vector<Pose2>& poses, double dt, double target) {
   poses.clear(); poses.push_back(p);
   double v = std::max(speed, .05);
-  int steps = int(std::ceil(dist / (v * dt)));
+  double traveled = 0;
   TrackCmd c;
-  for (int i = 0; i < steps; ++i) {
-    if (!geometric_track(r, speed, p, arc, c)) return false;
+  if (!(dt > 0) || !std::isfinite(dist)) return false;
+  while (traveled + 1e-9 < dist) {
+    if (std::isfinite(target)) v += clip(std::max(.05, target) - v, -.6 * dt, .4 * dt);
+    traveled += v * dt;
+    if (!geometric_track(r, v, p, arc, c)) return false;
     k = sm.response(k, c.k, dt);
     kinematic_step(p, k, v, dt);
     poses.push_back(p);

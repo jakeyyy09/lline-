@@ -1,3 +1,4 @@
+#include <iomanip>
 // Run80 tt02_recorder: 실시간 경로와 분리된 비동기 기록.
 // 콜백은 문자열 한 줄을 큐에 넣기만 하고, 디스크 쓰기는 별도 스레드가 수행 (큐 상한 초과 시 오래된 행부터 버리고 개수 기록).
 #include <condition_variable>
@@ -82,7 +83,7 @@ class Recorder : public rclcpp::Node {
     s6_ = create_subscription<std_msgs::msg::Int32>("/cmd/steer_us", qos, [this](std_msgs::msg::Int32::ConstSharedPtr m) { cmd("steer", m->data); });
     s7_ = create_subscription<std_msgs::msg::Int32>("/cmd/throttle_us", qos, [this](std_msgs::msg::Int32::ConstSharedPtr m) { cmd("throttle", m->data); });
     if (record_scan_) s8_ = create_subscription<sensor_msgs::msg::LaserScan>("/scan", rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::LaserScan::ConstSharedPtr m) {
-      std::ostringstream o; o.precision(4); o << std::fixed << now_s() << ',' << ts(m->header.stamp) << ',' << m->angle_min << ',' << m->angle_increment << ',' << m->range_min << ',' << m->range_max << ',' << join(m->ranges); push("scan", o.str()); });
+      std::ostringstream o; o.precision(4); o << std::fixed << now_s() << ',' << ts(m->header.stamp) << ',' << std::setprecision(10) << m->angle_min << ',' << m->angle_increment << ',' << m->range_min << ',' << m->range_max << ',' << join(m->ranges); push("scan", o.str()); });
     if (record_raw_) s9_ = create_subscription<sensor_msgs::msg::CompressedImage>("/run80/camera/jpeg", rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::CompressedImage::ConstSharedPtr m) {
       char name[64]; std::snprintf(name, sizeof name, "raw/%.3f.jpg", ts(m->header.stamp)); push_blob(name, m->data); });
     writer_ = std::thread([this] { loop(); });

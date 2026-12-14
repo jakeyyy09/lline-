@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
                             lat_mid, m.reached, m.offroad, m.collided, crossed, m.stopped_t > 0, stop_s, m.min_clear, b.modes.c_str()));
     }
   }
-  // ---------- 7c. (R3.1i) 합류 인계: 인계 경로(현재 합류 경로 -> 차선 추종 후보 연결) 확보 시 PathArbiter 승인 후 LANE ----------
+  // ---------- 7c. (R3.1i) 합류 인계: 인계 경로(현재 합류 경로 -> 차선 추종 후보 연결) 확보 시 TrajectoryPlanner 승인 후 LANE ----------
   //   깔때기 합류(B/A 차로 중심 횡 .52 m -> 1차로 중심: 합류 시작 시 큰 횡편차) / 합류 직후 90도 코너(반경 1.2 m, 깔때기 끝 + gap) / 합류 중 한쪽 경계선 유실
   //   공통 판정: LANE 전환, 완주, 외곽·섬 침범·충돌 없음, 경로 없음(arbiter none) 0, 출발 후 정지 없음,
   //   합류 단계 시작 ~ 코너 원호 고정 전 조향명령 곡률 1틱 변화 <= .40 1/m [가정: 기존 회피 시험 최대 .39 수준], 직선 합류 후 횡오차 <= .10 m.

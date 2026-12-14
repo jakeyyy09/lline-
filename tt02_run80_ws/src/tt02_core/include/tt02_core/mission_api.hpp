@@ -1,7 +1,7 @@
-// Run80 R2 공통 플랫폼 ↔ 미션 인터페이스.
-// 공통 플랫폼(DriveCore): 입력·주행 허가 / LocalRoad(도로 모델) / PathArbiter / SafetySupervisor / 속도 계획·PI.
+// Run80 R4 공통 플랫폼 ↔ 미션 인터페이스.
+// 공통 플랫폼(DriveCore): 입력·주행 허가 / LocalScene(도로 모델) / TrajectoryPlanner / SafetySupervisor / 속도 계획·PI.
 // 미션: 하나의 인터페이스(PathMission)를 구현하는 독립 클래스. 미션은 자체 상태를 갖고 표준 출력만 낸다
-//   - 경로 요청(PathRequest) + 경로 후보(propose) + 기존 경로 유지 판단(keep)
+//   - 경로 요청(PathRequest) + 목표·제약(goal) + 기존 경로 유지 판단(keep)
 //   - 속도 상한 / 정지 목표(StopTarget) / 정지 유지 / 개루프 조향(주차)
 //   - 종료(MissionNext)
 // 미션은 하드웨어·안전검사를 직접 바꾸지 않는다. 미션 간 공유는 MissionBoard 의 명시된 값만.
@@ -9,7 +9,7 @@
 #include <optional>
 #include <string>
 #include <vector>
-#include "tt02_core/avoid.hpp"
+#include "tt02_core/lattice.hpp"
 #include "tt02_core/cone.hpp"
 #include "tt02_core/corner.hpp"
 #include "tt02_core/lane.hpp"
@@ -34,9 +34,9 @@ struct MotionState { double stamp = kNaN; Pose2 pose; double odo = 0, speed = 0,
   double rx = kNaN; };   // rx: 노드 수신 시각 (ROS 시계). 시계 초기화와 늦게 도착한 메시지 구분용 (없으면 stamp 순서만 사용)
 
 // ---------------- 설정 ----------------
-// PathArbiter 경로 전환 기준. Run78A path_arbiter.select 의 구조(.55 s/.18 m 유지, .24 m 공통구간, .12 m 같은 통로)를 따르고,
+// TrajectoryPlanner 경로 전환 기준. Run78A path_arbiter.select 의 구조(.55 s/.18 m 유지, .24 m 공통구간, .12 m 같은 통로)를 따르고,
 // 조향 점프 기준은 Run80 추종 법칙(geometric_track) 기준으로 다시 정함 [가정, 실차 미검증]
-struct ArbiterConfig {
+struct ContinuityConfig {
   double track_dev = .15;                  // [가정] 신규 경로 승인: 현재 곡률에서 실제 추종 rollout 의 경로 이탈 증가 상한 [m] (추종 가능성·조향 전환).
                                            //   합성 시험 정상 승인 경로 최대: 차선·회피 .084, 갈림길 진입 .123 -> .15 (차로 반폭 .26 - 차체 반폭 .09 = .17 이내)
   double track_check_m = 1.0;              // [가정] 위 rollout 거리 상한 [m]
@@ -50,9 +50,9 @@ struct ArbiterConfig {
 };
 
 struct DriveConfig {
-  Footprint fp;                       // 차량 외곽 단일 출처: LiDAR 자기차체 필터·SafetySupervisor·CorridorPlanner·미션 앞/뒤 기준 공용
+  Footprint fp;                       // 차량 외곽 단일 출처: LiDAR 자기차체 필터·SafetySupervisor·LatticeSearch·미션 앞/뒤 기준 공용
                                       // (조향 응답·곡률 한계는 vehicle_model.hpp 단일 출처 SteerModel 공용)
-  MissionConfig mission; SafetyConfig safety; AvoidConfig avoid; ArbiterConfig arbiter;
+  MissionConfig mission; SafetyConfig safety; AvoidConfig avoid; ContinuityConfig arbiter;
   SpeedPI speed;                      // 속도 PI 이득 (Run78A speed_controller 값 기본)
   ConeConfig cone;                    // 라바콘 인식 (Run78A obstacle_gap cone_* 값)
   double lane_width = .52, lane_hold_m = .45, lane_hold_s = 1.2, lane_max_age = .50;
@@ -70,7 +70,8 @@ struct DriveConfig {
 // ---------------- 경로 ----------------
 enum class PathSource { None, Lane, Arc, Hold, Avoid, Cones, Branch, Parking };
 const char* to_string(PathSource s);
-struct ActivePath {                   // PathArbiter 단일 출력 (world)
+struct ActivePath {                   // TrajectoryPlanner 단일 출력 (world)
+  bool lattice = false; double speed_limit = kInf;
   Polyline world; std::optional<ArcModel> arc; PathSource source = PathSource::None;
   double stamp = kNaN, odo = 0;       // 승인 시각/주행거리
   uint32_t seq = 0;
@@ -89,17 +90,29 @@ struct PlanTelemetry {
   double arb_dev = kNaN;              // 추종 가능성 rollout 최대 이탈 증가 [m]
 };
 
-// ---------------- 공통 도로 모델 (LocalRoadModel) ----------------
+// ---------------- 공통 도로 모델 (LocalSceneModel) ----------------
 // 최근 차선 관측 1프레임을 현재 차량좌표로 옮긴 도로 (장거리 world 지도 사용 안 함). 유효시간·유효거리 밖이면 ok=false (모든 미션 공통)
-struct LocalRoad {
+struct LocalScene {
   RoadFrame frame; bool ok = false;
+  Polyline observed, occupied;  // latest scan vs short-lived, pose-compensated union
+  bool stable=true, scan_fresh=false;
+  double heading=0;
   double lane_d = 0;                  // 자차가 속한 차로 중심 횡위치 (frame.center 기준)
   bool blocked = false;               // 자차 차로 전방 점유 (LiDAR, 차선 모델 차로 중심 기준) - (R3.1h) 기록용 진단값 (판단은 기본 경로 차체 영역 검사)
   double block_s = kNaN;              // 첫 점유 위치 [m] (차로 기준)
-  static LocalRoad build(const LaneFrame* last, const Pose2& P, double odo, double now, const Polyline& pts, const DriveConfig& c);
+  static LocalScene build(const LaneFrame* last, const Pose2& P, double odo, double now, const Polyline& pts, const DriveConfig& c);
 };
 
 // ---------------- 계획 1주기 공통 입력 ----------------
+class SceneHistory {
+ public:
+  LocalScene update(const LaneFrame*, const ScanFrame*, const Pose2&, double odo, double now, const DriveConfig&);
+ private:
+  std::optional<ScanFrame> last_, previous_;
+  double lane_stamp_=kNaN, heading_=0, width_=0;
+  int consistent_=0;
+};
+
 struct PlanContext {
   double t = 0, odo = 0, speed = 0, k = 0; Pose2 pose;   // 계획 시점 (k: 실제 적용 곡률)
   const LaneFrame* new_lane = nullptr;    // 이번 주기에 처음 처리하는 차선 프레임 (없으면 nullptr)
@@ -107,9 +120,9 @@ struct PlanContext {
   const SignFrame* new_signs = nullptr;   // 이번 주기에 처음 처리하는 표지판 프레임
   const ScanFrame* scan = nullptr;        // 최신 유효 스캔 (스캔 시각 좌표·자세 결합됨)
   const Polyline* pts = nullptr;          // 최신 스캔 점 (현재 차량좌표)
-  const LocalRoad* road = nullptr;
+  const LocalScene* road = nullptr;
   const PoseHistory* hist = nullptr;
-  const ActivePath* active = nullptr;     // 현재 확정 경로 (PathArbiter 결정 전)
+  const ActivePath* active = nullptr;     // 현재 확정 경로 (TrajectoryPlanner 결정 전)
   PathRequest last_path = PathRequest::None;   // 직전 주기 경로 요청
 };
 
@@ -143,6 +156,7 @@ struct MissionBoard {
   int target_side = 0;              // (R3.1h) A/B 목표 방향 (+1 왼쪽 / -1 오른쪽 / 0 미확정) - BranchMission
   Polyline island_w;                // (R3.1h) 확인된 섬 경계 관측 기억 (world) - BranchMission. 충돌 검증 공통 제약 (SafetySupervisor 미사용)
   std::optional<Polyline> lane_cand;   // (R3.1h) 이번 차선 프레임의 차선 추종 후보 (world, 원호는 표본) - LaneFollow
+  std::optional<ArcModel> lane_arc;
   bool branch_merge = false;        // (R3.1i) 갈림길 합류 단계(BRANCH:exit): 차선 추종 후보·코너 추적 유지 (인계 후보) - BranchMission
   int goal_state = 0;               // (R3.1h) 공통 계획기 직전 목표 상태 (AvoidPlan::goal_state) - ObstacleMission
   PlanTelemetry* tel = nullptr;
@@ -152,6 +166,16 @@ enum class MissionNext { Stay, Lane, Done };
 struct MissionResult { MissionNext next = MissionNext::Stay; std::string why; };
 
 // 경로 미션 인터페이스
+// Missions supply observations, target corridor, and permission to return to
+// the base reference. Only TrajectoryPlanner constructs executable motion.
+struct TrajectoryGoal {
+  RoadFrame road;
+  Polyline lines, remembered;
+  std::optional<Polyline> reference;  // world
+  std::optional<ArcModel> arc;
+  PathSource source = PathSource::None;
+  bool search = false, resume = false;
+};
 class PathMission {
  public:
   virtual ~PathMission() = default;
@@ -169,9 +193,9 @@ class PathMission {
   virtual void annotate(const PlanContext&, const MissionBoard&, MissionPlan&) const {}   // 매 주기 계획 주석 (활성 무관)
   virtual void advise_idle(const PlanContext&, const MissionBoard&, MissionPlan&) const {} // 기본 주행(LANE) 중 속도 권고
   // 경로 제공: 이 미션이 담당하는 PathRequest 에 대해서만 호출
-  virtual std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) { return std::nullopt; }
+  virtual TrajectoryGoal goal(const PlanContext&) { return {}; }
   virtual bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const { (void)cur; return false; }
-  // PathArbiter 연결(G2)·기존 경로 재사용용: 미션 고유 검증 (현재 차량좌표 경로) / 연결 허용 여부 (기본 불허)
+  // TrajectoryPlanner 연결(G2)·기존 경로 재사용용: 미션 고유 검증 (현재 차량좌표 경로) / 연결 허용 여부 (기본 불허)
   virtual bool verify(const PlanContext&, const MissionPlan&, const Polyline& local) const { return usable_path(local, .50, 6); }
   virtual bool blend_ok(const PlanContext&, const MissionPlan&, const ActivePath& cur) const { (void)cur; return false; }
   virtual void finalize(const PlanContext&, const ActivePath& next, MissionPlan&) const { (void)next; }

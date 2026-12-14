@@ -1,0 +1,99 @@
+// Sensor-time, trajectory and actuator contracts. No ROS or motor calls.
+#include <cstdio>
+#include "tt02_core/missions.hpp"
+using namespace tt02;
+
+int main() {
+  int failures = 0;
+  auto check = [&](bool ok, const char* name) {
+    std::printf("%s %s\n", name, ok ? "PASS" : "FAIL");
+    failures += !ok;
+  };
+  DriveConfig cfg;
+  LatticeSearch search;
+  RoadFrame road;
+  road.lanes = {0., .52, -.52};
+  road.d_left = .78;
+  road.d_right = -.78;
+  for (int i = -10; i <= 20; ++i) road.center.push_back({i * .05, 0});
+  check(cfg.safety.margin == .03 && search.cfg.margin == cfg.safety.margin, "shared_30mm_default");
+  double first = kInf;
+  check(!search.lane_blocked(road, {{2.3, 0}}, 0, 1.6, .20, &first) && !std::isfinite(first),
+        "point_beyond_short_center_not_pulled_closer");
+  check(search.lane_blocked(road, {{2.3, 0}}, 0, 2.5, .20, &first) && std::abs(first - 2.3) < 1e-6,
+        "guidance_tangent_preserves_station");
+  auto a = search.plan(road, {{1.55, 0}}, -.8, .45, {});
+  auto b = search.plan(road, {{1.55, 0}}, .8, .45, {});
+  check(a.ok && b.ok && a.path[1].y < 0 && b.path[1].y > 0, "actual_steering_changes_first_primitive");
+  check(a.expanded <= 32 * 5 * 13 && a.checked >= 1 && a.checked <= 8, "beam_and_finalist_bound");
+  auto slow = search.plan(road, {}, -.8, .10, {}, .18);
+  check(slow.ok && slow.speed <= .18 && a.ok && slow.path[1].y > a.path[1].y, "speed_and_response_limit");
+  auto straight = search.plan(road, {}, 0, .30, {});
+  check(straight.ok && !search.verify(road, straight.path, {{1.90, 0}}, 0, .30, 2.6, nullptr, nullptr, nullptr, true),
+        "actual_xy_outside_center_still_blocks");
+  Polyline wall;
+  for (int i = -16; i <= 16; ++i) wall.push_back({1.6, .05 * i});
+  check(!search.plan(road, wall, 0, .3, {}).ok, "wall_has_no_route");
+  std::vector<Pose2> poses{{0, 0, 0}, {.7, 0, 0}};
+  auto room = [&](double y) {
+    return SafetySupervisor::free_distance(poses, {{.75, y}}, cfg.fp, cfg.safety.margin, nullptr);
+  };
+  check(room(.119) == 0 && room(.121) > .6, "safety_29mm_vs_31mm");
+  SceneHistory history;
+  ScanFrame scan;
+  scan.pose_ok = true;
+  scan.stamp = 1;
+  scan.n_beams = scan.n_valid = 720;
+  scan.pts = {{1.4, 0}};
+  LaneFrame lane;
+  lane.stamp = 1;
+  lane.center = road.center;
+  lane.pose_ok = true;
+  auto unseen = history.update(&lane, &scan, {}, 0, .99, cfg);
+  check(!unseen.scan_fresh && unseen.occupied.empty(), "future_scan_excluded");
+  auto seen = history.update(&lane, &scan, {}, 0, 1, cfg);
+  check(!seen.stable && seen.observed.size() == 1, "single_frame_not_stable");
+  scan.stamp = lane.stamp = 1.1;
+  scan.pts.clear();
+  history.update(&lane, &scan, {.04, 0, 0}, .04, 1.1, cfg);
+  lane.stamp = 1.15;
+  auto masked = history.update(&lane, &scan, {.04, 0, 0}, .04, 1.15, cfg);
+  check(masked.stable && masked.observed.empty() && masked.occupied.size() == 1 &&
+            std::abs(masked.occupied[0].x - 1.36) < 1e-6,
+        "occlusion_memory_compensated_without_camera_reconfirmation");
+  auto stale = history.update(&lane, &scan, {}, 0, 1.5, cfg);
+  check(!stale.scan_fresh && stale.occupied.empty(), "stale_scan_not_retimestamped");
+  ArcModel arc{0, 0, 0, 1.25, -1, kPi / 2};
+  check(path_poses(arc.sample(-.05, .50, .025), -.8, .3, 1.6, poses, &arc) >= 1.59 && poses.back().y < -.65,
+        "arc_preview_beyond_reference_end");
+  // Blocked, then lose the short base reference for one frame.
+  MissionBoard board(cfg.mission);
+  for (auto& pt : wall) pt.x = 1.8;
+  lane.stamp = 1.;
+  LocalScene narrow = LocalScene::build(&lane, {}, 0., 1., wall, cfg);
+  narrow.scan_fresh = true;
+  check(!narrow.blocked && std::abs(narrow.block_s - 1.8) < 1e-6, "preview_distance_between_diagnostic_and_corridor");
+  TrajectoryPlanner planner(cfg);
+  ObstacleMission obstacle(cfg, planner);
+  PlanContext ctx;
+  ctx.road = &narrow;
+  ctx.pts = &wall;
+  ctx.t = 1;
+  ctx.speed = .3;
+  board.obstacle_pts = wall;
+  board.obstacle_blocking = true;
+  board.base_len = path_poses(road.center, 0, .3, 1.6, board.base_poses);
+  obstacle.observe(ctx, board);
+  check(!obstacle.trigger(ctx, board), "blocked_preview_not_published");
+  MissionPlan p;
+  p.v_cap = .50;
+  obstacle.advise_idle(ctx, board, p);
+  check(p.v_cap == cfg.mission.v_block, "distant_preview_slows_before_hold");
+  board.base_poses.clear();
+  ctx.t += .05;
+  p.v_cap = .50;
+  obstacle.advise_idle(ctx, board, p);
+  check(p.v_cap <= cfg.mission.v_block, "missing_reference_cannot_release_pending_hazard");
+  std::printf("fails=%d\n", failures);
+  return failures != 0;
+}

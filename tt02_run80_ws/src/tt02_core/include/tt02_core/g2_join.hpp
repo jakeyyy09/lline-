@@ -1,6 +1,6 @@
 // 공통 경로 연결기 (Run76 continuous76.cpp r76_bridge + Run78A continuous76.candidates/corridor65.overlap 이식).
 // 기존 확정 경로 위의 점에서 새 경로 위의 점까지 5차 Hermite 곡선으로 연결해 위치·방향·곡률(G2)을 연속으로 만든다.
-// 연결 경로는 후보일 뿐이며, 승인은 PathArbiter 가 담당 미션의 검증(verify)을 통과한 경우에만 한다.
+// 연결 경로는 후보일 뿐이며, 승인은 TrajectoryPlanner 가 담당 미션의 검증(verify)을 통과한 경우에만 한다.
 // 제어 법칙·충돌 검증기는 바꾸지 않는다. 좌표는 모두 현재 차량좌표.
 #pragma once
 #include <vector>

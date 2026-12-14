@@ -82,17 +82,22 @@ inline Polyline resample(const Polyline& p, double step) {
 // 점-선분 최근접 (station, signed lateral(+좌), distance)
 struct Projection { double station = 0, lateral = 0, distance = kInf; size_t seg = 0; double heading = 0; };
 inline Projection project(const Polyline& p, Vec2 q) {
-  Projection best; double s0 = 0;
+  Projection best; double s0 = 0, best_sq=kInf;
   for (size_t i = 0; i + 1 < p.size(); ++i) {
     Vec2 v = p[i + 1] - p[i]; double L = norm(v);
     if (L < 1e-9) continue;
     double f = clip(dot(q - p[i], v) / (L * L), 0., 1.);
-    Vec2 c = p[i] + v * f; double d = norm(q - c);
-    if (d < best.distance) {
-      best.distance = d; best.station = s0 + f * L; best.seg = i;
-      best.lateral = cross(v, q - p[i]) / L; best.heading = std::atan2(v.y, v.x);
+    Vec2 e=q-(p[i]+v*f); double d=dot(e,e);
+    if (d < best_sq) {
+      best_sq = d; best.station = s0 + f * L; best.seg = i;
+      best.lateral = cross(v, q - p[i]) / L;
     }
     s0 += L;
+  }
+  if (best_sq<kInf) {
+    Vec2 t=p[best.seg+1]-p[best.seg];
+    best.heading=std::atan2(t.y,t.x);
+    best.distance=std::sqrt(best_sq);
   }
   return best;
 }

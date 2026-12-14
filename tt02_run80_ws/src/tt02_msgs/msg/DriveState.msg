@@ -8,7 +8,7 @@ string reason
 string info
 string cap_source
 string path_source
-string path_arbiter        # PathArbiter 결정: new / equivalent_kept / g2_bridge / keep / none
+string path_arbiter        # TrajectoryPlanner 결정: lattice / new / equivalent_kept / g2_bridge / keep / none
 string corner_status
 string avoid_reason
 float32 v_cap

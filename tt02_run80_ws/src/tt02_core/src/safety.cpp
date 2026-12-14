@@ -2,10 +2,11 @@
 
 namespace tt02 {
 namespace {
-inline double box_dist(Vec2 p, const Pose2& q, const Footprint& f) {
-  double c = std::cos(q.yaw), s = std::sin(q.yaw), dx = p.x - q.x, dy = p.y - q.y;
+inline double box_dist(Vec2 p, const Pose2& q, const Footprint& f, double c, double s) {
+  double dx = p.x - q.x, dy = p.y - q.y;
   double lx = c * dx + s * dy, ly = -s * dx + c * dy;
-  return std::hypot(std::max(0., std::max(-f.rear - lx, lx - f.front)), std::max(0., std::abs(ly) - f.half));
+  double u=std::max({0.,-f.rear-lx,lx-f.front}), v=std::max(0.,std::abs(ly)-f.half);
+  return std::sqrt(u*u+v*v);
 }
 }  // namespace
 
@@ -17,7 +18,7 @@ double SafetySupervisor::free_distance(const std::vector<Pose2>& poses, const Po
   // 여유 안쪽 점: 지금보다 가까워지면 침범 (수치 허용 1 mm, 단 0 미만으로 내려가지 않음). 여유 밖으로 멀어지는 것은 허용
   std::vector<double> need(pts.size());
   for (size_t i = 0; i < pts.size(); ++i) {
-    double now = box_dist(pts[i], poses[0], f);
+    double now = box_dist(pts[i], poses[0], f, std::cos(poses[0].yaw),std::sin(poses[0].yaw));
     if (now <= 0) { if (min_clear) *min_clear = 0; return 0; }
     need[i] = now < margin ? std::max(0., now - 1e-3) : margin;
   }
@@ -32,8 +33,9 @@ double SafetySupervisor::free_distance(const std::vector<Pose2>& poses, const Po
   double s_safe = 0;
   for (size_t j = 0; j < poses.size(); ++j) {
     if (j) s += std::hypot(poses[j].x - poses[j - 1].x, poses[j].y - poses[j - 1].y);
+    const double ca=std::cos(poses[j].yaw), sa=std::sin(poses[j].yaw);
     for (int i : near) {
-      double d = box_dist(pts[i], poses[j], f);
+      double d = box_dist(pts[i], poses[j], f, ca,sa);
       clear = std::min(clear, d);
       if (d <= 0 || d < need[i]) { if (min_clear) *min_clear = clear; return s_safe; }
     }
@@ -83,6 +85,7 @@ SafetyResult SafetySupervisor::check(const SafetyInput& in) const {
   }
   // 2) 경로를 현재 자세 지역좌표로 (차량 좌표 rollout)
   Reference ref; ArcModel arc; const ArcModel* arcp = nullptr;
+  ref.lattice = in.lattice;
   if (in.arc_world && in.arc_world->valid()) { arc = in.arc_world->moved(in.pose); arcp = &arc; }
   if (!in.path_world || in.path_world->size() < 5) { if (!arcp) { r.reason = "no_path"; return r; } }
   Polyline local = in.path_world ? to_local(in.pose, *in.path_world) : Polyline{};

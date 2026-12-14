@@ -5,11 +5,11 @@
 namespace tt02 {
 namespace {
 DriveConfig unify(DriveConfig c) {   // 차량 외곽 단일 출처: 미션 앞범퍼/후륜 기준도 fp 에서
-  c.mission.front_x = c.fp.front; c.mission.rear_x = c.fp.rear; return c;
+  c.avoid.margin = c.safety.margin; c.mission.front_x = c.fp.front; c.mission.rear_x = c.fp.rear; return c;
 }
 }  // namespace
 DriveCore::DriveCore(const DriveConfig& c) : c_(unify(c)), missions_(c_) {
-  sup_.cfg = c.safety; sup_.fp = c_.fp; arbiter_.cfg = c.arbiter; pi0_ = pi_ = c.speed;
+  sup_.cfg = c.safety; sup_.fp = c_.fp; pi0_ = pi_ = c.speed;
   speed_plan0_.creep = c.mission.v_creep; speed_plan0_.coast = c.mission.stop_coast_m; speed_plan0_.decel = c.mission.stop_profile_decel;
   speed_plan_ = speed_plan0_;
 }
@@ -127,22 +127,21 @@ int DriveCore::control_tick(double now, ControlTelemetry* tel) {
 void DriveCore::set_start_block(const std::string& reason) { std::lock_guard<std::mutex> l(out_mu_); block_ = reason; }
 bool DriveCore::started() const { std::lock_guard<std::mutex> l(out_mu_); return armed_; }
 
-// 계획 주기: 입력 스냅샷 -> 공통 도로 모델 -> 미션 인식(항상) -> 미션 판단(허가 중) -> 담당 미션 경로 후보 -> PathArbiter -> 게시
+// 계획 주기: 입력 스냅샷 -> 공통 도로 모델 -> 미션 인식(항상) -> 미션 판단(허가 중) -> 담당 미션 경로 후보 -> TrajectoryPlanner -> 게시
 PlanTelemetry DriveCore::plan_tick(double now) {
   auto t0 = std::chrono::steady_clock::now();
   PlanTelemetry tel; tel.t = now;
   bool armed, ever; uint64_t gen; { std::lock_guard<std::mutex> l(out_mu_); armed = armed_; ever = ever_armed_; gen = gen_; }
-  if (gen != plan_seen_gen_) { plan_seen_gen_ = gen; if (armed) { missions_.reset(); last_path_ = PathRequest::None; } }   // 재출발: 미션 판단 상태 초기화
+  if (gen != plan_seen_gen_) { plan_seen_gen_ = gen; if (armed) { scene_=SceneHistory{}; missions_.reset(); last_path_ = PathRequest::None; } }   // 재출발: 미션 판단 상태 초기화
   Inputs in; { std::lock_guard<std::mutex> l(in_mu_); in = in_; }   // 스냅샷 (복사 후 잠금 해제)
-  if (in.clock_epoch != plan_epoch_) { plan_epoch_ = in.clock_epoch; last_lane_.reset(); missions_.reset(); last_path_ = PathRequest::None; }   // 시계 초기화: 이전 시간축 차선 폐기
+  if (in.clock_epoch != plan_epoch_) { plan_epoch_ = in.clock_epoch; last_lane_.reset(); scene_=SceneHistory{}; missions_.reset(); last_path_ = PathRequest::None; }   // 시계 초기화: 이전 시간축 차선 폐기
   const MotionState& m = in.motion; const Pose2& P = m.pose;
   const bool new_lane = in.lane && in.lane->seq != in.lane_seq_used && in.lane->pose_ok;
   const bool new_signs = in.signs && in.signs->seq != in.sign_seq_used;
   if (new_lane || new_signs) { std::lock_guard<std::mutex> l(in_mu_); if (new_lane) in_.lane_seq_used = in.lane->seq; if (new_signs) in_.sign_seq_used = in.signs->seq; }
   if (new_lane) { last_lane_ = *in.lane; tel.lane_seq = in.lane->seq; tel.new_lane = true; }
   const ScanFrame* scan = in.scan && in.scan->pose_ok ? &*in.scan : nullptr;
-  Polyline pts; if (scan) for (auto& q : scan->pts) pts.push_back(P.to_local(scan->pose.to_world(q)));
-  LocalRoad road = LocalRoad::build(last_lane_ ? &*last_lane_ : nullptr, P, m.odo, now, pts, c_);
+  LocalScene road=scene_.update(last_lane_ ? &*last_lane_ : nullptr,scan,P,m.odo,now,c_);
   tel.lane_blocked = road.blocked;
   PlanContext ctx; ctx.t = now; ctx.odo = m.odo; ctx.speed = m.speed; ctx.k = m.k_applied; ctx.pose = P;
   ctx.new_lane = new_lane ? &*last_lane_ : nullptr; ctx.last_lane = last_lane_ ? &*last_lane_ : nullptr; ctx.new_signs = new_signs ? &*in.signs : nullptr;
@@ -152,16 +151,15 @@ PlanTelemetry DriveCore::plan_tick(double now) {
     Projection pv = project(road.frame.center, {0, 0});
     tel.road_dl = road.frame.d_left; tel.road_dr = road.frame.d_right; tel.veh_d = pv.lateral; tel.veh_h = wrap(-pv.heading);
   }
-  ctx.scan = scan; ctx.pts = &pts; ctx.road = &road; ctx.hist = &hist_; ctx.last_path = last_path_; ctx.active = &cur;
+  ctx.scan = scan; ctx.pts = &road.occupied; ctx.road = &road; ctx.hist = &hist_; ctx.last_path = last_path_; ctx.active = &cur;
   missions_.perceive(ctx, tel);
   MissionPlan plan;
   if (armed) plan = missions_.update(ctx, tel);
   else { plan.path = PathRequest::None; plan.v_cap = 0; plan.hold_brake = true; plan.cap_source = plan.path_mode = plan.reason = ever ? "STOPPED" : "WAIT"; }
   last_path_ = plan.path;
-  // 경로: 담당 미션 후보 -> PathArbiter
+  // 경로: 담당 미션 후보 -> TrajectoryPlanner
   PathMission* prov = armed ? missions_.provider(plan.path) : nullptr;
-  std::optional<ActivePath> cand; if (prov) cand = prov->propose(ctx, plan, tel);
-  ArbiterResult ar = arbiter_.decide(ctx, plan, cur, cand, prov);
+  TrajectoryResult ar = missions_.planner.plan(ctx, plan, tel, prov);
   tel.arb_reject = ar.reject; tel.arb_dev = ar.dev;
   ActivePath next = ar.next; bool path_ok = ar.ok;
   if (!armed) { next = ActivePath{}; path_ok = false; }
@@ -192,7 +190,7 @@ int DriveCore::steer_compute(double now, double* k_out, uint64_t* gen_out, Steer
   if (p.steer_override_us) { k_state_ = sm_.curvature(p.steer_override_us); return p.steer_override_us; }   // 주차 개루프 단계
   double cmd = last_k_cmd_;
   if (a.world.size() >= 2 || a.arc) {
-    Reference ref; TrackCmd tc; ArcModel arc; const ArcModel* ap = nullptr;
+    Reference ref; ref.lattice = a.lattice; TrackCmd tc; ArcModel arc; const ArcModel* ap = nullptr;
     if (a.arc) { arc = a.arc->moved(m.pose); ap = &arc; }
     Polyline loc = to_local(m.pose, a.world);
     if ((ref.build(loc) || ap) && geometric_track(ref, std::max(m.speed, .05), Pose2{}, ap, tc)) cmd = tc.k;
@@ -213,7 +211,7 @@ int DriveCore::control_compute(double now, ControlTelemetry* tel, uint64_t* gen_
   double dt = std::isfinite(last_ctrl_t_) ? clip(now - last_ctrl_t_, 0., .1) : .02; last_ctrl_t_ = now;
   const bool parking = p.path == PathRequest::Parking;
   SafetyInput si; si.now = now; si.pose = m.pose; si.pose_stamp = m.stamp; si.pose_ok = m.ok; si.k = m.k_applied; si.speed = m.speed;
-  si.scan = scan ? &*scan : nullptr; si.path_world = &a.world; si.arc_world = a.arc ? &*a.arc : nullptr; si.planner_stamp = pst; si.v_request = p.v_cap;
+  si.lattice = a.lattice; si.scan = scan ? &*scan : nullptr; si.path_world = &a.world; si.arc_world = a.arc ? &*a.arc : nullptr; si.planner_stamp = pst; si.v_request = p.v_cap;
   si.open_loop_steer_us = parking ? p.steer_override_us : 0;   // 주차 개루프(전·후진): 고정 조향 rollout 으로 같은 안전검사
   SafetyResult sr = sup_.check(si);
   auto fill = [&](int us, double vt, bool brake, const char* src, double stop_rem) {

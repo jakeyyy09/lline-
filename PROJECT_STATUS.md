@@ -1,6 +1,6 @@
 # TT-02 Run80 PROJECT_STATUS
 
-새 채팅은 이 문서 → 최신 코드(브랜치 `claude/beautiful-ride-l9b7rs`) → 최신 로그 순으로 보면 바로 이어서 작업할 수 있다.
+새 채팅은 이 문서 → R4 코드(브랜치 `r4.0`) → 최신 로그 순으로 보면 바로 이어서 작업할 수 있다.
 코드 수정이나 주행 분석이 끝날 때마다 이 문서를 갱신한다.
 
 표기: **[확인]** 로그·재생으로 확인 / **[재생]** 기록 재생(개루프)에서만 확인 / **[폐루프]** 가정 형상 합성 시험에서만 확인 / **[미검증]** 실차 미확인 / **[가정]** 실측 안 한 설정값
@@ -11,10 +11,13 @@
 
 | 항목 | 값 |
 |---|---|
-| 버전 | R3.1j (`tt02_run80_ws/VERSION`) |
-| 커밋 | R3.1j: 장애물 회피 계획 좁은 엇갈림 배치 대응 (`git log -1` 로 확인. 직전 R3.1i = 9ad547d, Jetson 설치·실차 1회 234411) |
-| 최신 실차 기록 | run80_20261214_234411 (R3.1i, 설치본 9ad547d 일치, lidar_x 0.170 적용 확인) |
-| 다음 작업 | R3.1j Jetson 업데이트 → 실차 주행 → log80 (§8) |
+| 버전 | R4.0 (`tt02_run80_ws/VERSION`) |
+| 보존본 | `claude/beautiful-ride-l9b7rs` · R3.1j · `ae30c26b2be8de8907bb6bdeb13ab85479c28e54` |
+| 최신 실차 기록 | run80_20261215_003922, 설치본 R3.1j와 위 커밋 일치 |
+| R4.0 검증 | [검증 보고서](docs/results/R4_0_trajectory.md) · Jetson 및 실차 미검증 |
+
+R4.0은 별도 브랜치에서 개발한다. 아래 §4, §6, §7의 실차 결과와 과거 설계는 해당 R3 버전에만 적용한다.
+장애물 안전 여유는 사용자 요청에 따라 3 cm로 설정했다. 실차에서 이 여유가 충분한지는 확인되지 않았다.
 
 ## 2. 코드 구조
 
@@ -22,8 +25,8 @@
 - `tt02_run80_ws/src/`
   - `tt02_core`: ROS 무관 핵심 로직(정적 라이브러리). 단위·폐루프 시험(`test/`)
     - 인지: `bev.cpp`, `lane_extractor.cpp`, `lane_geom.cpp`, `fork.cpp`, `corner.cpp`, `cone.cpp`
-    - 경로: `mission_paths.cpp`(미션별 경로), `avoid.cpp`, `g2_join.cpp`, `path_arbiter.cpp`, `tracking.cpp`
-    - 미션: `mission.cpp`, `mission_manager.cpp`, `mission_speed.cpp`
+    - 경로와 속도 — `local_scene.cpp`, `trajectory_planner.cpp`, `lattice.cpp`, `g2_join.cpp`, `tracking.cpp`
+    - 미션 및 목표 — `mission_paths.cpp`, `mission.cpp`, `mission_manager.cpp`, `mission_speed.cpp`
     - 안전: `safety.cpp`(SafetySupervisor), `drive_core.cpp`
   - `tt02_hw`: hw_driver (PCA9685 PWM, 엔코더) 50 Hz
   - `tt02_perception`: 카메라·BEV·차선, 3 스레드 + Python YOLO 작업자
@@ -34,7 +37,7 @@
 - `tools/logs/`: `upload_log80.sh`(Jetson → 비공개 Releases), `fetch_log80.sh`
 - `tools/replay/`: `replay80.cpp`(기록 개루프 재생), `build_replay.sh`
 - `tools/analysis/`, `tools/regression/`: 분석·회귀 스크립트
-- `tools/plan_cmp/`: 경로계획 후보 비교 시험 (DP0 / DP+목표 / Frenet 5차 / 폐루프 rollout, 같은 조건, `run_plan_cmp.sh`)
+- `tools/plan_cmp/`: 경로계획 후보 비교 시험 (SL0 / SLg / Frenet 5차 / 폐루프 rollout, 같은 조건, `run_plan_cmp.sh`)
 - `docs/`: `ARCHITECTURE_Run80.md`(설계), `PROGRESS_R3.md`(작업 이력), `results/`(단계별 검증 기록)
 - Run78A 및 이전 버전: 변경 금지(백업 보존). 원본은 공개 저장소에 올리지 않음.
 
@@ -46,18 +49,18 @@
 | 구동 PWM | neutral 1500, max 1750, brake 1350 µs |
 | 엔코더 | 286.75 counts/m [실측 잠정] |
 | 차체 | front .31 m, rear .08 m [가정], half_width .09 m |
-| LiDAR | RPLIDAR 10 Hz, lidar_x .213 m [실측 2026-12-12], angle_offset 180° |
+| LiDAR | RPLIDAR 10 Hz, lidar_x .170 m, 높이 .123 m, 상향 0.5° [2026-12-14], angle_offset 180° |
 | 카메라 | /dev/video0 30 fps, BEV x_max 1.80 m, 표지판 10 Hz, sign_conf .25 |
 | I2C | PCA9685 /dev/i2c-7, addr 64 |
 | 차로 | lane_width .52 m, lane_hold .45 m / 1.2 s |
 | 경로 | path_lat_accel .09, k_rate_max 2.5 |
-| 안전 | scan age ≤ .30 s, pose age ≤ .15 s, margin .05 m, decel .60, latency .15 s [가정], min_beams 360, min_valid 100 |
+| 안전 | scan age ≤ .30 s, pose age ≤ .15 s, margin .03 m, decel .60, latency .15 s [가정], min_beams 360, min_valid 100 |
 | 도로 모델 | road_max_age 1.2 s, road_max_m 1.0 m |
 | 속도 | cruise .5, obstacle .30, cone .25, branch .25, creep .12, block .25 m/s |
 | 갈림길 | A=왼쪽, cooldown 3.0 m, v_branch_search .15 [가정], stop_gap .60 [가정], A/B 창 .5 m·비 2.0·최소 2.0 [가정] (R3.1h) |
-| 공통 계획 목표 | w_goal 200 [가정], 섬 같은 선 판정 .10 m [가정] (코드 상수, R3.1h) |
+| 공통 계획 목표 | 계획 거리 2.6 m, 0.20 m 간격, 빔 폭 32, 폐루프 후보 최대 8개, 섬 같은 선 판정 .10 m [가정] (코드 상수, R3.1h) |
 
-## 4. 확정 알고리즘 (실차 확인분, 변경 금지)
+## 4. 이전 버전 실차 확인분과 유지할 기능
 
 | 기능 | 상태 | 근거 기록 |
 |---|---|---|
@@ -106,10 +109,14 @@
 | 갈림길·섬·A/B | test_branch, 관련 기록 재생(035611·051441·003813·023723 중 해당) |
 | 코너·차선 | test_corner, test_drive, 관련 기록 재생 |
 | 신호·정지선 | test_crosswalk |
-| PathArbiter·CorridorPlanner·SafetySupervisor·DriveCore (공통·안전) | 관련 시험 후 커밋 직전 전체 ctest + 4종 재생 |
+| TrajectoryPlanner·LatticeSearch·SafetySupervisor·DriveCore (공통·안전) | 관련 시험 후 커밋 직전 전체 ctest + 4종 재생 |
 | 문서·설정 설명만 | 시험 없음 (MANIFEST 대상이면 재생성) |
 
-## 6. 최신 주행 결과: run80_20261214_234411 (R3.1i)
+## 6. 최신 주행 결과와 R4.0
+
+[확인] 003922에서 R3.1j가 코너 후 장애물 앞에 멈췄다. [재생] 동일 입력에서 R4.0은 코너 중 감속하고 회피 궤적을 승인한다. 실제 통과 여부는 새 실차 주행이 필요하다. [결과와 재현 방법](docs/results/R4_0_trajectory.md)
+
+### 이전 기록 run80_20261214_234411 (R3.1i)
 
 상세: `docs/results/R3_1i_real_run_20261214_234411.txt`
 
@@ -187,10 +194,10 @@
 | CUDA·TensorRT·ROS2·하드웨어 동작 | 이 환경에서 검증 불가 |
 
 ## 8. 다음 작업
-1. R3.1j Jetson 업데이트 → 실차 주행 → log80: 첫 장애물 구간 접근 중단 위치(blocked_no_plan_hold)·진입 시점·회피 경로·plan_ms 확인
-2. 첫 장애물 배치 실측(중앙 상자 왼쪽 ~ 왼쪽 상자 오른쪽 간격, 상자 깊이, 코너 끝 ~ 상자 거리): 코너 끝 1.2 m 배치면 R3.1j 도 통과 불가 (§7-4)
-3. R3.1i 합류 인계(BRANCH:exit → LANE)·합류 후 코너는 실차 미확인 유지
-4. 업데이트 끝의 `소요 시간`·`ccache` 줄로 Jetson 업데이트 병목 판단
+
+1. 모터를 구동하지 않은 상태로 별도 설치본에서 ROS 빌드와 Jetson 주기별 지연, 센서 타임스탬프를 확인한다.
+2. 차체 외곽·정지거리·조향 응답·추종 오차를 측정하고 3 cm 여유를 검증한다.
+3. 합류 직후 코너와 가림이 있는 다중 장애물을 저속 폐쇄 코스에서 확인한다. 로그의 정지 성공과 통과 성공을 분리한다.
 
 ## 9. 작업 재개 방법
 
@@ -208,12 +215,14 @@ bash tools/plan_cmp/run_plan_cmp.sh <build_core> <outdir>
 bash tools/install/make_manifest.sh
 ```
 
-Jetson 업데이트·업로드:
+기존 설치본은 유지한다. R4 소스 비교용 작업 트리는 기존 저장소에서 별도로 만든다.
+
 ```bash
-cd ~/lline- && git pull
-bash ~/lline-/tt02_run80_ws/update_run80.sh
-log80   # 주행 후 로그 업로드
+git fetch origin r4.0
+git worktree add --detach ../lline-R4 origin/r4.0
 ```
+
+기존 실행·출발·정지·상태·업로드 명령은 `run80`, `start`, `stop`, `status80`, `log80`이다. 기존 설치본에 대한 업데이트는 별도 작업이다.
 
 검증 원칙: 소규모 미션 수정 = 관련 로그 재생 + 관련 시험 / 공용·안전 변경 = 전체 회귀. 재생·폐루프·실차를 구분해 기록.
 
@@ -229,3 +238,4 @@ log80   # 주행 후 로그 업로드
 | 2026-12-14 | LiDAR 재장착: lidar_x 0.213 → 0.170 (사용자 실측, 높이 0.123 m·pitch +0.5° 기록용) |
 | 2026-12-14 | 234411(R3.1i) 실차 분석: 첫 장애물 좁은 통로 계획 불가 정지, LiDAR 위치 원인 아님 (plan_probe LX·rollout 최소 이격 출력 추가) |
 | 2026-12-14 | R3.1j 장애물 회피 계획: DP 제한 완화·대체 후보·차로 통로 진입 확인·계획 불가 접근 중단 (docs/results/R3_1j_obstacle_planning.txt) |
+| 2026-12-15 | R4.0 별도 브랜치. 공통 계획기, XY 충돌 검사, 2 m 선행 관측 거리 일치. [시험 및 장착 전 확인](docs/results/R4_0_trajectory.md) |

@@ -1,6 +1,6 @@
 // Run80 DriveCore: ROS 비의존 주행 핵심. ROS 노드(tt02_drive)와 폐루프 시뮬레이터가 같은 코드를 사용한다.
 // 스레드 모델(노드에서): 입력 콜백 -> on_*() (짧은 잠금, 복사만)
-//   plan_tick  20 Hz : 미션 + 경로 생성 + PathArbiter  (무거운 계산, 입력 스냅샷으로 잠금 밖에서)
+//   plan_tick  20 Hz : 미션 + 경로 생성 + TrajectoryPlanner  (무거운 계산, 입력 스냅샷으로 잠금 밖에서)
 //   steer_tick 30 Hz : 현재 자세로 확정 경로 재추종 (geometric_track, 계획 시점 k 사용 안 함)
 //   control_tick 50 Hz : SafetySupervisor + 속도 계획 + 속도 PI  (계획 지연과 무관)
 // 주행 허가: start(now) 가 센서·차선·YOLO 준비와 외부 차단(dry_run 등)을 확인한 뒤 새 세대(gen)를 연다.
@@ -12,7 +12,7 @@
 #include <mutex>
 #include <optional>
 #include "tt02_core/missions.hpp"
-#include "tt02_core/path_arbiter.hpp"
+#include "tt02_core/trajectory_planner.hpp"
 #include "tt02_core/speed_planner.hpp"
 
 namespace tt02 {
@@ -67,7 +67,7 @@ class DriveCore {
   DriveConfig c_;
   mutable std::mutex in_mu_; Inputs in_; PoseHistory hist_; std::optional<ScanFrame> scan_pend_; InputStats st_;
   // 계획 상태 (plan 스레드 전용): 미션 모듈 + 경로 중재 + 직전 차선 프레임·경로 요청
-  MissionManager missions_; PathArbiter arbiter_; std::optional<LaneFrame> last_lane_; PathRequest last_path_ = PathRequest::None;
+  SceneHistory scene_; MissionManager missions_; std::optional<LaneFrame> last_lane_; PathRequest last_path_ = PathRequest::None;
   uint64_t plan_seen_gen_ = 0, plan_epoch_ = 0;
   // 공유 출력 (plan -> steer/control) + 주행 허가 (모두 out_mu_ 보호)
   mutable std::mutex out_mu_; ActivePath active_; MissionPlan plan_; double plan_stamp_ = kNaN;

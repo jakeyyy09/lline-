@@ -1,5 +1,5 @@
 // 경로계획 후보 비교 시험 (R3.1h 설계 근거, 주행 코드와 분리된 도구). 동일 도로·장애물·차량모델·추종법칙·검증함수로 후보를 같은 조건에서 비교.
-// 후보: DP0(목표 없는 CorridorPlanner) / DPg(실제 주행 코드 CorridorPlanner + RoadFrame.goal/goal_hard) / F5(Frenet 5차 샘플링) / CL(폐루프 rollout 샘플링)
+// 후보: SL0(목표 없는 LatticeSearch) / SLg(실제 주행 코드 LatticeSearch + RoadFrame.goal/goal_hard) / F5(Frenet 5차 샘플링) / CL(폐루프 rollout 샘플링)
 // 합성 시뮬레이션 (실차·Jetson 시간 아님). 빌드·실행: tools/plan_cmp/run_plan_cmp.sh <tt02_core 빌드 디렉터리> [출력 디렉터리]
 // 인자: plan_cmp keep|nokeep [시나리오 번호] [후보 이름]   출력: CSV (stdout)
 #include <chrono>
@@ -7,7 +7,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <functional>
-#include "tt02_core/avoid.hpp"
+#include "tt02_core/lattice.hpp"
 #include "tt02_core/safety.hpp"
 #include "tt02_core/tracking.hpp"
 #include "tt02_core/vehicle.hpp"
@@ -53,17 +53,17 @@ struct World {
 
 // ---------------- 계획 입력 ----------------
 struct In { RoadFrame rf; Polyline pts, obs, lines; double k0, v, goal; Polyline prev; };   // pts = 계획 제약(물체+섬), obs = 물체, lines = 섬 경계 기억
-struct Out { bool ok = false; Polyline path; int tries = 0; std::string why; };
+struct Out { bool ok = false; Polyline path; int tries = 0; std::string why; double speed=.30; bool lattice=false; };
 
-// DP 변형: 기존 CorridorPlanner::plan 복제 + 목표(goal) 시 w_stay 기준 = goal, 종단 목표 비용
-static Out dp_plan(const In& in, bool use_goal) {
-  Out o; CorridorPlanner P; P.cfg = AC; P.fp = FP;
+// Production lattice with optional route goal.
+static Out lattice_plan(const In& in, bool use_goal) {
+  Out o; LatticeSearch P; P.cfg = AC; P.fp = FP;
   std::vector<Vec2> prev_sd;
   if (in.prev.size() > 3) { Projection pv = project(in.rf.center, {0, 0}); for (auto& q : in.prev) { Projection pr = project(in.rf.center, q); prev_sd.push_back({pr.station - pv.station, pr.lateral}); } }
-  if (!use_goal || !std::isfinite(in.goal)) { AvoidPlan ap = P.plan(in.rf, in.pts, in.k0, in.v, prev_sd); o.ok = ap.ok; o.path = ap.path; o.why = ap.reason; o.tries = 1; return o; }
+  if (!use_goal || !std::isfinite(in.goal)) { AvoidPlan ap = P.plan(in.rf, in.obs, in.k0, in.v, prev_sd, .30, &in.lines); o.ok = ap.ok; o.path = ap.path; o.why = ap.reason; o.tries = ap.checked; o.speed=ap.speed; o.lattice=true; return o; }
   // 목표: 실제 주행 코드와 같은 RoadFrame.goal (섬 기억이 있으면 goal_hard = 목표 영역 밖 종단 금지, ObstacleMission::goal_road 와 같음)
   RoadFrame g = in.rf; g.goal = in.goal; g.goal_hard = !in.lines.empty();
-  AvoidPlan ap = P.plan(g, in.pts, in.k0, in.v, prev_sd); o.ok = ap.ok; o.path = ap.path; o.why = ap.reason; o.tries = 1; return o;
+  AvoidPlan ap = P.plan(g, in.obs, in.k0, in.v, prev_sd, .30, &in.lines); o.ok = ap.ok; o.path = ap.path; o.why = ap.reason; o.tries = ap.checked; o.speed=ap.speed; o.lattice=true; return o;
 }
 
 static bool corners_in(const RoadFrame& rf, const std::vector<Pose2>& poses) {
@@ -79,7 +79,7 @@ static double lane_terms(const In& in, double dT, double dcur) {
   return AC.w_end * b * b + AC.w_stay * (dT - dcur) * (dT - dcur);
 }
 static double prev_end_d(const In& in) { if (in.prev.size() < 2) return kNaN; return project(in.rf.center, in.prev.back()).lateral; }
-static bool final_verify(const In& in, const Polyline& p) { double mc; std::string w; CorridorPlanner P; P.cfg = AC; P.fp = FP; return P.verify(in.rf, p, in.obs, in.k0, in.v, length(p) - .2, &mc, &w, &in.lines); }
+static bool final_verify(const In& in, const Polyline& p) { double mc; std::string w; LatticeSearch P; P.cfg = AC; P.fp = FP; return P.verify(in.rf, p, in.obs, in.k0, in.v, length(p) - .2, &mc, &w, &in.lines); }
 
 // F5: Frenet 5차 다항식 (Werling 2010 류, 시간 대신 s). 비용순 지연 충돌검사 -> 최종 rollout 검증 (실패 시 다음 후보, 최대 8)
 static Out f5_plan(const In& in) {
@@ -156,7 +156,7 @@ static Out cl_plan(const In& in) {
 struct Res { bool pass = false; int plans = 0, fails = 0, stall = 0; double minclr = kInf, isl_in = 0, edge_out = 0, reach = kNaN, kmax = 0, krate = 0, ms = 0, msmax = 0; double vt = 0; std::string end; };
 using Planner = std::function<Out(const In&)>;
 static Res run(const Scn& sc, Planner pl, bool keep) {
-  World w; w.build(sc); Res r;
+  World w; w.build(sc); Res r; bool lattice=false; double target=.30;
   Pose2 P = {0, 0, 0}; { Vec2 q = sdxy(w.road, 2 + 0, sc.d0); P = {q.x, q.y, sc.h0}; }
   double k = sc.k0, v = .30, t = 0; Polyline path_w; Polyline isl_mem; int stall = 0;
   const double end_s = 2 + sc.s_end;
@@ -177,23 +177,23 @@ static Res run(const Scn& sc, Planner pl, bool keep) {
       Projection pe = project(in.rf.center, in.prev.back()); Projection p0 = project(in.prev, {0, 0});
       double ahead = length(in.prev) - p0.station;
       bool fit = !std::isfinite(sc.goal) || std::abs(pe.lateral - sc.goal) <= .10;
-      double mc; std::string why; CorridorPlanner V; V.cfg = AC; V.fp = FP;
-      if (ahead >= 1.4 && fit && V.verify(in.rf, in.prev, in.obs, k, v, std::max(.5, ahead - .45), &mc, &why, &in.lines) && mc >= AC.keep_clear) kept = true;
+      double mc; std::string why; LatticeSearch V; V.cfg = AC; V.fp = FP;
+      if (ahead >= 1.4 && fit && V.verify(in.rf, in.prev, in.obs, k, v, std::max(.5, ahead - .45), &mc, &why, &in.lines, lattice, target) && mc >= AC.keep_clear) kept = true;
     }
     if (!kept) {
       auto t0 = std::chrono::steady_clock::now(); Out o = pl(in);
       double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); r.ms += ms; r.msmax = std::max(r.msmax, ms); ++r.plans;
-      if (o.ok) path_w = to_world(P, o.path);
+      if (o.ok) { path_w = to_world(P, o.path); target=o.speed; lattice=o.lattice; }
       else {   // 실패: 기존 경로 재검증되면 유지, 아니면 정지
-        ++r.fails; double mc; std::string why; CorridorPlanner V; V.cfg = AC; V.fp = FP;
-        if (!(in.prev.size() > 5 && V.verify(in.rf, in.prev, in.obs, k, v, 1.0, &mc, &why, &in.lines))) path_w.clear();
+        ++r.fails; double mc; std::string why; LatticeSearch V; V.cfg = AC; V.fp = FP;
+        if (!(in.prev.size() > 5 && V.verify(in.rf, in.prev, in.obs, k, v, 1.0, &mc, &why, &in.lines, lattice, target))) path_w.clear();
       }
     }
     // 추종 0.1 s (경로 없으면 정지)
-    if (path_w.size() < 2) { v = 0; if (++stall > 30) { r.end = "stall"; break; } ++r.stall; } else { stall = 0; v = .30; }
+    if (path_w.size() < 2) { v = 0; if (++stall > 30) { r.end = "stall"; break; } ++r.stall; } else { stall = 0; v = target; }
     for (int j = 0; j < 3; ++j) {
       double kc = k;
-      if (v > 0) { Reference ref; TrackCmd tc; Polyline l = to_local(P, path_w); if (ref.build(l) && geometric_track(ref, v, Pose2{}, nullptr, tc)) kc = tc.k; }
+      if (v > 0) { Reference ref; ref.lattice=lattice; TrackCmd tc; Polyline l = to_local(P, path_w); if (ref.build(l) && geometric_track(ref, v, Pose2{}, nullptr, tc)) kc = tc.k; }
       double k1 = SM.response(k, kc, 1. / 30); r.krate = std::max(r.krate, std::abs(k1 - k) * 30); k = k1; r.kmax = std::max(r.kmax, std::abs(k));
       kinematic_step(P, k, v, 1. / 30); t += 1. / 30;
     }
@@ -230,12 +230,12 @@ int main(int argc, char** argv) {
     {"S12_curve_R2_goal_out", .5, {}, -.52},
   };
   std::vector<std::pair<const char*, Planner>> PL = {
-    {"DP0", [](const In& i) { return dp_plan(i, false); }}, {"DPg", [](const In& i) { return dp_plan(i, true); }},
+    {"SL0", [](const In& i) { return lattice_plan(i, false); }}, {"SLg", [](const In& i) { return lattice_plan(i, true); }},
     {"F5", f5_plan}, {"CL", cl_plan}};
   std::printf("keep=%d\nscenario,planner,pass,end,plans,fails,stall_ticks,min_clear,island_in,edge_out,reach_s,kmax,krate,ms_avg,ms_max\n", keep);
   for (size_t si = 0; si < S.size(); ++si) for (auto& [n, p] : PL) { auto& sc = S[si];
     if (only >= 0 && int(si) != only) continue; if (onlyp && std::strcmp(onlyp, n)) continue;
-    if (!std::strcmp(n, "DPg") && !std::isfinite(sc.goal)) continue;
+    if (!std::strcmp(n, "SLg") && !std::isfinite(sc.goal)) continue;
     Res r = run(sc, p, keep);
     std::printf("%s,%s,%d,%s,%d,%d,%d,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f\n", sc.name, n, r.pass, r.end.c_str(), r.plans, r.fails, r.stall, r.minclr, r.isl_in, r.edge_out, r.reach, r.kmax, r.krate, r.plans ? r.ms / r.plans : 0, r.msmax); std::fflush(stdout);
   }

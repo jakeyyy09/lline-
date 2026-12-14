@@ -1,12 +1,12 @@
 // (R3.1h) 공통 계획 모드 판단 시험: 기본 경로 차체 영역 검사 + 카메라 확인(A안) / 목표 차로 / 인계(복귀) / 섬 목표 필수. 합성 입력, 모터 미사용.
 //  - R3.1/R3.1b 원호 전용 판정(path_blocked·on_arc)은 기본 경로(현재 확정 경로) 실제 추종 rollout 차체 영역 검사로 통합:
 //    원호 위 장애물을 차선 모델 중심선 기준이 놓치는 실차 조건(run80_20261211_202026)을 같은 검사로 검출
-//  - R3.1g 회피 종료(대상 기억·정렬)는 인계 후보 공통 검증 + PathArbiter 실제 선택으로 대체
+//  - R3.1g 회피 종료(대상 기억·정렬)는 인계 후보 공통 검증 + TrajectoryPlanner 실제 선택으로 대체
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include "tt02_core/missions.hpp"
-#include "tt02_core/path_arbiter.hpp"
+#include "tt02_core/trajectory_planner.hpp"
 using namespace tt02;
 
 static int fails = 0;
@@ -24,8 +24,8 @@ static RoadFrame straight_road(double y0 = 0, double yaw = 0, std::vector<double
   RoadFrame r; for (double u = -.6; u <= 3.5; u += .05) r.center.push_back({u * std::cos(yaw), y0 + u * std::sin(yaw)});
   r.lanes = lanes; r.d_left = dl; r.d_right = dr; return r;
 }
-static LocalRoad mk_road(RoadFrame f) {
-  LocalRoad r; r.ok = true; r.frame = f; Projection pv = project(r.frame.center, {0, 0}); double bd = 1e9;
+static LocalScene mk_road(RoadFrame f) {
+  LocalScene r; r.ok = true; r.frame = f; Projection pv = project(r.frame.center, {0, 0}); double bd = 1e9;
   for (double l : r.frame.lanes) if (std::abs(l - pv.lateral) < bd) { bd = std::abs(l - pv.lateral); r.lane_d = l; }
   return r;
 }
@@ -46,7 +46,7 @@ int main() {
     MissionBoard b(cfg.mission); base(b, right_arc(R, 1.9), -1 / R);   // 원호 추종 중 (적용 곡률 = 원호 곡률)
     Vec2 q = arc_at(R, 1.30); Polyline on = box_pts(q.x, q.y, .05);
     RoadFrame lane = straight_road(.0, .35);
-    const bool lb = CorridorPlanner::lane_blocked(lane, on, 0., 1.6, .20);
+    const bool lb = LatticeSearch::lane_blocked(lane, on, 0., 1.6, .20);
     char d1[160]; double fr = SafetySupervisor::free_distance(b.base_poses, on, cfg.fp, cfg.avoid.margin, nullptr);
     std::snprintf(d1, sizeof d1, "lane=%d free=%.2f/%.2f end=(%.2f,%.2f)", lb, fr, b.base_len, b.base_poses.empty() ? 0 : b.base_poses.back().x, b.base_poses.empty() ? 0 : b.base_poses.back().y);
     check("B1_obstacle_on_arc_missed_by_lane_center_detected_by_base_path", !lb && hit(b, on, cfg), d1);
@@ -57,8 +57,8 @@ int main() {
   }
   // ---------- 2. 진입: A안(카메라 확인 대상이 기본 경로를 막음) / 미확인 감속 / 계획 불가 감속 ----------
   auto entry = [&](const char* name, bool confirm, double road_y0, bool exp_trigger, const char* exp_cap, int side = 0, RoadFrame* rfp = nullptr, bool with_box = true) {
-    ObstacleMission ob(cfg); MissionBoard b(cfg.mission); PlanTelemetry tel; b.tel = &tel;
-    LocalRoad road = mk_road(rfp ? *rfp : straight_road(road_y0));
+    TrajectoryPlanner planner(cfg); ObstacleMission ob(cfg,planner); MissionBoard b(cfg.mission); PlanTelemetry tel; b.tel = &tel;
+    LocalScene road = mk_road(rfp ? *rfp : straight_road(road_y0));
     Polyline lane_path = line_y(0.);   // 기본 경로 = 현재 차선 경로 (차량 위치 직진)
     Polyline pts = with_box ? box_pts(1.4, 0., .075) : Polyline{};
     base(b, lane_path); b.target_side = side;
@@ -85,23 +85,22 @@ int main() {
     RoadFrame own = straight_road(0., 0., {0.}, .26, -.26);   // 자차 차로만 관측 (경계 미상): 근거 없음 -> 진입 없음
     entry("G3_goal_unknown_boundary_no_entry", false, 0., false, "cruise", +1, &own, false);
   }
-  // ---------- 4. 인계(복귀): 차선 후보 + 새 스캔 + 횡오차 + 목표 적합 -> PathArbiter 실제 선택 -> 전환 ----------
+  // ---------- 4. 인계(복귀): 차선 후보 + 새 스캔 + 횡오차 + 목표 적합 -> TrajectoryPlanner 실제 선택 -> 전환 ----------
   auto handover = [&](const char* name, Polyline pts, double cand_y, int side, int edge_left, bool scan, bool island, bool exp_done) {
-    ObstacleMission ob(cfg); MissionBoard b(cfg.mission); PlanTelemetry tel; b.tel = &tel; b.active = "OBSTACLE";
+    TrajectoryPlanner planner(cfg); ObstacleMission ob(cfg,planner); MissionBoard b(cfg.mission); PlanTelemetry tel; b.tel = &tel; b.active = "OBSTACLE";
     RoadFrame rf = straight_road(0., 0., {0., -.52, -1.04}, .26, -1.30); rf.edge_left = edge_left;   // 자차 = 가장 왼쪽 차로
-    LocalRoad road = mk_road(rf); ScanFrame sf;
+    LocalScene road = mk_road(rf); ScanFrame sf; road.scan_fresh=scan;
     PlanContext c; c.t = 3.0; c.odo = 6; c.speed = .3; c.pts = &pts; c.road = &road; c.scan = scan ? &sf : nullptr; c.new_lane = nullptr;
     ActivePath cur; cur.world = line_y(0.); cur.source = PathSource::Avoid; cur.stamp = 2.9; cur.odo = 5.97; c.active = &cur;
     b.target_side = side; b.lane_cand = line_y(cand_y);
     if (island) b.island_w = line_y(-.30, 1.0, 2.5);   // 섬 경계 기억 (오른쪽, 경로와 무관한 위치)
     ob.observe(c, b);
     MissionPlan plan; plan.v_cap = .3; plan.path = PathRequest::Avoid;
-    auto cand = ob.propose(c, plan, tel);
-    PathArbiter arb; ArbiterResult ar = arb.decide(c, plan, cur, cand, &ob);
+    TrajectoryResult ar=planner.plan(c,plan,tel,&ob);
     ob.finalize(c, ar.next, plan);
     MissionPlan p2; auto res = ob.update(c, b, p2);
     const bool done = res.next == MissionNext::Lane;
-    check(name, done == exp_done, std::string("cand=") + (cand ? to_string(cand->source) : "none") + " arb=" + ar.how + " rej=" + ar.reject + " " + p2.info + " why=" + res.why);
+    check(name, done == exp_done, std::string("cand=") + to_string(ar.next.source) + " arb=" + ar.how + " rej=" + ar.reject + " " + p2.info + " why=" + res.why);
   };
   handover("H1_passed_obstacle_lane_safe_hands_over", box_pts(-.6, 0., .075), 0., 0, -1, true, false, true);
   handover("H2_obstacle_still_on_lane_path_no_handover", box_pts(.8, 0., .075), 0., 0, -1, true, false, false);
@@ -112,7 +111,7 @@ int main() {
   handover("H7_island_memory_with_target_defers_to_branch", Polyline{}, 0., +1, 1, true, true, false);
   // ---------- 5. 섬 확인 시 목표 영역 필수: 목표 쪽 도달 불가면 경로 없음 (반대 방향 진입 금지) ----------
   {
-    CorridorPlanner P; P.cfg = cfg.avoid; P.fp = cfg.fp;
+    LatticeSearch P; P.cfg = cfg.avoid; P.fp = cfg.fp;
     RoadFrame rf = straight_road(0.); rf.goal = .52;
     Polyline isl; for (double x = .7; x <= 3.0; x += .05) { isl.push_back({x, .0}); isl.push_back({x, .26}); isl.push_back({x, -.26}); }   // 꼭짓점 .7 m, 섬 = 중앙 차로
     Polyline left_block = box_pts(1.2, .52, .12);   // 목표(왼쪽) 차로 막힘

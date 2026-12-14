@@ -106,7 +106,7 @@ struct Metrics {
   int approvals = 0, bridges = 0, kept = 0; double max_dk = 0, tv_k = 0, dist = 0;
   int path_pub = 0, path_bad = 0;
   int rejected = 0, rejected_stop = 0, g2_kept = 0, keeps = 0;
-  double popup_resp = -1;   // 갑자기 나타난 장애물 이후 기존 경로 유지를 처음 중단한(재계획·정지) 시각까지 [s]   // PathArbiter: 신규 경로 검증 실패(기존 유지/정지), G2 실패 후 기존 유지, 미션 keep   // DriveState path_x/y 게시용 경로: 게시 틱 / 첫 점이 차량 근처(|x|<=.6, |y|<=.4 m)가 아닌 틱   // 경로 승인 수 / 조향명령 곡률 1틱 최대 변화·총변동 [1/m] / 주행거리
+  double popup_resp = -1;   // 갑자기 나타난 장애물 이후 기존 경로 유지를 처음 중단한(재계획·정지) 시각까지 [s]   // TrajectoryPlanner: 신규 경로 검증 실패(기존 유지/정지), G2 실패 후 기존 유지, 미션 keep   // DriveState path_x/y 게시용 경로: 게시 틱 / 첫 점이 차량 근처(|x|<=.6, |y|<=.4 m)가 아닌 틱   // 경로 승인 수 / 조향명령 곡률 1틱 최대 변화·총변동 [1/m] / 주행거리
 };
 
 inline double body_clear(const Pose2& p, const Box& b) {

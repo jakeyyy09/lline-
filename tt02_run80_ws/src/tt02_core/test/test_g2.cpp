@@ -1,8 +1,8 @@
-// R2-C 경로 전환 회귀 시험: PathArbiter 의 G2 연결(Run76 5차 Hermite) + 동등 후보 재계획 억제 + 보간 금지 조건.
+// R2-C 경로 전환 회귀 시험: TrajectoryPlanner 의 G2 연결(Run76 5차 Hermite) + 동등 후보 재계획 억제 + 보간 금지 조건.
 // 합성 입력(world = 현재 차량좌표, 자세 원점). 모터·ROS 미사용.
 #include <cstdio>
 #include <cstring>
-#include "tt02_core/path_arbiter.hpp"
+#include "tt02_core/trajectory_planner.hpp"
 #include "tt02_core/tracking.hpp"
 #if __has_include("tt02_core/g2_join.hpp")
 #include "tt02_core/g2_join.hpp"
@@ -53,12 +53,12 @@ int main() {
   char buf[200];
   // ---------- 1. 같은 미션 재계획 경로가 차량 위치에서 방향이 4.6° 꺾임: 직접 전환 시 조향 점프 -> G2 연결 경로 ----------
   {
-    PathArbiter arb; FakeProvider fp;
+    TrajectoryPlanner arb; FakeProvider fp;
     ActivePath cur = path(line_y(0), PathSource::Lane, c.t - .10, 7);
     Polyline kink; for (double x = -.3; x <= 2.0 + 1e-9; x += .025) kink.push_back({x, .08 * std::max(x + .10, 0.)});
     std::optional<ActivePath> cand = path(kink, PathSource::Lane, c.t, 0);
     double k_new = k_of(cand->world, c.speed);
-    ArbiterResult r = arb.decide(c, plan, cur, cand, &fp);
+    TrajectoryResult r = arb.decide(c, plan, cur, cand, &fp);
     double k_next = k_of(r.next.world, c.speed);
     std::snprintf(buf, sizeof buf, "|k_new|=%.2f |k_next|=%.2f n=%zu", std::abs(k_new), std::abs(k_next), r.next.world.size());
     check("bridge: direct switch jump >= .10 (precondition)", std::abs(k_new) >= .10, buf);
@@ -74,10 +74,10 @@ int main() {
   }
   // ---------- 2. 동등 후보(1 cm 이내)는 재승인하지 않음 (재계획 억제) ----------
   {
-    PathArbiter arb; FakeProvider fp;
+    TrajectoryPlanner arb; FakeProvider fp;
     ActivePath cur = path(line_y(0), PathSource::Avoid, c.t - .10, 7);
     std::optional<ActivePath> cand = path(line_y(.008), PathSource::Avoid, c.t, 0);
-    ArbiterResult r = arb.decide(c, plan, cur, cand, &fp);
+    TrajectoryResult r = arb.decide(c, plan, cur, cand, &fp);
     check("equivalent: current path retained", r.ok && !r.approved && r.next.seq == 7 && same(r.next.world, cur.world));
     check("equivalent: retained path re-verified", fp.verify_calls > 0);
     // R3: 기존 경로만 재검증 실패 -> 검증된 신규 경로 승인 (원 시험 의도 유지)
@@ -91,18 +91,18 @@ int main() {
   }
   // ---------- 3. 오래된 확정 경로는 동등해도 교체 ----------
   {
-    PathArbiter arb; FakeProvider fp;
+    TrajectoryPlanner arb; FakeProvider fp;
     ActivePath cur = path(line_y(0), PathSource::Avoid, c.t - .80, 7);
     std::optional<ActivePath> cand = path(line_y(.008), PathSource::Avoid, c.t, 0);
-    ArbiterResult r = arb.decide(c, plan, cur, cand, &fp);
+    TrajectoryResult r = arb.decide(c, plan, cur, cand, &fp);
     check("stale current (0.8 s): new path approved", r.approved && same(r.next.world, cand->world));
   }
   // ---------- 4. 보간 금지: 원호 / 미션 전환 / 연결 불허 미션 / 검증 실패 / 다른 통로 ----------
   {
-    PathArbiter arb; FakeProvider fp;
+    TrajectoryPlanner arb; FakeProvider fp;
     ActivePath cur = path(line_y(0), PathSource::Arc, c.t - .10, 7); cur.arc = ArcModel{0, .5, 0, .5, 1, kPi / 2};
     std::optional<ActivePath> cand = path(line_y(.06), PathSource::Arc, c.t, 0); cand->arc = ArcModel{0, .56, 0, .5, 1, kPi / 2};
-    ArbiterResult r = arb.decide(c, plan, cur, cand, &fp);
+    TrajectoryResult r = arb.decide(c, plan, cur, cand, &fp);
     check("no blend: arc tracking", r.approved && same(r.next.world, cand->world) && r.next.arc.has_value());
     cur = path(line_y(0), PathSource::Lane, c.t - .10, 7); cand = path(line_y(.06), PathSource::Avoid, c.t, 0);
     r = arb.decide(c, plan, cur, cand, &fp);

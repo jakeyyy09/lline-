@@ -1,3 +1,4 @@
+#include <numeric>
 // 장애물 회피 폐루프 (DriveCore 전체 경유, 합성 시뮬레이션, 실차 아님).
 // R2-B: 기존 test_avoid.cpp(미션·계획기를 시험 안에서 따로 조립한 중복 실행 경로)를 실주행 코드(DriveCore)로 대체.
 // 직선·곡선 3차로(폭 0.52 m, 경계 ±0.78 m) + 사각 장애물. 인식 모사·지연은 sim_world.hpp.
@@ -81,8 +82,8 @@ int main(int argc, char** argv) {
     {"run234411_noisy", layout234411(3.45), true, 8.5, -.30, 1, [](Options& o) { noise_all(o); o.yaw0 = .30; }, {}, {}, {3 + 3.45 + .125, .27, .45}},
     // 출발 직후 근접 (중앙 상자 앞면 2.2 m, 실차 기록의 0.5 m/s 진행 중 확인 위치보다 짧은 준비 거리)
     // 실차와 같은 진입: 횡단보도 정지 출발 -> .6 m 뒤 우 90° 코너(k -.8) -> 코너 끝 1.2 / 1.6 m 뒤 중앙 상자 앞면 (실차 1.2 m, 조향 -0.8 유지 상태로 접근)
-    //   1.2 m: 통과 불가(알려진 한계) -> 무충돌 정지 기대. 코너 출구 우조향에서 왼쪽 통로까지 횡이동 거리 부족 (R3.1i 도 정지)
-    {"run234411_corner_1.2", {}, false, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {6, 0}}, {}, {3.6 + 1.963 + 1.2 + .125, .27, .45}},
+    //   R4.0은 1.2 m에서도 무충돌 통과, 지정 위치, 차로 정렬까지 요구.
+    {"run234411_corner_1.2", {}, true, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {6, 0}}, {}, {3.6 + 1.963 + 1.2 + .125, .27, .45}},
     {"run234411_corner_1.6", {}, true, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {6, 0}}, {}, {3.6 + 1.963 + 1.6 + .125, .27, .45}},
     {"run234411_short", layout234411(2.2), true, 7.5, -.15, 1, [](Options& o) { o.yaw0 = .25; }, {}, {}, {3 + 2.2 + .125, .27, .45}},
   };
@@ -115,9 +116,9 @@ int main(int argc, char** argv) {
       ok = ok && m.popup_resp >= 0 && m.popup_resp <= .15 + 1e-9;
       std::printf("  popup_response=%.3f s (기준 <= 0.15 s)\n", m.popup_resp);
     }
-    std::printf("%-24s %s | entries=%d pass_lat=%.2f reached=%d collided=%d offroad=%d aligned=%d min_clear=%.3f end=(%.2f,%.3f,%.1fdeg) avoid_path_approvals=%d no_path_plan_ticks=%d brakes=%d max|k_cmd|=%.2f g2=%d kept=%d max_dk=%.2f tv_k=%.2f/m rej=%d rej_stop=%d g2_kept=%d keeps=%d plan_ms p95=%.2f\n",
+    std::printf("%-24s %s | entries=%d pass_lat=%.2f reached=%d collided=%d offroad=%d aligned=%d min_clear=%.3f end=(%.2f,%.3f,%.1fdeg) avoid_path_approvals=%d no_path_plan_ticks=%d brakes=%d max|k_cmd|=%.2f g2=%d kept=%d max_dk=%.2f tv_k=%.2f/m rej=%d rej_stop=%d g2_kept=%d keeps=%d plan_ms p95=%.2f max=%.2f mean=%.2f\n",
                 s.name, ok ? "PASS" : "FAIL", entries, pass_lat, m.reached, m.collided, m.offroad, aligned, m.min_clear, m.end.x, pe.lateral, m.end.yaw * 180 / kPi,
-                approvals, no_path, m.brakes, max_k, m.bridges, m.kept, m.max_dk, m.tv_k / std::max(m.dist, 1e-3), m.rejected, m.rejected_stop, m.g2_kept, m.keeps, pct(m.plan_ms, .95));
+                approvals, no_path, m.brakes, max_k, m.bridges, m.kept, m.max_dk, m.tv_k / std::max(m.dist, 1e-3), m.rejected, m.rejected_stop, m.g2_kept, m.keeps, pct(m.plan_ms, .95), *std::max_element(m.plan_ms.begin(),m.plan_ms.end()), std::accumulate(m.plan_ms.begin(),m.plan_ms.end(),0.)/m.plan_ms.size());
     fails += !ok;
   }
   std::printf("fails=%d\n", fails); return fails ? 1 : 0;

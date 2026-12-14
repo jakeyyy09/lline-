@@ -11,7 +11,7 @@ namespace tt02 {
 struct SafetyConfig {
   double max_scan_age = .30;    // [s] Run78A 와 동일 (완화 금지)
   double max_pose_age = .15;    // [s] motion71 50Hz
-  double margin = .05;          // 점유 여유 [m] (obstacle_gap margin)
+  double margin = .03;          // 점유 여유 [m] (obstacle_gap margin)
   double decel = .60;           // 안전 감속 가정 [m/s^2] (path_decel)
   double latency = .15;         // 명령->구동 지연 가정 [s] (실측 필요)
   double buffer = .03;          // 정지거리 추가 여유 [m]
@@ -27,6 +27,7 @@ struct SafetyInput {
   double now = 0;
   Pose2 pose; double pose_stamp = kNaN; bool pose_ok = false; double k = 0, speed = 0;
   const ScanFrame* scan = nullptr;
+  bool lattice = false;
   const Polyline* path_world = nullptr;     // 현재 추종 경로 (확정)
   const ArcModel* arc_world = nullptr;      // 코너 원호 유지 모드
   double planner_stamp = kNaN;              // 마지막 계획 갱신 시각

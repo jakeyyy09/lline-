@@ -22,6 +22,7 @@ struct ArcModel {
 
 // Ultra-light station geometry (Run73 r73_reference 와 동일 규약).
 struct Reference {
+  bool lattice = false;  // time-integrated steering trajectory
   Polyline p; std::vector<double> vx, vy, lens, s, h, mid, k;
   bool build(const Polyline& pts);
   int n() const { return int(p.size()); }
@@ -40,5 +41,5 @@ double path_speed_cap(const Reference& r, double cmd_k, double cruise, double la
 
 // 실제 제어기 + 조향응답 + 운동학 rollout (경로 지역좌표). 성공 시 poses 채움.
 bool rollout(const Reference& r, const ArcModel* arc, Pose2 start, double k0, double speed, double dist,
-             const SteerModel& sm, std::vector<Pose2>& poses, double dt = 1. / kSteerRate);
+             const SteerModel& sm, std::vector<Pose2>& poses, double dt = 1. / kSteerRate, double target = kNaN);
 }  // namespace tt02

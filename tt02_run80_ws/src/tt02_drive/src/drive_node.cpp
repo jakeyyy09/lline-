@@ -27,7 +27,7 @@ class DriveNode : public rclcpp::Node {
  public:
   DriveNode() : Node("tt02_drive") {
     DriveConfig c = load_config();
-    fp_ = c.fp;   // 차량 외곽 단일 출처 (LiDAR 자기차체 필터 = SafetySupervisor = CorridorPlanner)
+    fp_ = c.fp;   // 차량 외곽 단일 출처 (LiDAR 자기차체 필터 = SafetySupervisor = LatticeSearch)
     core_ = std::make_unique<DriveCore>(c);
     steer_center_ = c.steer_center_us;
     lidar_.lx = declare_parameter<double>("lidar_x", 0.213); lidar_.ly = declare_parameter<double>("lidar_y", 0.0);
@@ -92,7 +92,7 @@ class DriveNode : public rclcpp::Node {
     s.decel = d("safety_decel", s.decel); s.latency = d("safety_latency", s.latency); s.planner_timeout = d("planner_timeout", s.planner_timeout);
     s.min_beams = declare_parameter<int>("safety_min_beams", s.min_beams); s.min_valid = declare_parameter<int>("safety_min_valid", s.min_valid);
     c.road_max_age = d("road_max_age", c.road_max_age); c.road_max_m = d("road_max_m", c.road_max_m); c.start_sign_max_age = d("start_sign_max_age", c.start_sign_max_age);
-    ArbiterConfig& ab = c.arbiter;   // PathArbiter 경로 전환 (G2 연결·재계획 억제)
+    ContinuityConfig& ab = c.arbiter;   // TrajectoryPlanner 경로 전환 (G2 연결·재계획 억제)
     ab.equiv_tol = d("arbiter_equiv_tol", ab.equiv_tol); ab.blend_dk = d("arbiter_blend_dk", ab.blend_dk); ab.blend_gain = d("arbiter_blend_gain", ab.blend_gain);
     ab.equiv_age = d("arbiter_equiv_age", ab.equiv_age); ab.equiv_m = d("arbiter_equiv_m", ab.equiv_m);
     c.lane_width = d("lane_width_m", c.lane_width); c.lane_hold_m = d("lane_hold_m", c.lane_hold_m); c.lane_hold_s = d("lane_hold_s", c.lane_hold_s);

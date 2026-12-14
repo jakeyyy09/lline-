@@ -63,22 +63,36 @@ tt02_drive:
     front_m: 0.31
     rear_m: 0.08                 # [가정] 실측 필요
     half_width: 0.09
-    # 속도 제어 (Run78A speed_controller)
+    # R4.0e 정상 추종 로그의 주행별 중앙값. 저속 절편은 기존값 유지.
     neutral_us: 1500
-    ff_offset_us: 1590
-    ff_gain_us_per_mps: 60.0     # [실측]
-    kp: 40.0
-    ki: 60.0
+    ff_low_us: 1590.0
+    ff_025_us: 1610.0
+    ff_030_us: 1618.0
+    ff_050_us: 1632.0          # 정상 로그별 중앙값의 하단 (054503)
+    # [가정] PI 이득과 속도 필터는 폐루프 시험 초기값
+    kp: 60.0
+    ki: 30.0
     i_limit_us: 80.0
     throttle_max_us: 1750
-    brake_us: 1350               # [실측] ESC 브레이크 동작 확인 필요
+    brake_us: 1350
     brake_time_s: 0.25
     reverse_us: 1380
     reverse_double_tap: true
-    stall_timeout_s: 1.0
-    stall_rest_s: 1.0            # (R4.0c) [가정] 정지 보호 후 휴지 [s]. 주행 허가(목표>0, 제동 없음) 유지 시에만 재시도
-    stall_retries: 3             # (R4.0c) [가정] 자동 재시도 횟수 (재시도당 출력 약 +8~15 us). 초과 시 기존 래치(목표 0 1 s 로 해제)
     accel_mps2: 0.8
+    speed_filter_s: 0.03
+    # [가정] 출발 출력은 상승률과 상한 모두 제한. 정지·제동은 즉시 우선.
+    start_base_us: 1595.0
+    start_rate_us_s: 125.0
+    start_max_us: 1695.0
+    start_dist_m: 0.009       # 약 3펄스
+    start_carry: 0.75        # 출발 초과 출력 인계 비율 상한 (속도 오차에 따라 감소)
+    resume_load_limit_us: 30.0 # 이전 적분값 재사용 한도
+    load_decay_s: 0.35        # 무제동 중립 시 부하 보정 감쇠 시정수
+    stall_timeout_s: 1.0
+    stall_progress_m: 0.010   # 약 3펄스
+    retry_rest_s: 1.0        # 주행 허가 연속 유지 시 한 번만 재출발. 0으로 해제
+    retry_clear_m: 0.25      # 이만큼 이동 후 재시도 기회 복구
+    pwm_fall_us_s: 1100.0    # 전진 PWM 감소율. 정지·안전 제동은 즉시 적용
     # 경로
     lane_width_m: 0.52
     lane_hold_m: 0.45

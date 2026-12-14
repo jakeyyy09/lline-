@@ -1,4 +1,4 @@
-// (R4.0c) SpeedPI 정지 보호 후 제한 재출발 시험 (합성, 실차 아님).
+// R4.0e synthetic plant with quantized encoder.
 // 모델 [가정]: LongPlant 1차 응답 + 정지마찰(정지 중 출력 < u_break 이면 움직이지 않음) + 부하(u0 상승) + 구동 하한 아래 감속 1.3 m/s^2
 //   (실측 근거: 급조향 중 출력 1583~1591 에서 0.29 -> 0 m/s 0.2~0.26 s, 정지 후 1631~1636 us 에서 재출발 실패 - 022139·030443)
 // 엔코더 [가정]: 286.75 counts/m, 0.12 s 창, 0.3 s 무펄스 -> 0 (hw_driver_node 와 같은 방식)
@@ -33,98 +33,179 @@ struct Encoder {
     return t - last_edge > zero_after ? 0. : v;
   }
 };
-// 공통 기록: 최대 출력, 정지 중 출력 > 1610 연속 최장 시간, 재시도 횟수, 최종 래치 여부
-struct Log { int max_us = 1500; double worst_lock = 0, lock = 0; int max_retries = 0; };
-static void note(Log& L, const SpeedPI& pi, int us, double v, double dt) {
-  L.max_us = std::max(L.max_us, us); L.max_retries = std::max(L.max_retries, pi.retries);
-  L.lock = (v <= 0 && us > pi.ff_offset + pi.stall_margin) ? L.lock + dt : 0.; L.worst_lock = std::max(L.worst_lock, L.lock);
-}
-// 정지 상태(부하·정지마찰)에서 일정 목표 -> 재출발 여부
-static double restart_run(SpeedPI pi, double target, double u0, double u_break, double T, Log& L, bool* latched) {
-  StickPlant car; car.u0 = u0; car.u_break = u_break; Encoder enc; const double dt = .02;
-  for (int i = 0; i * dt < T; ++i) { double t = i * dt; double m = enc.read(t, car.odo); int us = pi.update(target, m, dt, false); car.step(us, dt); note(L, pi, us, car.v, dt); }
-  if (latched) *latched = pi.fault; return car.odo;
-}
+
 int main() {
   const double dt = .02;
-  // 1) 급조향 부하 정지 후 재출발: u_break 1640 [가정] (022139·030443 정지 후 1631~1636 에서 실패)
-  // 3회 재시도 도달 범위 [가정] 1630~1650 은 재출발, 1700(도달 불가)은 래치·구속 시간 제한 확인
-  for (double ub : {1630., 1640., 1650., 1700.}) {
-    SpeedPI legacy; legacy.stall_retries = 0;   // R4.0a 동작 (재시도 없음 + fault 시 적분 0) 과 같은 재출발 결과
-    Log La, Lb; bool la = false, lb = false;
-    double da = restart_run(legacy, .20, 1600, ub, 12, La, &la), db = restart_run(SpeedPI{}, .20, 1600, ub, 12, Lb, &lb);
-    char b[200]; std::snprintf(b, sizeof b, "u_break=%.0f | 재시도0: 이동 %.2f m latched=%d max_us=%d | R4.0c: 이동 %.2f m latched=%d retries=%d max_us=%d lock_max=%.2f s",
-                               ub, da, la, La.max_us, db, lb, Lb.max_retries, Lb.max_us, Lb.worst_lock);
-    // 기준: 2회 재시도 안에 도달 가능한 정지마찰이면 재출발, 출력 <= max_us, 연속 구속 출력 <= stall_timeout + 1 주기
-    const bool reach = ub <= 1650;   // 1700: 재출발 기대 없음 (래치 확인은 아래 locked_wheel)
-    check("restart_after_stall_ub" + std::to_string(int(ub)), (reach ? (db > .5 && !lb) : (db == 0 && lb && Lb.max_retries == SpeedPI{}.stall_retries)) && Lb.max_us <= SpeedPI{}.max_us && Lb.worst_lock <= SpeedPI{}.stall_timeout + dt + 1e-9, b);
+  for (double ub : {1605., 1630., 1640., 1650., 1690., 1700.}) {
+    SpeedPI pi; StickPlant car; car.u0 = 1600; car.u_break = ub; Encoder enc;
+    double first = -1, peak = 0; int mx = 0;
+    for (int i = 0; i < 500; ++i) {
+      const double v = enc.read(i*dt, car.odo);
+      int us = pi.update(.20, v, dt, false, enc.last_c / enc.cpm);
+      mx = std::max(mx, us);
+      car.step(us, dt);
+      if (first < 0 && enc.last_c >= 3) first = i*dt;
+      peak = std::max(peak, car.v);
+    }
+    char b[160]; std::snprintf(b,sizeof b,"break=%.0f t=%.2f max_us=%d peak=%.3f dist=%.3f",ub,first,mx,peak,car.odo);
+    check("breakaway",mx <= pi.start_max && (ub > pi.start_max ?
+      pi.fault && car.odo == 0 && pi.last_out == pi.neutral :
+      first > 0 && first <= 1.2 && !pi.fault && car.odo > .5 && peak < .26),b);
   }
-  // 2) 물리적 구속 (움직이지 않음): 재시도 2회 후 래치, 래치 후 중립 유지, 목표 0 1 s 후 해제
+  for (double target : {.12,.18,.25,.30,.50}) {
+    SpeedPI pi; int pulses = 0, active = 0; bool safe = true;
+    for (int i=0; i<400; ++i) {
+      if (i == 22 || i == 41) ++pulses;
+      const int us = pi.update(i>=100 && i<200 ? 0 : target,
+          (i>=22 && i<28) || (i>=41 && i<47) ? .035 : 0, dt,false,pulses/286.75);
+      if (us >= pi.ff_low) ++active;
+      if (i>=62 && us != pi.neutral) safe = false;
+    }
+    check("two_edges_and_interrupted_permission",safe && pi.fault && active <= 51 && active >= 45,std::to_string(target));
+  }
   {
-    SpeedPI pi; Log L; bool latched = false;
-    restart_run(pi, .25, 1600, 1e9, 0, L, nullptr);
-    StickPlant car; car.u_break = 1e9; Encoder enc; int after_latch_max = 1500; double latch_t = -1;
-    for (int i = 0; i * dt < 20; ++i) { double t = i * dt; int us = pi.update(.25, enc.read(t, car.odo), dt, false); car.step(us, dt); note(L, pi, us, car.v, dt);
-      if (pi.fault && pi.retries >= pi.stall_retries && latch_t < 0) latch_t = t; if (latch_t >= 0) after_latch_max = std::max(after_latch_max, us); }
-    latched = pi.fault;
-    for (int i = 0; i < 60; ++i) pi.update(0, 0, dt, false);   // 목표 0 1.2 s
-    char b[200]; std::snprintf(b, sizeof b, "retries=%d latched=%d latch_t=%.1f s 래치 후 최대 %d us lock_max=%.2f s max_us=%d | 목표0 1.2s 후 fault=%d retries=%d",
-                               L.max_retries, latched, latch_t, after_latch_max, L.worst_lock, L.max_us, pi.fault, pi.retries);
-    check("locked_wheel_latches_after_retries", L.max_retries == SpeedPI{}.stall_retries && latched && after_latch_max == 1500 &&
-          L.worst_lock <= SpeedPI{}.stall_timeout + dt + 1e-9 && !pi.fault && pi.retries == 0, b);
+    SpeedPI pi; pi.integ = 30;
+    for (int i=0;i<10;++i) pi.update(0,0,dt,false,0);
+    check("short_hold_decay",pi.integ>15 && pi.integ<18 && pi.last_out==1500,"");
+    for (int i=0;i<20;++i) pi.update(.30,0,dt,false,0);
+    check("brake_during_launch",pi.update(.30,.1,dt,true,.004)==1350 && pi.integ==0 && !pi.launching,"");
+    check("invalid_sensor",pi.update(.30,NAN,dt,false,0)==1500 && pi.update(.30,0,dt,false,NAN)==1500,"");
+    pi.max_us = 1751;
+    check("reject_invalid_ceiling",!pi.valid(),"");
   }
-  // 3) fault 중 제동 신호 또는 정지 목표: 재시도하지 않음 (안전 정지·정상 정지 우선)
   {
-    SpeedPI pi; pi.fault = true; int mx = 1500;
-    for (int i = 0; i < 250; ++i) mx = std::max(mx, pi.update(.25, 0, dt, true));   // 제동 5 s
-    const bool brake_ok = pi.fault && mx == 1500 && pi.retries == 0;
-    for (int i = 0; i < 30; ++i) pi.update(.25, 0, dt, false);                     // 허가 0.6 s (< 휴지 1 s)
-    pi.update(.25, 0, dt, true);                                                    // 다시 제동 -> 휴지 초기화
-    for (int i = 0; i < 30; ++i) pi.update(.25, 0, dt, false);
-    const bool rest_reset = pi.fault && pi.retries == 0;
-    for (int i = 0; i < 30; ++i) pi.update(.25, NAN, dt, false);                    // 센서 무효 -> 중립, 진행 없음
-    const bool sensor_ok = pi.fault && pi.retries == 0;
-    char b[160]; std::snprintf(b, sizeof b, "제동 중 fault 유지·중립=%d 휴지 중 제동 시 초기화=%d 센서 무효 시 재시도 없음=%d", brake_ok, rest_reset, sensor_ok);
-    check("no_retry_under_brake_or_invalid_sensor", brake_ok && rest_reset && sensor_ok, b);
+    SpeedPI pi; pi.v_ref=.5;
+    pi.update(.5,.1,dt,false,0);
+    check("slew_anti_windup",pi.integ==0 && pi.last_out==1510,"");
+    pi.last_out=1750; pi.i_limit=200; pi.integ=150;
+    check("saturation_anti_windup",pi.update(.5,.1,dt,false,.02)==1750 && pi.integ==150,"");
   }
-  // 4) 정지 목표 접근 중 저속 정지 (022139 유형, 부하 u0 1600, 정지마찰 1640): 정지 프로파일 그대로 정지 목표 이내 정지
-  for (int legacy = 1; legacy >= 0; --legacy) {
-    SpeedPI pi; if (legacy) pi.stall_retries = 0;
+  {
+    SpeedPI pi; StickPlant car; Encoder enc;
+    double peak=0;
+    for (int i=0;i<400;++i) {
+      car.u0 = i>=100 && i<200 ? 1630 : 1578;
+      car.u_break = 1650;
+      double v=enc.read(dt*i,car.odo);
+      int us=pi.update(.3,v,dt,false,enc.last_c/enc.cpm);
+      car.step(us,dt);
+      if(i>=200) peak=std::max(peak,car.v);
+    }
+    check("load_release",!pi.fault && peak<.4 && std::abs(car.v-.30)<.04,std::to_string(peak));
+  }
+  {
+    SpeedPI pi;
     SpeedPlanner sp; MissionConfig mc; sp.creep = mc.v_creep; sp.coast = mc.stop_coast_m; sp.decel = mc.stop_profile_decel;
     StickPlant car; car.u0 = 1600; car.u_break = 1640; Encoder enc;
     // 정지 목표 1.0 m 앞, 0.25 m/s 정상 주행에서 시작 (부하 정상 상태 출력 ~1637)
-    car.v = .25; for (int i = 0; i < 100; ++i) { double t = i * dt; pi.update(.25, enc.read(t, car.odo), dt, false); car.step(pi.last_out, dt); }
-    const double t0 = 100 * dt, stop_odo = car.odo + 1.0; double t_stop = -1; Log L;
+    car.v = .25; for (int i = 0; i < 100; ++i) { double t = i * dt; double v = enc.read(t, car.odo); pi.update(.25, v, dt, false, enc.last_c / enc.cpm); car.step(pi.last_out, dt); }
+    const double t0 = 100 * dt, stop_odo = car.odo + 1.0; double t_stop = -1; int mx = 0;
     for (int i = 0; i * dt < 25; ++i) {
       double t = t0 + i * dt; MissionPlan p; p.v_cap = .25; p.stop.active = true; p.stop.stop_odo = stop_odo; p.stop.approach_cap = .25; p.stop.source = "test";
       auto o = sp.update(p, car.odo, 9, 9, false);
-      int us = pi.update(o.target, enc.read(t, car.odo), dt, o.brake); car.step(us, dt); note(L, pi, us, car.v, dt);
+      double v = enc.read(t, car.odo); int us = pi.update(o.target, v, dt, o.brake, enc.last_c / enc.cpm); car.step(us, dt); mx = std::max(mx, us);
       if (o.source == std::string("stop_reached") && car.v == 0 && t_stop < 0) t_stop = t - t0;
     }
     const double err = car.odo - stop_odo;
-    char b[200]; std::snprintf(b, sizeof b, "%s: 정지목표 대비 %+.3f m stop_reached=%.1f s latched=%d retries=%d max_us=%d lock_max=%.2f s",
-                               legacy ? "재시도0" : "R4.0c", err, t_stop, pi.fault, L.max_retries, L.max_us, L.worst_lock);
-    // 기준(R4.0c): 정지 목표 도달(래치 없음), 정지 목표 + coast 0.03 m 이내 (정지 프로파일·인정 범위 변경 없음)
-    if (!legacy) check("stop_target_after_low_speed_stall", t_stop >= 0 && !pi.fault && err <= mc.stop_coast_m + 1e-6 && err >= -.05, b);
-    else std::printf("%-44s INFO %s\n", "stop_target_after_low_speed_stall_legacy", b);
+    check("stop_from_cruise",t_stop>=0 && !pi.fault && err<=mc.stop_coast_m+1e-6 && err>=-.05 && mx<=1750,std::to_string(err));
   }
-  // 5) 정지 목표 0.09 m 앞 정지 상태 (022139: rem 0.089 에서 고착): 재출발 후 정지 목표 + coast 이내 정지, 래치 없음
-  for (int legacy = 1; legacy >= 0; --legacy) {
-    SpeedPI pi; if (legacy) pi.stall_retries = 0;
+  {
+    SpeedPI pi;
     SpeedPlanner sp; MissionConfig mc; sp.creep = mc.v_creep; sp.coast = mc.stop_coast_m; sp.decel = mc.stop_profile_decel;
-    StickPlant car; car.u0 = 1600; car.u_break = 1640; Encoder enc; const double stop_odo = .09; double t_stop = -1; Log L;
+    StickPlant car; car.u0 = 1600; car.u_break = 1640; Encoder enc; const double stop_odo = .09; double t_stop = -1; int mx = 0;
     for (int i = 0; i * dt < 20; ++i) {
       double t = i * dt; MissionPlan p; p.v_cap = .25; p.stop.active = true; p.stop.stop_odo = stop_odo; p.stop.approach_cap = .25; p.stop.source = "test";
       auto o = sp.update(p, car.odo, 9, 9, false);
-      int us = pi.update(o.target, enc.read(t, car.odo), dt, o.brake); car.step(us, dt); note(L, pi, us, car.v, dt);
+      double v = enc.read(t, car.odo); int us = pi.update(o.target, v, dt, o.brake, enc.last_c / enc.cpm); car.step(us, dt); mx = std::max(mx, us);
       if (o.source == std::string("stop_reached") && car.v == 0 && t_stop < 0) t_stop = t;
     }
     const double err = car.odo - stop_odo;
-    char b[200]; std::snprintf(b, sizeof b, "%s: 정지목표 대비 %+.3f m stop_reached=%.1f s latched=%d retries=%d max_us=%d lock_max=%.2f s",
-                               legacy ? "재시도0" : "R4.0c", err, t_stop, pi.fault, L.max_retries, L.max_us, L.worst_lock);
-    if (!legacy) check("restart_near_stop_target_022139_type", t_stop >= 0 && !pi.fault && err <= mc.stop_coast_m + 1e-6 && L.worst_lock <= pi.stall_timeout + dt + 1e-9, b);
-    else std::printf("%-44s INFO %s\n", "restart_near_stop_target_legacy", b);
+    check("restart_near_stop_022139",t_stop>=0 && !pi.fault && err<=mc.stop_coast_m+1e-6 && err>=-.05 && mx<=1750,std::to_string(err));
   }
-  std::printf("TOTAL FAIL = %d\n", fails);
+  // Quantized encoder: high static friction followed immediately by low drag.
+  for (double target : {.12, .18, .25, .30}) {
+    SpeedPI pi; StickPlant car; Encoder enc; car.u_break = 1690;
+    double peak = 0; bool slew_ok = true;
+    for (int i = 0; i < 250; ++i) {
+      const double v = enc.read(i * dt, car.odo);
+      const int prev = pi.last_out;
+      const int us = pi.update(target, v, dt, false, enc.last_c / enc.cpm);
+      if (us > pi.neutral && (us - prev > 10 || prev - us > pi.fall_rate * dt)) slew_ok = false;
+      car.step(us, dt);
+      peak = std::max(peak, car.v);
+    }
+    check("breakaway_low_drag", slew_ok && !pi.fault && car.odo > .3 && peak <= target + .05,
+          "target=" + std::to_string(target) + " peak=" + std::to_string(peak));
+  }
+  // No path for ten ticks. No outward PWM during hold, then resume under load.
+  {
+    SpeedPI pi; StickPlant car; Encoder enc; car.u_break = 1640; car.u0 = 1600;
+    bool neutral = true; double before = 0, held = 0, at_hold = 0, peak = 0;
+    for (int i = 0; i < 600; ++i) {
+      const double v = enc.read(i * dt, car.odo);
+      const bool lost = i >= 300 && i < 310;
+      if (i == 300) { before = pi.integ; at_hold = car.odo; }
+      if (i == 310) held = pi.integ;
+      const int us = pi.update(lost ? 0 : .30, v, dt, false, enc.last_c / enc.cpm);
+      if (lost && us != pi.neutral) neutral = false;
+      car.step(us, dt);
+      if (i >= 310) peak = std::max(peak,car.v);
+    }
+    check("short_path_loss",neutral && before > 0 && held > 0 && held < before &&
+          !pi.fault && car.odo - at_hold > .5 && peak <= .35, std::to_string(peak));
+  }
+  // Keep locked throughout, or release during cooldown and request an immediate safety stop.
+  for (bool release : {false, true}) {
+    SpeedPI pi; StickPlant car; Encoder enc;
+    bool stop = false, stopped = false, safe = true;
+    int attempts = 0, active = 0, longest = 0;
+    for (int i = 0; i < 350; ++i) {
+      car.u_break = release && i >= 85 ? 1630 : 2000;
+      const double v = enc.read(i * dt, car.odo);
+      if (release && enc.last_c >= 3) stop = true;
+      const int prev = pi.last_out;
+      const int us = pi.update(stop ? 0 : .30, v, dt, stop, enc.last_c / enc.cpm);
+      if (us > pi.neutral && prev <= pi.neutral) ++attempts;
+      active = us >= pi.ff_low && car.v == 0 ? active + 1 : 0;
+      longest = std::max(longest, active);
+      if (stop && us > pi.neutral) safe = false;
+      car.step(us, dt);
+      if (stop && car.v == 0) stopped = true;
+    }
+    check(release ? "safety_stop_after_retry" : "locked_two_attempts",
+          attempts == 2 && safe && longest <= 51 && pi.last_out == pi.neutral &&
+          (release ? stopped && !pi.fault : pi.fault && car.odo == 0), std::to_string(attempts));
+  }
+  for (int event = 0; event < 3; ++event) {
+    SpeedPI pi; bool safe = true;
+    for (int i = 0; i < 300; ++i) {
+      const int us = pi.update(i == 75 && event == 0 ? 0 : .25,
+                              i == 75 && event == 1 ? NAN : 0, dt, i == 75 && event == 2, 0);
+      if (i >= 75 && us > pi.neutral) safe = false;
+    }
+    check("cancel_retry_on_stop_invalid_or_brake", safe && pi.fault, std::to_string(event));
+  }
+  // Different breakaway and running loads. Release the sustained load at 12 s.
+  for (double resistance : {1578., 1600., 1610., 1620., 1630., 1640.}) {
+    for (double threshold : {1650., 1690.}) {
+      SpeedPI pi; StickPlant car; Encoder enc;
+      car.u0 = resistance; car.u_break = threshold;
+      double peak = 0, steady = 0, recovered = 0;
+      for (int i = 0; i < 900; ++i) {
+        if (i == 600) car.u0 = 1578;
+        const double v = enc.read(i * dt, car.odo);
+        int us = pi.update(.30, v, dt, false, enc.last_c / enc.cpm);
+        car.step(us, dt);
+        peak = std::max(peak, car.v);
+        if (i >= 500 && i < 600) steady += car.v / 100.;
+        if (i >= 800) recovered += car.v / 100.;
+      }
+      char b[160];
+      std::snprintf(b, sizeof b, "u0=%.0f break=%.0f steady=%.3f peak=%.3f recovered=%.3f",
+                    resistance, threshold, steady, peak, recovered);
+      check("sustained_load_release", !pi.fault && std::abs(steady - .30) <= .04 &&
+            peak < .40 && std::abs(recovered - .30) < .04, b);
+    }
+  }
   return fails ? 1 : 0;
 }

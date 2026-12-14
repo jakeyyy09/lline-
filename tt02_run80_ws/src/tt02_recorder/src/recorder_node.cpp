@@ -43,10 +43,11 @@ class Recorder : public rclcpp::Node {
     header("control", "t,v_target,v_allow,speed,k_cmd,stop_rem,scan_age,pose_age,s_free,throttle_us,steer_us,brake,speed_source,safety_reason,control_ms,"
                       "thr_pub_t,gen,path_seq,scan_stamp,motion_stamp,steer_pub_t,steer_pub_us,steer_path_seq,steer_motion_stamp,"
                       "motion_stale,clock_reset,scan_stale,scan_no_pose,scan_wait_timeout,scan_replaced,"
-                      "diag_scan_stamp,scan_n_beams,scan_n_valid,scan_n_out,scan_n_self,scan_n_band");
+                      "diag_scan_stamp,scan_n_beams,scan_n_valid,scan_n_out,scan_n_self,scan_n_band,speed_phase,speed_ref,ff_us,load_us,demand_us,stall_s,filtered_speed,retry_used");
     header("lane", "t_rx,stamp,seq,pose_ok,odo,x,y,yaw,has_left,has_right,left_yellow,right_yellow,n_center,n_observed,stop_line_x,fork_x,capture_age_ms,bev_ms,infer_ms,extract_ms,total_ms,frames_dropped,center_x,center_y,left_x,left_y,right_x,right_y,observed");
     header("signs", "t_rx,stamp,seq,infer_ms,capture_age_ms,cls,conf,x,y");
     header("motion", "t_rx,stamp,seq,odo,x,y,h,applied_k,speed,ok");
+    header("pwm", "t_rx,start_steady,end_steady,motion_stamp,steer_rx_steady,thr_rx_steady,steer_us,throttle_us,write_ok,steer_timeout,thr_inhibited");
     header("cmd", "t_rx,topic,us");
     if (record_scan_) header("scan", "t_rx,stamp,angle_min,angle_inc,range_min,range_max,ranges");
     auto qos = rclcpp::QoS(50);
@@ -62,7 +63,9 @@ class Recorder : public rclcpp::Node {
       o << ',' << m->thr_pub_t << ',' << m->gen << ',' << m->path_seq << ',' << m->scan_stamp << ',' << m->motion_stamp << ',' << m->steer_pub_t << ',' << m->steer_pub_us << ','
         << m->steer_path_seq << ',' << m->steer_motion_stamp << ',' << m->motion_stale << ',' << m->clock_reset << ',' << m->scan_stale << ',' << m->scan_no_pose << ','
         << m->scan_wait_timeout << ',' << m->scan_replaced << ',' << m->scan_rx_stamp << ',' << m->scan_n_beams << ',' << m->scan_n_valid << ',' << m->scan_n_out << ','
-        << m->scan_n_self << ',' << m->scan_n_band;
+        << m->scan_n_self << ',' << m->scan_n_band
+        << ',' << m->speed_phase << ',' << m->speed_ref << ',' << m->ff_us << ',' << m->load_us << ',' << m->demand_us << ',' << m->stall_s
+        << ',' << m->filtered_speed << ',' << m->retry_used;
       push("control", o.str()); });
     s3_ = create_subscription<tt02_msgs::msg::LaneObservation>("/run80/lane", rclcpp::QoS(10), [this](tt02_msgs::msg::LaneObservation::ConstSharedPtr m) {
       std::ostringstream o; o.precision(4); o << std::fixed << now_s() << ',' << ts(m->header.stamp) << ',' << m->seq << ',' << m->pose_ok << ',' << m->odo << ',' << m->pose_x << ',' << m->pose_y << ','
@@ -80,6 +83,12 @@ class Recorder : public rclcpp::Node {
     s5_ = create_subscription<std_msgs::msg::Float64MultiArray>("/vehicle/motion71", qos, [this](std_msgs::msg::Float64MultiArray::ConstSharedPtr m) {
       if (m->data.size() < 10) return;
       std::ostringstream o; o.precision(5); o << std::fixed << now_s(); for (int i = 1; i <= 9; ++i) o << ',' << m->data[i]; push("motion", o.str()); });
+    pwm_ = create_subscription<std_msgs::msg::Float64MultiArray>("/vehicle/pwm_trace75", qos, [this](std_msgs::msg::Float64MultiArray::ConstSharedPtr m) {
+      if (m->data.size() != 10) return;
+      std::ostringstream o; o.precision(6); o << std::fixed << now_s();
+      for (double value : m->data) o << ',' << value;
+      push("pwm", o.str());
+    });
     s6_ = create_subscription<std_msgs::msg::Int32>("/cmd/steer_us", qos, [this](std_msgs::msg::Int32::ConstSharedPtr m) { cmd("steer", m->data); });
     s7_ = create_subscription<std_msgs::msg::Int32>("/cmd/throttle_us", qos, [this](std_msgs::msg::Int32::ConstSharedPtr m) { cmd("throttle", m->data); });
     if (record_scan_) s8_ = create_subscription<sensor_msgs::msg::LaserScan>("/scan", rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::LaserScan::ConstSharedPtr m) {
@@ -124,7 +133,7 @@ class Recorder : public rclcpp::Node {
   std::mutex mu_; std::condition_variable cv_; std::deque<Item> q_; bool stop_ = false; std::thread writer_;
   rclcpp::Subscription<tt02_msgs::msg::DriveState>::SharedPtr s1_; rclcpp::Subscription<tt02_msgs::msg::ControlState>::SharedPtr s2_;
   rclcpp::Subscription<tt02_msgs::msg::LaneObservation>::SharedPtr s3_; rclcpp::Subscription<tt02_msgs::msg::SignDetections>::SharedPtr s4_;
-  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr s5_; rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr s6_, s7_;
+  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr s5_, pwm_; rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr s6_, s7_;
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr s8_; rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr s9_;
 };
 

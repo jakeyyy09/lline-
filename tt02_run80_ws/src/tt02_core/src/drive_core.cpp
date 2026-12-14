@@ -219,11 +219,14 @@ int DriveCore::control_compute(double now, ControlTelemetry* tel, uint64_t* gen_
     if (!tel) return;
     tel->t = now; tel->v_target = vt; tel->v_allow = sr.v_allow; tel->speed = m.speed; tel->stop_rem = stop_rem; tel->scan_age = sr.scan_age;
     tel->pose_age = sr.pose_age; tel->s_free = sr.s_free; tel->throttle_us = us; tel->brake = brake; tel->speed_source = src; tel->safety_reason = sr.reason; tel->k_cmd = last_k_cmd_;
+    tel->filtered_speed = pi_.running ? pi_.speed_filtered : m.speed; tel->retry_used = pi_.retried;
+    tel->speed_phase = pi_.mode; tel->speed_ref = pi_.v_ref; tel->ff_us = pi_.ff;
+    tel->load_us = pi_.integ; tel->demand_us = pi_.demand; tel->stall_s = pi_.stall_t;
     tel->gen = g; tel->path_seq = a.seq; tel->scan_stamp = scan ? scan->stamp : kNaN; tel->motion_stamp = m.stamp;
   };
   if (!armed) {   // 출발 전: 중립. stop 이후: 전진 중이면 제동 펄스 후 중립 (PI 제동 규칙)
     int us = 1500;
-    if (ever) us = pi_.update(0, std::max(0., m.speed), dt, true); else pi_ = pi0_;
+    if (ever) us = pi_.update(0, m.speed, dt, true, m.odo); else pi_ = pi0_;
     fill(us, 0, ever, ever ? "stopped" : "wait_start", kNaN); return us;
   }
   if (pg != g) { pi_ = pi0_; fill(1500, 0, false, "wait_plan", kNaN); return 1500; }   // 새 세대 첫 계획 전
@@ -238,7 +241,7 @@ int DriveCore::control_compute(double now, ControlTelemetry* tel, uint64_t* gen_
     ps.stop.approach_cap = std::min(std::max(p.v_cap, 0.), c_.mission.stop_approach_v);
   }
   SpeedPlanOut so = speed_plan_.update(ps, m.odo, path_cap, sr.v_allow, sr.brake);   // 후진(주차)도 안전 허용속도·제동을 따름
-  int us = pi_.update(so.target, std::max(0., m.speed), dt, so.brake);
+  int us = pi_.update(so.target, m.speed, dt, so.brake, m.odo);
   fill(us, so.target, so.brake, so.source, so.stop_rem);
   return us;
 }

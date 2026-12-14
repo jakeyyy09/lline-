@@ -1,11 +1,6 @@
-// 속도 PI (Run61 control61.hpp Speed 원문 이식). 게인·보호 로직 동일.
-// Run80 변경점 없음: 제동 펄스 발생 원인(계획-스캔 결합 인가)은 상위 SafetySupervisor 구조로 제거.
-// (R4.0c) 정지 보호(stall fault) 후 제한 재출발만 추가. 게인·FF·제동·후진·가속 제한·출력 변화율 제한은 그대로.
-//   - 대상: 목표 >= min_target 이고 제동 없음이 휴지(stall_rest) 내내 유지된 경우 = 상위 속도 계획(경로·미션·SafetySupervisor 허용속도
-//     최솟값)이 주행을 허가한 의도하지 않은 정지. 정상 정지·안전 정지(목표 < min_target 또는 제동)·센서 이상(입력 무효)은 기존 처리
-//   - 적분: fault 시 0 으로 지우지 않고 [0, i_limit] 유지 -> 재시도마다 출력이 이어서 증가 (상한 = 기존 i_limit·max_us)
-//   - 재시도 stall_retries 회 후에도 무이동이면 기존과 같이 래치 (해제 = 목표 < min_target 1 s, 물리적 구속 의심 시 보호)
-//   - 재시도 횟수 초기화: 목표 < min_target (정상 정지) 또는 1 s 이상 이동 확인. 제동 신호만으로는 초기화 안 함
+// R4.0e. Shared forward controller at 50 Hz. Odometer is cumulative, in metres.
+// DriveCore replaces this instance on explicit START. A blocked drive stays latched
+// across mission changes, intermittent path loss and sensor faults.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -13,52 +8,151 @@
 
 namespace tt02 {
 struct SpeedPI {
-  int neutral = 1500, ff_offset = 1590, max_us = 1750, brake_us = 1350, reverse_us = 1380;
-  double ff_gain = 60, kp = 40, ki = 60, i_limit = 80, brake_time = .25, brake_min = .05, tap = .12, stall_timeout = 1,
-         stall_margin = 20, min_target = .03, accel = .8;
-  double stall_rest = 1.; int stall_retries = 3;   // (R4.0c) [가정] 정지 보호 후 휴지 [s], 자동 재시도 횟수 (재시도당 출력 약 +8~15 us, 실차 확인 필요)
+  int neutral = 1500, max_us = 1750, brake_us = 1350, reverse_us = 1380;
+  double ff_low = 1590, ff25 = 1610, ff30 = 1618, ff50 = 1632;
+  double kp = 60, ki = 30, i_limit = 80, hold_tau = .35, filter_tau = .03;
+  double start_base = 1595, start_rate = 125, start_max = 1695, start_dist = .009, start_carry = .75, resume_limit = 30;
+  double stall_timeout = 1., progress_m = .010, accel = .8;
+  double retry_rest = 1., retry_clear_m = .25, fall_rate = 1100;
+  double brake_time = .25, brake_min = .05, tap = .12, min_target = .03;
   bool double_tap = true;
-  double integ = 0, brake_left = 0, stall_t = 0, fault_clear_t = 0, v_ref = 0, speed_filtered = 0, over_t = 0, rest_t = 0, moving_t = 0;
-  int retries = 0;
-  bool speed_initialized = false, fault = false; std::optional<double> rev; int last_out = 1500;
-  int out(int x) { return last_out = x; }
-  void reset() { speed_initialized = false; over_t = 0; integ = 0; v_ref = 0; rev.reset(); brake_left = 0; stall_t = 0; last_out = neutral; }
-  int update(double target, double measured, double dt, bool brake) {
-    auto ok = [](double v) { return std::isfinite(v); };
-    if (!ok(target) || !ok(measured) || !ok(dt) || dt < 0 || measured < 0) { speed_initialized = false; over_t = 0; integ = 0; v_ref = 0; rev.reset(); brake_left = 0; stall_t = 0; rest_t = 0; return out(neutral); }
-    if (fault) {
-      speed_initialized = false; over_t = 0;
-      if (std::abs(target) < min_target) { rest_t = 0; fault_clear_t += dt; if (fault_clear_t >= 1.) { fault = false; retries = 0; integ = 0; } }
-      else {
-        fault_clear_t = 0;
-        // (R4.0c) 주행 허가(목표 >= min_target, 제동 없음) 연속 유지 + 재시도 잔여 -> 휴지 후 재시도. 아니면 휴지 시간 초기화
-        if (target >= min_target && !brake && retries < stall_retries) { rest_t += dt; if (rest_t >= stall_rest) { fault = false; ++retries; rest_t = 0; stall_t = 0; } }
-        else rest_t = 0;
-      }
-      return out(neutral);
+
+  double integ = 0, brake_left = 0, stall_t = 0, v_ref = 0, speed_filtered = 0, over_t = 0;
+  double launch_odo = 0, launch_us = 0, progress_odo = 0, ff = 0, demand = 0;
+  double rest_left = 0, retry_odo = 0;
+  bool retried = false;
+  bool running = false, launching = false, fault = false;
+  std::optional<double> rev;
+  int last_out = 1500;
+  const char* mode = "idle";
+
+  bool valid() const {
+    for (double x : {kp, ki, i_limit, hold_tau, filter_tau, start_dist, progress_m,
+                     retry_rest, retry_clear_m, stall_timeout, fall_rate, accel, brake_time})
+      if (!std::isfinite(x)) return false;
+    return resume_limit >= 0 && resume_limit <= i_limit && start_carry >= 0 && start_carry <= 1 && neutral == 1500 && max_us <= 1750 && neutral < ff_low && ff_low <= ff25 &&
+      ff25 <= ff30 && ff30 <= ff50 && ff50 <= max_us && start_base >= ff_low &&
+      start_base <= start_max && start_max <= max_us && start_rate > 0 && start_rate <= 500 &&
+      start_dist > 0 && progress_m >= start_dist && stall_timeout > 0 && hold_tau > 0 &&
+      retry_rest >= 0 && retry_clear_m >= progress_m && fall_rate > 0 &&
+      filter_tau >= 0 && kp >= 0 && ki >= 0 && i_limit >= 0 && accel > 0;
+  }
+  double feedforward(double v) const {
+    if (v <= .25) return ff_low + (ff25 - ff_low) * v / .25;
+    if (v <= .30) return ff25 + (ff30 - ff25) * (v - .25) / .05;
+    return ff30 + (ff50 - ff30) * (std::min(v, .50) - .30) / .20;
+  }
+  int out(int us, const char* state) { mode = state; return last_out = us; }
+
+  int update(double target, double measured, double dt, bool brake, double odo) {
+    ff = demand = 0;
+    if (!std::isfinite(target) || !std::isfinite(measured) || !std::isfinite(dt) ||
+        !std::isfinite(odo) || dt < 0 || measured < 0) {
+      running = launching = false; over_t = integ = v_ref = brake_left = 0; rev.reset();
+      if (rest_left > 0) fault = true;
+      rest_left = 0;
+      return out(neutral, "invalid");
     }
-    if (target <= -min_target) { speed_initialized = false; over_t = 0; v_ref = 0; integ = 0; stall_t = 0; if (!rev) rev = 0.; else *rev += dt; if (double_tap && *rev < 2 * tap) return out(*rev < tap ? reverse_us : neutral); return out(reverse_us); }
-    rev.reset();
-    if (brake || target < min_target) { speed_initialized = false; over_t = 0; v_ref = measured; integ = 0; stall_t = 0; moving_t = 0; if (target < min_target) retries = 0; if (brake && measured > brake_min && brake_left <= 0 && last_out > neutral) brake_left = brake_time; if (brake_left > 0) { brake_left -= dt; return out(brake_us); } return out(neutral); }
+
+    // Count time under the preceding drive command, including across brief pauses.
+    // An isolated encoder edge cannot restart the protection timer.
+    if (retried && odo - retry_odo >= retry_clear_m) retried = false;
+    if (odo < progress_odo || odo - progress_odo >= progress_m) {
+      progress_odo = odo;
+      stall_t = 0;
+    } else if (last_out >= ff_low) {
+      stall_t += dt;
+      if (stall_t >= stall_timeout) {
+        // One neutral cooldown per episode. No increase of the next launch cap.
+        if (retried || retry_rest == 0 || brake || target < min_target) fault = true;
+        else {
+          retried = true; retry_odo = odo; rest_left = retry_rest;
+          running = launching = false; integ = v_ref = over_t = 0;
+          return out(neutral, "rest");
+        }
+      }
+    }
+    if (rest_left > 0) {
+      if (brake || target < min_target) {
+        fault = true; rest_left = 0;
+      } else {
+        rest_left = std::max(0., rest_left - dt);
+        if (rest_left > 1e-9) return out(neutral, "rest");
+        rest_left = stall_t = 0; progress_odo = odo;
+      }
+    }
+    if (brake || std::abs(target) < min_target) {
+      running = launching = false; over_t = 0; rev.reset();
+      v_ref = measured;
+      integ = brake ? 0. : integ * std::exp(-dt / hold_tau);
+      if (brake && measured > brake_min && brake_left <= 0 && last_out > neutral) brake_left = brake_time;
+      if (brake_left > 0) { brake_left -= dt; return out(brake_us, "brake"); }
+      return out(neutral, fault ? "blocked" : "idle");
+    }
+    if (fault) return out(neutral, "blocked");
     brake_left = 0;
-    double requested = target;
-    if (accel > 0 && target > v_ref) v_ref = std::min(target, v_ref + accel * dt); else v_ref = target;
-    target = v_ref;
-    if (!speed_initialized) { speed_filtered = measured; speed_initialized = true; }
-    speed_filtered += (1 - std::exp(-std::min(dt, .10) / .08)) * (measured - speed_filtered);
-    over_t = measured > requested + .10 ? over_t + dt : 0.;
-    if (measured > requested + .20 || over_t >= .20) { integ = std::min(integ, 0.); stall_t = 0; return out(neutral); }
-    if (measured > 0) { moving_t += dt; if (moving_t >= 1.) retries = 0; } else moving_t = 0;   // (R4.0c) 1 s 이동 확인 시 재시도 횟수 초기화
-    double err = target - speed_filtered, ff = ff_offset + ff_gain * target;
-    double excess = std::max(0., speed_filtered - requested);
-    double gain = std::clamp(1. - excess / .15, 0., 1.);
-    ff = neutral + (ff - neutral) * gain;
-    double u = ff + kp * err + integ;
-    if ((neutral <= u && u <= max_us) || (u > max_us && err < 0) || (u < neutral && err > 0)) integ = std::clamp(integ + ki * err * dt, -i_limit, i_limit);
-    int us = int(std::nearbyint(std::clamp(ff + kp * err + integ, double(neutral), double(max_us))));
-    if (us > ff_offset + stall_margin && measured <= 0) { stall_t += dt; if (stall_t >= stall_timeout) { fault = true; fault_clear_t = 0; rest_t = 0; integ = std::clamp(integ, 0., i_limit); return out(neutral); } } else stall_t = 0;
-    if (last_out >= neutral) us = std::clamp(us, std::max(neutral, last_out - int(std::ceil(650 * dt))), std::min(max_us, last_out + int(std::ceil(500 * dt))));
-    return out(us);
+    if (target <= -min_target) {
+      running = launching = false; over_t = v_ref = integ = 0;
+      if (!rev) rev = 0.; else *rev += dt;
+      return out(double_tap && *rev >= tap && *rev < 2 * tap ? neutral : reverse_us, "reverse");
+    }
+    rev.reset();
+
+    if (!running) { speed_filtered = measured; integ = std::min(integ, resume_limit); }
+    running = true;
+    const double alpha = filter_tau > 0 ? 1 - std::exp(-dt / filter_tau) : 1.;
+    speed_filtered += alpha * (measured - speed_filtered);
+    over_t = measured > target + .10 ? over_t + dt : 0.;
+    if (measured > target + .20 || over_t >= .20) {
+      launching = false; integ = std::min(integ, 0.);
+      return out(neutral, "coast");
+    }
+
+    // Breakaway uses a bounded PWM ramp, independent of the speed error integral.
+    if (!launching && measured <= 0) {
+      launching = true; launch_odo = odo;
+      launch_us = std::clamp(double(last_out), start_base, start_max);
+    }
+    const double gap = launching ? std::max(0., 1. - measured / target) : 0.;
+    // Reduce breakaway effort as soon as edges arrive. Retain a bounded
+    // estimate of rolling load only while the speed deficit is substantial.
+    const double bias = gap * gap * start_carry * std::max(0., launch_us - ff25);
+    if (launching && ((odo - launch_odo >= start_dist && measured >= min_target) ||
+                      measured > target + .03)) {
+      integ = std::min(i_limit, std::max(std::min(integ, resume_limit), bias));
+      launching = false;
+      v_ref = measured;
+    }
+
+    const int prev = std::max(last_out, neutral);
+    const double lo = std::max(double(neutral), prev - std::ceil(fall_rate * dt));
+    const double hi = std::min(double(max_us), prev + std::ceil(500 * dt));
+    if (launching) {
+      // A single edge never clears stall protection.
+      v_ref = measured;
+      if (measured > 0) {
+        demand = std::min(launch_us, std::max(ff25 + bias, feedforward(measured)));
+      } else {
+        if (prev >= start_base) launch_us = std::min(start_max, launch_us + start_rate * dt);
+        demand = launch_us;
+      }
+      return out(int(std::nearbyint(std::clamp(demand, lo, hi))), "launch");
+    }
+
+    v_ref = std::min(target, v_ref + accel * dt);
+    ff = feedforward(v_ref);
+    const double err = v_ref - speed_filtered;
+    // Shed excess rolling-load correction as soon as speed crosses the target.
+    // The final slew limit also bounds this reduction.
+    if (integ > resume_limit && measured > target)
+      integ -= (integ - resume_limit) * alpha;
+    const double trim = std::clamp((speed_filtered - target) / .15, 0., 1.);
+    const double base = ff - (ff - neutral) * trim + kp * err;
+    // Conditional integration includes both PWM saturation and slew limits.
+    const double next = std::clamp(integ + ki * err * dt, -i_limit, i_limit);
+    if (!((base + next > hi && err > 0) || (base + next < lo && err < 0))) integ = next;
+    demand = base + integ;
+    return out(int(std::nearbyint(std::clamp(demand, lo, hi))), "track");
   }
 };
 }  // namespace tt02

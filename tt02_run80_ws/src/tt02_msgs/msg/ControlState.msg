@@ -38,3 +38,13 @@ int32 scan_n_valid       # 센서 측정범위 [range_min, range_max] 안
 int32 scan_n_out         # 측정범위 밖 (inf, NaN, 비정상 거리)
 int32 scan_n_self        # 차체 외곽 내부로 제거된 점
 int32 scan_n_band        # 차체 외곽 밖 3 cm 이내 점 (제거하지 않음. 정지 중 지속되면 돌출부 반사 의심 -> self_boxes 실측)
+
+# R4.0e controller state before publishing to hardware
+string speed_phase
+float32 speed_ref
+float32 ff_us
+float32 load_us
+float32 demand_us
+float32 stall_s
+float32 filtered_speed
+bool retry_used

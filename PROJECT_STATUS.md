@@ -1,6 +1,6 @@
 # TT-02 Run80 PROJECT_STATUS
 
-새 채팅은 이 문서 → R4 코드(브랜치 `r4.0a`) → 최신 로그 순으로 보면 바로 이어서 작업할 수 있다.
+새 채팅은 이 문서 → R4 코드(브랜치 `r4.0e`) → 최신 로그 순으로 보면 바로 이어서 작업할 수 있다.
 코드 수정이나 주행 분석이 끝날 때마다 이 문서를 갱신한다.
 
 표기: **[확인]** 로그·재생으로 확인 / **[재생]** 기록 재생(개루프)에서만 확인 / **[폐루프]** 가정 형상 합성 시험에서만 확인 / **[미검증]** 실차 미확인 / **[가정]** 실측 안 한 설정값
@@ -11,11 +11,12 @@
 
 | 항목 | 값 |
 |---|---|
-| 버전 | R4.0d (`tt02_run80_ws/VERSION`, 브랜치 `r4.0d`) |
+| 버전 | R4.0e (`tt02_run80_ws/VERSION`, 브랜치 `r4.0e`) |
+| R4.0e 변경 | 정상 주행 FF, 출발 분리, 출력 제한 연동 적분, 이동거리 구속 보호 및 1회 재시도, PWM 기록. [검증과 한계](docs/results/R4_0e_speed.md) |
 | R4.0d 검증 | R4.0c + 도로 모델 계산 수정(중심선 후방 연장 방향 0.5 m 기준, 흰 점선 조각 연결, 경로 상실 후 위반 카운터 초기화). 0.60 rad 제한 유지. CTest 12/12, 10개 로그 재생 비교. Jetson·실차 미검증. [기록](docs/results/R4_0d_result.md) |
 | R4.0 기준 | `r4.0` · `5f0dd37c2788c1f394534d927df42b41b317d9d1` |
 | 보존본 | `claude/beautiful-ride-l9b7rs` · R3.1j · `ae30c26b2be8de8907bb6bdeb13ab85479c28e54` |
-| 최신 실차 기록 | run80_20261215_003922, 설치본 R3.1j와 위 커밋 일치 |
+| 최신 실차 기록 | run80_20261215_054503, 설치본 R4.0d와 2e8980f 일치 |
 | R4.0c 검증 | R4.0a + v_branch_search 0.25 + SpeedPI 정지 보호 후 제한 재출발(휴지 1 s, 3회, 적분 유지). CTest 12/12. 실차 정지 고착 해소는 미검증. [기록](docs/results/R4_0c_speed_policy.md) |
 | R4.0a 검증 | [시험 결과 및 제한](docs/results/R4_0a_scene.md) · Jetson 및 실차 미검증 |
 | R4.0 검증 | [검증 보고서](docs/results/R4_0_trajectory.md) · Jetson 및 실차 미검증 |
@@ -201,10 +202,8 @@ R4.0은 별도 브랜치에서 개발한다. 아래 §4, §6, §7의 실차 결�
 
 ## 8. 다음 작업
 
-0. (R4.0d 실차) 044452 같은 장애물 앞 정지 후 회피 경로 유지 여부(drive.csv path_lost↔obstacle 반복 없음), 코너 안 장애물 회피 진입,
-   급코너 차선 추종·횡단보도 정지 위치 변화 없음 확인. R4.0c 항목(정지 보호 후 재출발)도 계속 확인
-0-1. (R4.0c 실차) 사용자가 직접 출발 명령: 코너·횡단보도·갈림길에서 정지 보호 후 재출발 여부, 재출발 시 출력(control.csv throttle_us),
-   횡단보도 재출발 후 정지 위치, 구속 시 3회 후 래치 확인. 알고리즘 추가 변경 없이 로그로 판단 (stall_rest_s·stall_retries 는 yaml 조정 가능)
+0. (R4.0e 실차 미검증) 첫 구동과 재출발 동작, 코너 중 정체, 횡단보도 정지 간격, 장애물 통과 여부를 확인한다.
+   control.csv의 speed_phase 및 pwm.csv의 write_ok, thr_inhibited와 motion.csv를 비교한다. 구속 보호 후 1회만 재시도한다.
 1. 모터를 구동하지 않은 상태로 별도 설치본에서 ROS 빌드와 Jetson 주기별 지연, 센서 타임스탬프를 확인한다.
 2. 차체 외곽·정지거리·조향 응답·추종 오차를 측정하고 3 cm 여유를 검증한다.
 3. 합류 직후 코너와 가림이 있는 다중 장애물을 저속 폐쇄 코스에서 확인한다. 로그의 정지 성공과 통과 성공을 분리한다.
@@ -228,8 +227,8 @@ bash tools/install/make_manifest.sh
 기존 설치본은 유지한다. R4 소스 비교용 작업 트리는 기존 저장소에서 별도로 만든다.
 
 ```bash
-git fetch origin r4.0a
-git worktree add --detach ../lline-R4a origin/r4.0a
+git fetch origin r4.0e
+git worktree add --detach ../lline-R4e origin/r4.0e
 ```
 
 기존 실행·출발·정지·상태·업로드 명령은 `run80`, `start`, `stop`, `status80`, `log80`이다. 기존 설치본에 대한 업데이트는 별도 작업이다.
@@ -253,3 +252,4 @@ git worktree add --detach ../lline-R4a origin/r4.0a
 | 2026-12-15 | R4.0c R3.1j 속도 정책 복원 검토: v_branch_search 0.25만 적용, 나머지 3항목 검증 불통과. [기록](docs/results/R4_0c_speed_policy.md) |
 | 2026-12-15 | R4.0c 완성: SpeedPI 정지 보호 후 제한 재출발 추가, VERSION·MANIFEST 갱신 (실차 미검증) |
 | 2026-12-15 | R4.0d 완성: 도로 모델 계산 오류 수정(연장 방향·점선 조각·카운터), 0.60 rad 제한 유지, VERSION·MANIFEST 갱신 (Jetson·실차 미검증). [기록](docs/results/R4_0d_result.md) |
+| 2026-12-15 | R4.0e 전진 속도 제어 및 PWM 기록. 호스트 CTest 12/12, 로그 4개 재생. Jetson 및 실차 미검증. [결과](docs/results/R4_0e_speed.md) |

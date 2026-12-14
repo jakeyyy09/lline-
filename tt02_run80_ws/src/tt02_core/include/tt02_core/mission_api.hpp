@@ -53,7 +53,7 @@ struct DriveConfig {
   Footprint fp;                       // 차량 외곽 단일 출처: LiDAR 자기차체 필터·SafetySupervisor·LatticeSearch·미션 앞/뒤 기준 공용
                                       // (조향 응답·곡률 한계는 vehicle_model.hpp 단일 출처 SteerModel 공용)
   MissionConfig mission; SafetyConfig safety; AvoidConfig avoid; ContinuityConfig arbiter;
-  SpeedPI speed;                      // 속도 PI 이득 (Run78A speed_controller 값 기본)
+  SpeedPI speed;                      // R4.0e 전진 제어, 제동 및 후진
   ConeConfig cone;                    // 라바콘 인식 (Run78A obstacle_gap cone_* 값)
   double lane_width = .52, lane_hold_m = .45, lane_hold_s = 1.2, lane_max_age = .50;
   double path_lat_accel = .09, path_decel = .60, cap_delay = .15, k_rate_max = 2.5;

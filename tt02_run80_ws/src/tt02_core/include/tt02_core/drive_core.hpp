@@ -17,6 +17,8 @@
 
 namespace tt02 {
 struct ControlTelemetry {
+  double filtered_speed = 0; bool retry_used = false;
+  const char* speed_phase = "idle"; double speed_ref = 0, ff_us = 0, load_us = 0, demand_us = 0, stall_s = 0;
   double t = 0, v_target = 0, v_allow = 0, speed = 0, k_cmd = 0, stop_rem = kNaN, scan_age = kNaN, pose_age = kNaN, s_free = 0;
   int throttle_us = 1500, steer_us = 1730; bool brake = false; const char* speed_source = ""; std::string safety_reason;
   uint64_t gen = 0; uint32_t path_seq = 0; double scan_stamp = kNaN, motion_stamp = kNaN;   // 재현용: 이 명령 계산에 쓴 세대·경로·센서

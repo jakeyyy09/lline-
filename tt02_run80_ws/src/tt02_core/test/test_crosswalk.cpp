@@ -57,7 +57,7 @@ static Res run(bool legacy, double line_world, double v0, unsigned seed, double 
     if (o.target > prev_tgt + 1e-6 && !released && t_stop < 0 && prev_tgt < .2) ++accel;
     prev_tgt = o.target;
     if (o.target == 0 && t_stop < 0 && plan.stop_mode == "STOPPING" && o.source != std::string("stop_reached")) ++zero_before;
-    int us = pi.update(o.target, car.v, .02, o.brake);
+    int us = pi.update(o.target, car.v, .02, o.brake, car.odo);
     car.step(us, .02);
     if (t_stop < 0 && plan.stop_mode == "CHECK") t_stop = t;
     if (verbose && i % 5 == 0 && t > 0) std::printf("%.2f odo=%.3f v=%.3f tgt=%.3f br=%d us=%d mode=%s rem=%.3f\n", t, car.odo, car.v, o.target, o.brake, us, plan.stop_mode.c_str(), o.stop_rem);

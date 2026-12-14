@@ -3,6 +3,7 @@
 // 출발(start)과 시스템 실행을 분리: /run80/start 서비스 전에는 스로틀 중립(1500)·조향 중앙만 발행.
 // start 는 센서·차선·YOLO 준비와 dry_run 여부를 확인해 거부 사유를 응답한다. stop 후 start 재출발 허용(새 세대, 이전 허가 폐기).
 #include <atomic>
+#include <stdexcept>
 #include <chrono>
 #include <mutex>
 #include "rclcpp/rclcpp.hpp"
@@ -99,13 +100,23 @@ class DriveNode : public rclcpp::Node {
     c.path_lat_accel = d("path_lat_accel", c.path_lat_accel); c.path_decel = d("path_decel", c.path_decel); c.k_rate_max = d("k_rate_max", c.k_rate_max);
     c.arbiter.k_rate = c.k_rate_max;   // 경로 속도상한·G2 연결 공통 곡률 변화율 한계
     c.steer_center_us = declare_parameter<int>("steer_center_us", c.steer_center_us);
-    SpeedPI& v = c.speed;   // Run78A speed_controller 값 (실측 근거 [실측] 표기 항목은 실차 재확인 필요)
-    v.neutral = declare_parameter<int>("neutral_us", v.neutral); v.ff_offset = declare_parameter<int>("ff_offset_us", v.ff_offset);
+    SpeedPI& v = c.speed;
+    v.neutral = declare_parameter<int>("neutral_us", v.neutral);
+    v.ff_low = d("ff_low_us", v.ff_low); v.ff25 = d("ff_025_us", v.ff25);
+    v.ff30 = d("ff_030_us", v.ff30); v.ff50 = d("ff_050_us", v.ff50);
+    v.start_base = d("start_base_us", v.start_base); v.start_rate = d("start_rate_us_s", v.start_rate);
+    v.start_carry = d("start_carry", v.start_carry);
+    v.resume_limit = d("resume_load_limit_us", v.resume_limit);
+    v.start_max = d("start_max_us", v.start_max); v.start_dist = d("start_dist_m", v.start_dist);
+    v.progress_m = d("stall_progress_m", v.progress_m); v.hold_tau = d("load_decay_s", v.hold_tau);
+    v.filter_tau = d("speed_filter_s", v.filter_tau);
+    v.retry_rest = d("retry_rest_s", v.retry_rest); v.retry_clear_m = d("retry_clear_m", v.retry_clear_m);
+    v.fall_rate = d("pwm_fall_us_s", v.fall_rate);
     v.max_us = declare_parameter<int>("throttle_max_us", v.max_us); v.brake_us = declare_parameter<int>("brake_us", v.brake_us);
     v.reverse_us = declare_parameter<int>("reverse_us", v.reverse_us); v.double_tap = declare_parameter<bool>("reverse_double_tap", v.double_tap);
-    v.ff_gain = d("ff_gain_us_per_mps", v.ff_gain); v.kp = d("kp", v.kp); v.ki = d("ki", v.ki); v.i_limit = d("i_limit_us", v.i_limit);
+    v.kp = d("kp", v.kp); v.ki = d("ki", v.ki); v.i_limit = d("i_limit_us", v.i_limit);
     v.brake_time = d("brake_time_s", v.brake_time); v.stall_timeout = d("stall_timeout_s", v.stall_timeout); v.accel = d("accel_mps2", v.accel);
-    v.stall_rest = d("stall_rest_s", v.stall_rest); v.stall_retries = declare_parameter<int>("stall_retries", v.stall_retries);   // (R4.0c)
+    if (!v.valid()) throw std::invalid_argument("Invalid forward speed parameters in run80.yaml");
     m.obstacle_mem_s = d("obstacle_mem_s", m.obstacle_mem_s); m.obstacle_mem_m = d("obstacle_mem_m", m.obstacle_mem_m); m.obstacle_retry_s = d("obstacle_retry_s", m.obstacle_retry_s);
     m.cone_trigger_x = d("cone_trigger_x", m.cone_trigger_x); m.cone_trigger_y = d("cone_trigger_y", m.cone_trigger_y); m.cone_search_max_m = d("cone_search_max_m", m.cone_search_max_m);
     m.cone_retry_m = d("cone_retry_m", m.cone_retry_m); m.cone_stuck_s = d("cone_stuck_s", m.cone_stuck_s); m.branch_cooldown_m = d("branch_cooldown_m", m.branch_cooldown_m);
@@ -166,6 +177,8 @@ class DriveNode : public rclcpp::Node {
     tt02_msgs::msg::ControlState c; c.header.stamp = rclcpp::Time(int64_t(t * 1e9)); c.v_target = float(ct.v_target); c.v_allow = float(ct.v_allow); c.speed = float(ct.speed);
     c.k_cmd = float(ct.k_cmd); c.stop_rem = float(ct.stop_rem); c.scan_age = float(ct.scan_age); c.pose_age = float(ct.pose_age); c.s_free = float(ct.s_free);
     c.throttle_us = us; c.steer_us = last_steer_; c.brake = ct.brake; c.speed_source = ct.speed_source; c.safety_reason = ct.safety_reason;
+    c.filtered_speed = ct.filtered_speed; c.retry_used = ct.retry_used;
+    c.speed_phase = ct.speed_phase; c.speed_ref = ct.speed_ref; c.ff_us = ct.ff_us; c.load_us = ct.load_us; c.demand_us = ct.demand_us; c.stall_s = ct.stall_s;
     c.thr_pub_t = thr_pub_t_; c.gen = ct.gen; c.path_seq = ct.path_seq; c.scan_stamp = ct.scan_stamp; c.motion_stamp = ct.motion_stamp;
     c.steer_pub_t = steer_pub_t_; c.steer_pub_us = last_steer_; c.steer_path_seq = steer_path_seq_; c.steer_motion_stamp = steer_motion_stamp_;
     InputStats is = core_->input_stats();

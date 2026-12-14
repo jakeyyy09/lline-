@@ -53,7 +53,7 @@ tt02_drive:
     start_state: WAIT_START
     # 차량
     steer_center_us: 1730
-    lidar_x: 0.213               # [실측] 2026-12-12 LiDAR 4.3 cm 전방·1 cm 하향 재장착 (기존 0.17)
+    lidar_x: 0.170               # [실측] 2026-12-14 LiDAR 원위치 재장착 (높이 0.123 m, 물리 pitch +0.5°, 설정 항목 없음 - 기록용). 직전 0.213
     lidar_y: 0.0
     angle_offset_deg: 180.0
     lidar_inverted: false

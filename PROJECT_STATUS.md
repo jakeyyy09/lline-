@@ -206,3 +206,4 @@ log80   # 주행 후 로그 업로드
 | 2026-12-14 | R3.1h 주행 판단 단순화 (docs/results/R3_1h_behavior_planning.txt, 단계 기록 R3_1h_work.txt) |
 | 2026-12-14 | 220116(R3.1h) 실차 분석: 갈림길 출구 인계 실패 정지 |
 | 2026-12-14 | R3.1i 갈림길 합류 인계 경로 연속성 판단 (docs/results/R3_1i_merge_handover.txt) |
+| 2026-12-14 | LiDAR 재장착: lidar_x 0.213 → 0.170 (사용자 실측, 높이 0.123 m·pitch +0.5° 기록용) |

@@ -28,6 +28,12 @@ int main() {
   long_arm.approach = {};
   LocalScene::repair_guide(long_arm,.52);
   check(long_arm.center.size()>8 && norm(long_arm.approach)==0,"retain_long_incoming_chord");
+  LaneFrame short_arm = split;
+  short_arm.center = {{.45,0},{.55,.02},{.65,.04},{.75,.06}};
+  LocalScene::repair_guide(short_arm,.52);
+  check(short_arm.center.size()>8 && short_arm.approach.x>0 &&
+        std::abs(short_arm.approach.y/short_arm.approach.x-.2)<1e-5,
+        "preserve_pre_repair_heading");
   split.center.clear();
   split.observed.push_back(split.observed.front());
   LocalScene::repair_guide(split,.52);
@@ -44,6 +50,33 @@ int main() {
   f.has_left = f.has_right = true;
   f.left = {{.5,.26},{1.4,.26}};
   f.right = {{.5,-.26},{1.4,-.26}};
+  SceneHistory continuity;
+  LaneFrame axis;
+  axis.pose_ok = true;
+  for (int i=0;i<=30;++i) axis.center.push_back({.45+i*.05,0});
+  auto feed = [&](LaneFrame frame, int n) {
+    LocalScene result;
+    for (int i=0;i<3;++i) {
+      frame.stamp=1+.05*(n+i);
+      result=continuity.update(&frame,nullptr,{},0,frame.stamp,cfg);
+    }
+    return result;
+  };
+  feed(axis,0);
+  auto shifted = axis;
+  for (auto& pt:shifted.center) pt.y+=.25;
+  auto reject = feed(shifted,3);
+  check(reject.held && std::abs(project_road(reject.frame.center,{}).lateral)<1e-6,
+        "three_frames_cannot_move_stationary_axle");
+  for (auto& pt:shifted.center) pt.y=cfg.lane_width;
+  check(feed(shifted,6).held,"no_unobserved_lane_index_switch");
+  auto rotated=axis;
+  for (auto& pt:rotated.center) pt.y=.8*pt.x;
+  check(!feed(rotated,9).stable,"three_frames_cannot_rotate_stationary_axle");
+  auto bend=axis;
+  for (auto& pt:bend.center) pt.y=.8*std::max(0.,pt.x-1.);
+  auto accepted=feed(bend,12);
+  check(accepted.stable && accepted.frame.center.back().y>.6,"allow_new_forward_bend");
   SceneHistory history;
   auto scene = history.update(&f,nullptr,{},0,1.,cfg);
   check(!scene.ok && scene.frame.edges.size()==2,"edges_survive_missing_guidance");

@@ -433,9 +433,9 @@ if [ "$TESTPLAN" != none ] || [ ${#TOOLSEL[@]} -gt 0 ]; then
     # ccache 사용 여부만 바뀜 (재컴파일 없음). 재구성이 안 되는 검사 빌드(폴더 이동 등)는 새로 구성 (주행 설치본과 무관한 시험 전용 폴더)
     cmake "${LAUNCH[@]}" "$CB" >/dev/null 2>&1 || { warn "코어 검사 빌드 재구성 실패 -> 새로 구성: $CB"; rm -rf "$CB"; }
   fi
-  if [ ! -f "$CB/CMakeCache.txt" ]; then
-    cmake -S "$WS/src/tt02_core" -B "$CB" -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=ON "${LAUNCH[@]}" >/dev/null || fail "코어 cmake 실패"
-  fi
+  # make는 시작할 때 읽은 대상 목록을 사용한다. CONFIGURE_DEPENDS가 빌드 도중
+  # Makefile을 갱신해도 새 시험은 그 호출에서 누락될 수 있어 먼저 재구성한다.
+  cmake -S "$WS/src/tt02_core" -B "$CB" -DCMAKE_BUILD_TYPE=Release -DTT02_CORE_TESTS=ON "${LAUNCH[@]}" || fail "코어 cmake 실패"
   # 필요한 시험·도구 대상만 빌드 (분석 도구 tool_* 는 바뀐 경우만). 라이브러리는 의존성으로 함께 빌드
   cmake --build "$CB" -j"$JOBS" --target "${TESTSEL[@]}" "${TOOLSEL[@]}" || fail "코어 빌드 실패"
   if [ ${#TESTSEL[@]} -gt 0 ]; then

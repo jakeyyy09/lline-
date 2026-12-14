@@ -2,6 +2,14 @@
 
 namespace tt02 {
 namespace {
+// Same near-field chord for native and repaired guides. Never include the
+// reconstructed outgoing arm in an incoming direction measurement.
+Vec2 incoming(const Polyline& ctr) {
+  for (size_t j=1; j<ctr.size(); ++j)
+    if (norm(ctr[j]-ctr.front()) >= .50) return ctr[j]-ctr.front();
+  return ctr.size()>1 ? ctr.back()-ctr.front() : Vec2{};
+}
+
 // 인식 프레임 -> 현재 차량좌표 도로 모델 (최신 관측 1프레임, 장거리 world 지도 사용 안 함)
 RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width) {
   RoadFrame r;
@@ -10,14 +18,8 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
   if (ctr.size() < 2) return r;
   // 중심선을 차량 뒤 0.4 m 까지 접선 연장. (R4.0d) 방향은 시작점에서 .5 m 이상 떨어진 첫 점 기준 [가정]
   //   (첫 4점 기준은 근거리 평활 굴곡을 따라 차량 방위·횡위치를 크게 왜곡: 044452 -0.55 rad vs 전방 +0.13 rad)
-  size_t jb = ctr.size() - 1;
-  for (size_t j = 1; j < ctr.size(); ++j)
-    if (norm(ctr[j] - ctr[0]) >= .50) {
-      jb = j;
-      break;
-    }
-  Vec2 a = ctr[0], b = ctr[jb];
-  Vec2 t = norm(f.approach)>1e-6 ? f.approach : b-a;
+  Vec2 a = ctr.front();
+  Vec2 t = norm(f.approach)>1e-6 ? f.approach : incoming(ctr);
   double L = norm(t);
   if (L > 1e-6) {
     t = t * (1 / L);
@@ -118,8 +120,12 @@ void LocalScene::repair_guide(LaneFrame& f, double width) {
       if (length(repaired) > length(f.center)) {
         // Preserve the R4.0d 0.5 m chord when the incoming arm supports it.
         const bool long_arm = f.center.size() > 1 && norm(f.center.back()-f.center.front()) >= .50;
+        if (!long_arm) {
+          f.approach = incoming(smooth_path(f.center));
+          // No pre-repair guide: use the measured incoming paint only.
+          if (norm(f.approach)<1e-6) f.approach = side[6]-side.front();
+        }
         f.center = std::move(repaired);
-        if (!long_arm) f.approach = side[6]-side.front();
       }
     }
   }
@@ -258,8 +264,54 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
                    coherent(road_from_lane(*pending_,pose,cfg.lane_width),scene.frame);
     consistent_ = follows ? std::min(3, consistent_+1) : 1;
     pending_ = *lane;
-    if (consistent_ >= 3 || (accepted_ && now-accepted_->stamp <= .40 &&
-        coherent(road_from_lane(*accepted_,pose,cfg.lane_width),scene.frame))) accepted_ = *lane;
+    bool accept = consistent_ >= 3;
+    if (accepted_ && std::abs(odo-accepted_->odo) <= cfg.road_max_m) {
+      // Compare at the same rear axle in the current pose, not the two
+      // camera origins. A new forward bend need not match the old preview.
+      const auto old = road_from_lane(*accepted_,pose,cfg.lane_width);
+      const auto a = project_road(old.center,{});
+      const double travel = std::abs(odo-accepted_->odo);
+      const double turn = travel * std::max(std::abs(kKMin),std::abs(kKMax));
+      auto compatible = [&](const RoadFrame& frame) {
+        const auto b = project_road(frame.center,{});
+        // A lane-index change needs a matching physical edge. A whole
+        // lane jump on a single lane cannot be hidden by wrapping.
+        const double delta = a.lateral-b.lateral;
+        const bool same_edge = (old.edge_left==1 && frame.edge_left==1 &&
+              std::abs(old.d_left-frame.d_left-delta)<=.12) ||
+              (old.edge_right==1 && frame.edge_right==1 &&
+              std::abs(old.d_right-frame.d_right-delta)<=.12);
+        const double shift = std::abs(same_edge ? std::remainder(delta,cfg.lane_width) : delta);
+        // If the observed curve itself spans the axle there is no blind
+        // lateral extension. A frame change still needs coherence above.
+        return std::abs(wrap(a.heading-b.heading)) <= .20+turn &&
+               (shift <= .12+travel || lane->center.front().x <= 0);
+      };
+      if (!compatible(scene.frame)) {
+        // Only the extrapolated part is uncertain. Connect fresh, confirmed
+        // forward geometry to the previous axle projection in the same pose.
+        if (lane->center.front().x > 0) {
+          const Vec2 anchor{a.lateral*std::sin(a.heading),-a.lateral*std::cos(a.heading)};
+          LaneFrame joined = *lane;
+          joined.approach = smooth_path(lane->center).front()-lane->pose.to_local(pose.to_world(anchor));
+          // Keep the incoming direction independent of the next arm.
+          const double angle = a.heading + pose.yaw - lane->pose.yaw;
+          const double delta = wrap(std::atan2(joined.approach.y,joined.approach.x)-angle);
+          const double h = angle + clip(delta,-turn,turn);
+          joined.approach = {std::cos(h),std::sin(h)};
+          auto candidate = build(&joined);
+          if (candidate.ok && compatible(candidate.frame) &&
+              (accept || (now-accepted_->stamp <= .40 && coherent(old,candidate.frame)))) {
+            accepted_ = std::move(joined);
+            scene = std::move(candidate);
+          }
+        }
+        accept = false;
+      } else if (now-accepted_->stamp <= .40 && coherent(old,scene.frame)) {
+        accept = true;
+      }
+    }
+    if (accept) accepted_ = *lane;
   }
   if (accepted_) {
     const bool mismatch = !scene.ok || lane->stamp != accepted_->stamp;

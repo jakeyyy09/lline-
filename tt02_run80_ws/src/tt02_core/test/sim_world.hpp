@@ -96,7 +96,7 @@ struct Options {
   bool lane_colors = false;                              // 차로 경계 색(노랑/흰 점선) 보고 (false: 미상 -1, 기존 시험 조건)
   double hide_dash_s1 = -1;                              // 이 station 전까지 흰 점선 관측 없음 (장애물 구간 입구: 점선 미관측)
   double coast_brake = .9, coast_neutral = .5;
-  double t_max = 40, s_end = 1e9; bool verbose = false; double y0 = 0; bool cone_cam = true;   // false: 카메라 cone 검출 누락
+  double t_max = 40, s_end = 1e9; bool verbose = false; double y0 = 0, yaw0 = 0; bool cone_cam = true;   // yaw0: (R3.1j) 초기 방위 편차 [rad]. cone_cam false: 카메라 cone 검출 누락
   std::vector<Box> boxes; double popup_t = -1; Box popup{};   // 갑자기 나타나는 장애물
 };
 struct Metrics {
@@ -127,7 +127,7 @@ inline bool ray_box(Vec2 o, Vec2 d, const Box& b, double& t) {
 
 inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::function<void(double, const PlanTelemetry&, const ControlTelemetry&, const Pose2&)> hook = nullptr) {
   DriveCore core(cfg); LongPlant car; car.coast = o.coast_neutral; car.brake = o.coast_brake;
-  Pose2 pose{road.c[300].x, road.c[300].y + o.y0, road.h[300]}; double k = 0; SteerModel sm; LidarConfig lc; Footprint fp;
+  Pose2 pose{road.c[300].x, road.c[300].y + o.y0, road.h[300] + o.yaw0}; double k = 0; SteerModel sm; LidarConfig lc; Footprint fp;
   Metrics M; std::vector<Box> boxes = o.boxes; bool popped = false;
   struct Pend { double avail; LaneFrame f; }; std::vector<Pend> lanes; struct PS { double avail; ScanFrame f; }; std::vector<PS> scans;
   struct Hist { double t; Pose2 p; double odo; }; std::vector<Hist> hist;

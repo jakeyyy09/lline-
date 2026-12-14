@@ -58,6 +58,7 @@ struct DriveConfig {
   double lane_width = .52, lane_hold_m = .45, lane_hold_s = 1.2, lane_max_age = .50;
   double path_lat_accel = .09, path_decel = .60, cap_delay = .15, k_rate_max = 2.5;
   double blocked_ahead = 1.6, blocked_half = .20;
+  double corridor_ahead = 2.0;   // (R3.1j) [가정] 카메라 확인 장애물의 차로 통로 막힘 판정 전방 거리 [m] (확인·진입 판단 전용. 감속·정지 판단은 기존 blocked_ahead)
   double obstacle_stop_gap = .15;     // [Run80][가정] 차로 점유물(회피 미확정) 앞 앞범퍼 정지 여유 [m]
   double road_max_age = 1.2, road_max_m = 1.0;   // [가정] 도로 모델(최근 차선 관측) 유효시간 [s]·유효거리 [m]: 모든 미션 공통
   double start_sign_max_age = 1.0;    // [가정] 출발 조건: YOLO 표지판 프레임 최신성 [s]

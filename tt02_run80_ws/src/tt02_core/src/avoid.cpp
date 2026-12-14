@@ -55,7 +55,17 @@ bool CorridorPlanner::verify(const RoadFrame& road, const Polyline& path, const 
 }
 
 AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, double k0, double speed, const std::vector<Vec2>& prev) const {
+  AvoidPlan a = plan_dp(road, pts, k0, speed, prev, 0.);
+  // (R3.1j) 제한적 대체 후보 1개: 최적 DP 경로가 추종 rollout 검증의 충돌로만 탈락하면, DP 점유 검사의 차체 앞·뒤를 alt_lead 만큼 늘려 1회 재탐색
+  //   (장애물 옆 도달 전에 횡이동을 끝내는 경로 -> 횡이동 중 추종 지연이 장애물 모서리에서 생기지 않음). 검증(여유·rollout)은 그대로, 통과 시에만 채택
+  if (a.ok || a.reason != "verify_collision" || !(cfg.alt_lead > 0)) return a;
+  AvoidPlan b = plan_dp(road, pts, k0, speed, prev, cfg.alt_lead);
+  if (!b.ok) return a;
+  b.alt = true; return b;
+}
+AvoidPlan CorridorPlanner::plan_dp(const RoadFrame& road, const Polyline& pts, double k0, double speed, const std::vector<Vec2>& prev, double lead) const {
   AvoidPlan out; const AvoidConfig& c = cfg;
+  const double ffront = fp.front + lead, frear = fp.rear + lead;   // DP 점유 검사용 차체 앞·뒤 (lead: 대체 후보 전용, 검증은 실제 fp)
   if (road.center.size() < 2) { out.reason = "no_road"; return out; }
   std::vector<double> cs(road.center.size(), 0.);
   for (size_t i = 1; i < cs.size(); ++i) cs[i] = cs[i - 1] + norm(road.center[i] - road.center[i - 1]);
@@ -80,8 +90,8 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
     double best = kInf, sec = std::sqrt(1 + m * m);
     for (auto& o : ob) {
       double u = o.s - s;
-      if (u < -fp.rear - c.margin - c.ds * .5 || u > fp.front + c.margin + c.ds * .5) continue;
-      double uc = clip(u, -fp.rear, fp.front);                  // 차체 위 가장 가까운 종위치
+      if (u < -frear - c.margin - c.ds * .5 || u > ffront + c.margin + c.ds * .5) continue;
+      double uc = clip(u, -frear, ffront);                      // 차체 위 가장 가까운 종위치
       double off = std::abs(o.d - (d + m * uc)) / sec - fp.half;   // 차축 기울기 반영 측면 거리
       best = std::min(best, off);
     }
@@ -111,8 +121,9 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
   m0 = std::max(-MS, std::min(MS, m0));
   if (j0 < 0 || j0 >= ND) { out.reason = "vehicle_outside_corridor"; return out; }
   cost[idx(j0, m0)] = 0;
+  std::vector<double> clt(size_t(ND) * NSL);   // (R3.1j) 구간 점유 여유 캐시: (s_i, j2, m2) 만의 함수 (j = j2 - m2) -> 기울기 변화(dm) 반복 재계산 제거 (결과 동일)
   for (int i = 1; i < NS; ++i) {
-    std::fill(next.begin(), next.end(), INF);
+    std::fill(next.begin(), next.end(), INF); std::fill(clt.begin(), clt.end(), kNaN);
     double s = i * c.ds; bool terminal = i >= NS - 2;
     for (int j = 0; j < ND; ++j) for (int m = -MS; m <= MS; ++m) {
       double cur = cost[idx(j, m)]; if (cur >= INF) continue;
@@ -121,7 +132,9 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
         if (terminal && m2 != 0) continue;
         int j2 = j + m2; if (j2 < 0 || j2 >= ND) continue;
         double d = dval(j2), slope = m2 * c.dd / c.ds;
-        double cl = std::min(clearance(s, d, slope), clearance(s - c.ds * .5, .5 * (d + dval(j)), slope));
+        double& clq = clt[idx(j2, m2)];
+        if (std::isnan(clq)) clq = std::min(clearance(s, d, slope), clearance(s - c.ds * .5, .5 * (d + dval(j)), slope));
+        const double cl = clq;
         if (cl < c.margin) continue;
         if (i == NS - 1 && has_goal && road.goal_hard && goal_out(d) > 0) { any_end = true; continue; }
         double st = cur + c.w_lane * lane_cost(d) + c.w_stay * (d - cur_lane) * (d - cur_lane) + c.w_slope * slope * slope + c.w_curv * dm * dm * .05;

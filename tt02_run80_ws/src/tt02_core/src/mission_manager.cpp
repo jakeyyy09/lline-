@@ -162,6 +162,13 @@ void MissionManager::reset() {
   apply_start_state();
 }
 
+bool lane_corridor_hit(const PlanContext& c, const Polyline& pts, const DriveConfig& cfg) {
+  if (pts.empty() || !c.road || !c.road->ok || c.road->frame.center.size() < 2) return false;
+  // 코너 원호 추종 중: 도로 모델(차로 중심)이 실제 경로와 불일치할 수 있음 (R3.1b 원칙) -> 차로 통로 판정 생략, 기본 경로 판정만
+  //   (실차 234411 재생: 코너 출구 원호 중 487.83 s 프레임(방위 +23°, 다음 프레임 -25°)에서 가려진 오른쪽 상자를 모른 채 오른쪽 경로 승인)
+  if (c.active && c.active->source == PathSource::Arc) return false;
+  return CorridorPlanner::lane_blocked(c.road->frame, pts, c.road->lane_d, cfg.corridor_ahead, cfg.blocked_half);
+}
 void MissionManager::sense_obstacles(const PlanContext& c) {
   board_.obstacle_scene = false; board_.obstacle_matched = 0; board_.obstacle_blocking = false; board_.obstacle_pts.clear();
   if (!c.new_signs) return;
@@ -178,8 +185,13 @@ void MissionManager::sense_obstacles(const PlanContext& c) {
   // (R3.1d A안) 장애물 확인 = 막힘을 만든 군집이 카메라 obstacle 과 매칭될 때. 매칭 군집 점만으로 기존 막힘 판정 함수를 같은 기준으로 다시 적용
   //   (다른 위치의 매칭 군집 - 예: 옆을 지나는 상자 - 이 표지판 기둥 등 비매칭 막힘을 장애물로 확정하지 않음. 실차 run80_20261212_003813)
   // (R3.1h) 막힘 = 기본 경로(현재 확정 경로) 실제 추종 자세의 차체 영역 검사 (차로 중심 ±blocked_half·원호 경로 별도 판정 통합)
-  if (om.matched > 0 && board_.base_poses.size() > 1)
-    board_.obstacle_blocking = SafetySupervisor::free_distance(board_.base_poses, om.points, c_.fp, c_.avoid.margin, nullptr) < board_.base_len - 1e-6;
+  // (R3.1j) + 차로 통로 막힘: 같은 매칭 군집 점이 자차 차로 중심 ±blocked_half, corridor_ahead(2.0 m) 안에 있음 (LocalRoad.blocked 와 같은 함수). 코너 원호 중 생략
+  //   기본 경로 rollout 만으로 판정하면 곡선 탈출·방위 편차 중 기본 경로가 늦게 막혀 확인·진입이 늦어짐 (실차 234411: 카메라 검출 487.1 s,
+  //   차로 통로 막힘 487.83 s(1.37 m), 기본 경로 막힘 488.22 s(0.92 m) -> 회피 공간 부족)
+  if (om.matched > 0) {
+    const bool base = board_.base_poses.size() > 1 && SafetySupervisor::free_distance(board_.base_poses, om.points, c_.fp, c_.avoid.margin, nullptr) < board_.base_len - 1e-6;
+    board_.obstacle_blocking = base || lane_corridor_hit(c, om.points, c_);
+  }
 }
 double path_poses(const Polyline& local, double k, double speed, double horizon, std::vector<Pose2>& out) {
   // (R3.1h) 경로의 실제 추종 법칙 rollout 자세 (CorridorPlanner::verify 와 같은 rollout, horizon 까지). 실패 시 빈 자세, 0

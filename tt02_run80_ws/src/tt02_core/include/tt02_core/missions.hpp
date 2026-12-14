@@ -48,6 +48,8 @@ class LaneFollowMission : public PathMission {   // 기본 주행: 차선 기준
 
 // (R3.1h) 경로 실제 추종 rollout 자세 (horizon 까지) -> 길이 [m]. 기본 경로 판단·복귀 후보 판단 공용 (같은 검사 구간)
 double path_poses(const Polyline& local, double k, double speed, double horizon, std::vector<Pose2>& out);
+// (R3.1j) 점(차량좌표)이 자차 차로 통로(차로 중심 ±blocked_half, corridor_ahead 안)를 막음. 장애물 확인·진입 판단 공용. 코너 원호 추종 중 false
+bool lane_corridor_hit(const PlanContext& c, const Polyline& pts, const DriveConfig& cfg);
 class ObstacleMission : public PathMission {   // (R3.1h) 공통 계획 모드: 기본 경로 불안전(카메라 확인 장애물) 또는 목표 차로 부적합 -> CorridorPlanner(목표 + 공통 제약)
  public:
   explicit ObstacleMission(const DriveConfig& c);
@@ -80,7 +82,7 @@ class ObstacleMission : public PathMission {   // (R3.1h) 공통 계획 모드: 
   bool goal_ = false;                         // 목표 차로 변경으로 진입 (기록용 모드·사유)
   mutable int entry_ = 0;                     // 진입 근거: 1 카메라 확인 장애물, 2 목표 차로
   std::string hand_;                          // 인계 판단 기록
-  mutable double probe_t_ = kNaN; mutable std::string probe_reason_;
+  mutable double probe_t_ = kNaN; mutable std::string probe_reason_; mutable bool probe_obs_ = false;   // probe_obs_: 카메라 확인 장애물 근거의 시도
 };
 
 class ConeMission : public PathMission {   // 라바콘 통로 (카메라 승인 + LiDAR 추적, 두 콘 줄 = 주행 경계)

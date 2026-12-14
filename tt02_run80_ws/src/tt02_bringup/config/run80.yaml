@@ -109,6 +109,7 @@ tt02_drive:
     v_branch: 0.25
     v_creep: 0.12
     v_block: 0.25
+    block_hold_m: 0.80           # [가정] R3.1j 확인 장애물 + 회피 계획 불가 시 접근 중단 자유거리 [m]
     slow_ratio: 0.5
     slow_ramp_s: 0.3
     slow_cooldown_m: 1.0

@@ -20,6 +20,20 @@ static void noise_lane(Options& o) { o.lane_noise = .02; o.lane_noise_h = .02; o
 static void noise_pose(Options& o) { o.yaw_drift = .02; o.k_scale_err = .05; o.odo_scale = 1.03; }
 static void noise_all(Options& o) { noise_lane(o); noise_pose(o); o.scan_stamp_err = .03; }
 static int fails = 0;
+// (R3.1j) 234411 배치 근사: F = 중앙 상자 앞면 x (자차 시작 x=0). Box{cx, cy, 깊이 lx, 폭 ly}
+static std::vector<Box> layout234411(double F) {
+  return {{F - .59 + .15, -.51, .30, .30},   // 오른쪽 차로 근접 상자 (앞면 s .66 / d -.36~-.65 실측)
+          {F + .125, .035, .25, .30},        // 중앙 상자 (앞면 s 1.25 / d -.11~.18 실측)
+          {F + .61 + .125, .69, .25, .30},   // 왼쪽 차로 상자 (앞면 s 1.86 / d .54~ 실측)
+          {F + .61 + .125, -.47, .25, .30}}; // 오른쪽 차로 상자 (앞면 s 1.86 / d -.32~-.56 실측)
+}
+// (R3.1j) 같은 배치를 우 90° 코너(k -.8) 출구 뒤 직선(진행 방향 -y)에 둠: Fs = 중앙 상자 앞면 station. 상자 축 정렬 (폭 -> x, 깊이 -> y)
+static std::vector<Box> layout234411_corner(const Road& r, double Fs) {
+  std::vector<Box> out;
+  for (auto [ds, d, dep, w] : std::vector<std::array<double, 4>>{{-.59 + .15, -.51, .30, .30}, {.125, .035, .25, .30}, {.61 + .125, .69, .25, .30}, {.61 + .125, -.47, .25, .30}}) {
+    Vec2 q = r.at(Fs + ds, d); out.push_back({q.x, q.y, w, dep}); }
+  return out;
+}
 
 int main(int argc, char** argv) {
   std::vector<Scenario> sc = {
@@ -57,6 +71,20 @@ int main(int argc, char** argv) {
     {"blind_beside_target", {{3.0, 0., .15, .15}}, false, 6.0, 0, 1, [](Options& o) { o.obstacle_cam_x1 = 1.5; o.scan_blind_t = 8.0; }},
     {"scan_drop_beside_target", {{3.0, 0., .15, .15}}, false, 6.0, 0, 1, [](Options& o) { o.obstacle_cam_x1 = 1.5; o.scan_drop = true; o.scan_drop_t = 8.0; }},
     {"popup_on_kept_path", {{3.0, 0., .15, .15}}, true, 6.0, 0, 99, [](Options& o) { o.popup_t = 6.0; o.popup = {4.0, -.52, .15, .15}; }},
+    // ---- R3.1j 추가: 실차 run80_20261214_234411 첫 장애물 배치 근사 [LiDAR 면 위치 실측, 상자 깊이 .25·폭 .30 가정] ----
+    //      횡단보도 정지(정지 출발) 후 3.45 m 앞 중앙 상자 앞면. 오른쪽 차로 상자(앞면 -.59), 왼쪽·오른쪽 차로 상자(앞면 +.61).
+    //      통과 통로 = 중앙 상자 왼쪽(d .19) ~ 왼쪽 상자 오른쪽(d .54) 약 .35 m. 통과 확인 = 중앙 상자 옆(앞면 +.125)에서 d .27~.45 (왼쪽 통과).
+//      초기 횡위치·방위(곡선 탈출 상태 모사) 변형. 정지 출발 -> 실제 주행 속도·조향 상태로 폐루프
+    {"run234411_like", layout234411(3.45), true, 8.5, 0, 1, nullptr, {}, {}, {3 + 3.45 + .125, .27, .45}},
+    {"run234411_yaw_left", layout234411(3.45), true, 8.5, -.30, 1, [](Options& o) { o.yaw0 = .30; }, {}, {}, {3 + 3.45 + .125, .27, .45}},
+    {"run234411_yaw_right", layout234411(3.45), true, 8.5, .10, 1, [](Options& o) { o.yaw0 = -.20; }, {}, {}, {3 + 3.45 + .125, .27, .45}},
+    {"run234411_noisy", layout234411(3.45), true, 8.5, -.30, 1, [](Options& o) { noise_all(o); o.yaw0 = .30; }, {}, {}, {3 + 3.45 + .125, .27, .45}},
+    // 출발 직후 근접 (중앙 상자 앞면 2.2 m, 실차 기록의 0.5 m/s 진행 중 확인 위치보다 짧은 준비 거리)
+    // 실차와 같은 진입: 횡단보도 정지 출발 -> .6 m 뒤 우 90° 코너(k -.8) -> 코너 끝 1.2 / 1.6 m 뒤 중앙 상자 앞면 (실차 1.2 m, 조향 -0.8 유지 상태로 접근)
+    //   1.2 m: 통과 불가(알려진 한계) -> 무충돌 정지 기대. 코너 출구 우조향에서 왼쪽 통로까지 횡이동 거리 부족 (R3.1i 도 정지)
+    {"run234411_corner_1.2", {}, false, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {6, 0}}, {}, {3.6 + 1.963 + 1.2 + .125, .27, .45}},
+    {"run234411_corner_1.6", {}, true, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {6, 0}}, {}, {3.6 + 1.963 + 1.6 + .125, .27, .45}},
+    {"run234411_short", layout234411(2.2), true, 7.5, -.15, 1, [](Options& o) { o.yaw0 = .25; }, {}, {}, {3 + 2.2 + .125, .27, .45}},
   };
   const char* only = argc > 1 ? argv[1] : nullptr;
   for (auto& s : sc) {
@@ -64,6 +92,7 @@ int main(int argc, char** argv) {
     Road r; if (s.segs.empty()) r.build({{s.x_end + 8, 0}}); else r.build(s.segs);
     Options o; o.verbose = only != nullptr; o.boxes = s.boxes; o.y0 = s.y0; o.s_end = s.x_end + 3; o.t_max = 45; o.lane_colors = true;
     for (auto [st, d] : s.sd) { Vec2 q = r.at(st, d); o.boxes.push_back({q.x, q.y, .15, .15}); }
+    if (!std::strncmp(s.name, "run234411_corner", 16)) { const double Fs = s.pass.s - .125; o.boxes = layout234411_corner(r, Fs); o.s_end = Fs + 3.0; }
     if (s.setup) s.setup(o);
     int entries = 0; double pass_lat = kNaN; std::string prev_mode;
     DriveConfig cfg; cfg.mission.v_cruise = .5;

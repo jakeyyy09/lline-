@@ -255,14 +255,16 @@ bool ObstacleMission::confirmed(const PlanContext& c) const {
   return c.t >= block_t_ && std::isfinite(obs_odo_) && c.odo - obs_odo_ <= m.obstacle_mem_m && c.t - obs_t_ <= m.obstacle_mem_s;
 }
 bool ObstacleMission::trigger(const PlanContext& c, const MissionBoard& b) const {
-  entry_ = 0; probe_t_ = kNaN;
+  entry_ = 0; probe_t_ = kNaN; probe_obs_ = false;
   if (b.cone_corridor || c.t < block_t_ || !c.road || !c.road->ok || c.road->frame.center.size() < 2) return false;
-  const bool obstacle = confirmed(c) && base_hit(b, to_local(c.pose, target_w_));   // A안: 카메라 확인 대상이 기본 경로를 막음
+  // A안: 카메라 확인 대상이 기본 경로 또는 (R3.1j) 자차 차로 통로를 막음 (같은 확인 대상 점만)
+  const Polyline tgt = to_local(c.pose, target_w_);
+  const bool obstacle = confirmed(c) && (base_hit(b, tgt) || lane_corridor_hit(c, tgt, c_));
   const bool goal = side_ != 0 && wrong_lane(*c.road, side_);                        // 목표 차로 변경: 카메라 무관
   if (!obstacle && !goal) return false;
   // 진입 = 지금 공통 계획기로 경로가 있을 때만 (코너 도중 도로 모델 불일치 등 계획 불가: 기본 경로 유지 + 감속, R3.1b 원호 규칙을 모든 경로로 일반화)
   AvoidPlan ap = gen_.planner.plan(goal_road(c), cons(c), c.k, std::max(c.speed, .2), {});
-  probe_t_ = c.t; probe_reason_ = ap.reason;
+  probe_t_ = c.t; probe_reason_ = ap.reason; probe_obs_ = obstacle;
   if (!ap.ok) return false;
   entry_ = obstacle ? 1 : 2;
   return true;
@@ -287,7 +289,9 @@ void ObstacleMission::advise_idle(const PlanContext& c, const MissionBoard& b, M
   if (b.tel) { b.tel->path_blocked = hit; b.tel->path_block_s = free; }
   if (!hit) return;
   const bool tried = probe_t_ == c.t;
-  cap(p, c_.mission.v_block, tried ? "blocked_no_plan" : "lane_blocked_unconfirmed");
+  // (R3.1j) 확인 장애물 + 계획 불가: 자유거리 block_hold_m 이하에서 접근 중단 (정지 상태에서 매 주기 재계획). 계속 접근하면 회피 공간을 잃음
+  if (tried && probe_obs_ && free <= c_.mission.block_hold_m) cap(p, 0, "blocked_no_plan_hold");
+  else cap(p, c_.mission.v_block, tried ? "blocked_no_plan" : "lane_blocked_unconfirmed");
   if (tried && b.tel) b.tel->avoid_reason = "probe:" + probe_reason_;
 }
 std::optional<ActivePath> ObstacleMission::propose(const PlanContext& c, const MissionPlan&, PlanTelemetry& tel) {

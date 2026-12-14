@@ -73,7 +73,7 @@ class DriveNode : public rclcpp::Node {
     c.fp.front = d("front_m", c.fp.front); c.fp.rear = d("rear_m", c.fp.rear); c.fp.half = d("half_width", c.fp.half);
     m.start_state = declare_parameter<std::string>("start_state", "WAIT_START");
     m.v_cruise = d("v_cruise", m.v_cruise); m.v_obstacle = d("v_obstacle", m.v_obstacle); m.v_cone = d("v_cone", m.v_cone); m.v_branch = d("v_branch", m.v_branch);
-    m.v_creep = d("v_creep", m.v_creep); m.v_block = d("v_block", m.v_block); m.slow_ratio = d("slow_ratio", m.slow_ratio); m.slow_ramp_s = d("slow_ramp_s", m.slow_ramp_s);
+    m.v_creep = d("v_creep", m.v_creep); m.v_block = d("v_block", m.v_block); m.block_hold_m = d("block_hold_m", m.block_hold_m); m.slow_ratio = d("slow_ratio", m.slow_ratio); m.slow_ramp_s = d("slow_ramp_s", m.slow_ramp_s);
     m.slow_cooldown_m = d("slow_cooldown_m", m.slow_cooldown_m); m.min_conf = d("min_conf", m.min_conf);
     m.confirm_frames = declare_parameter<int>("confirm_frames", m.confirm_frames); m.confirm_window = declare_parameter<int>("confirm_window", m.confirm_window);
     m.cue_trigger_x = d("cue_trigger_x", m.cue_trigger_x); m.crosswalk_trigger_x = d("crosswalk_trigger_x", m.crosswalk_trigger_x); m.slow_ground_trigger_x = d("slow_ground_trigger_x", m.slow_ground_trigger_x);

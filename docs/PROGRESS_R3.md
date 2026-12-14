@@ -133,3 +133,12 @@
   handover_·exit_odo_·exit_w_·LaneFollow Branch 출처 유지 규칙 삭제. sim_world 섬 도로 차선 색·단일선 중심선 결함 수정
 - 결과: docs/results/R3_1i_merge_handover.txt. ctest 10/10, test_branch 50 PASS (합류 9 신규). 220116 재생 경로 유실 없음. 실차·Jetson 미검증
 
+
+## R3.1j 장애물 회피 계획: 좁은 엇갈림 배치 대응 (R3.1i 기반, 실차 234411)
+
+- 사용자 지시: DP 기울기 .5→.8·곡률 단계 2→3 (실제 조향 한계·변화율·rollout 검증 유지), 차로 통로 막힘 조기 계획 + 카메라 확인의 기존 경로 종속 확인(같은 군집 원칙 유지),
+  계획 실패 시 계속 접근 문제, 최적 경로 검증 탈락 시 제한적 대체 후보, 실제 속도·초기 방위·조향 상태 폐루프 검증, 여유 .05·충돌 검사·A/B 제약 유지, 합류·코너 무변경
+- 변경: AvoidConfig max_slope .8·max_dslope_cells 3·alt_lead .15(대체 후보 1회), DP 점유 여유 캐시(결과 동일, 계산량 복원), 장애물 확인·진입 = 기본 경로 또는 차로 통로
+  (corridor_ahead 2.0, 코너 원호 중 제외), 확인 장애물 계획 불가 시 block_hold_m .8 에서 정지·재계획. sim_world 초기 방위(yaw0), test_obstacle 234411 근사 7종
+- 결과: docs/results/R3_1j_obstacle_planning.txt. ctest 10/10, test_obstacle 30 PASS (234411 근사 6 통과 + 코너 출구 1.2 m 무충돌 정지 = 알려진 한계).
+  R3.1i 는 234411 근사 7종 모두 0.17 m 정지. 실차 234411 재생: 실제 조향(k −0.86) 상태에서 계획 불가 지속 → 0.78 m 접근 중단 (통과 불가). 실차·Jetson 미검증

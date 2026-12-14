@@ -1,6 +1,6 @@
 // 사용: g++ -std=c++17 -O2 -I<ws>/src/tt02_core/include -I/usr/include/opencv4 plan_probe.cpp libtt02_core.a -lopencv_core -lopencv_imgproc -lpthread -o plan_probe
 //       ./plan_probe <log80 폴더> <ROS 시각> [가상 횡이동 m] [가상 방향 deg] [가상 종이동 m]  (정지 시점 기록용: 촬영·스캔·현재 자세 동일 가정)
-//       환경변수 LX = lidar_x 대조용 (기본 .17). 출력 MIN = 검증 rollout 차체와 가장 가까운 점·이격(여유 0 기준)
+//       환경변수 LX = lidar_x 대조용 (기본 .17), K0·V0 = 계획 시점 곡률·속도 (기본 0, .2: 정지 가정). 출력 MIN = 검증 rollout 차체와 가장 가까운 점·이격(여유 0 기준)
 // 실차 기록 1시점 재현: lane.csv 1행 + scan.csv 1행 -> LocalRoad + CorridorPlanner (정지 상태 가정: 촬영·스캔·현재 자세 동일)
 #include <cstdio>
 #include <cstdlib>
@@ -43,11 +43,12 @@ int main(int argc, char** argv) {
   std::printf(" veh d0=%.3f head=%.1fdeg lane_d=%.2f blocked=%d\n", pv.lateral, -pv.heading * 180 / kPi, road.lane_d, road.blocked);
   for (auto& p : pts) { Projection q = project(road.frame.center, p); double s = q.station - pv.station; if (s > 0 && s < 3 && std::abs(q.lateral) < 1.0) std::printf("  ob s=%.2f d=%.2f\n", s, q.lateral); }
   CorridorPlanner pl_; pl_.cfg = c.avoid; pl_.fp = fp;
-  AvoidPlan ap = pl_.plan(road.frame, pts, 0, .2, {});
+  const double K0 = getenv("K0") ? atof(getenv("K0")) : 0, V0 = getenv("V0") ? atof(getenv("V0")) : .2;   // 계획 시점 실제 곡률·속도 (motion.csv applied_k, speed)
+  AvoidPlan ap = pl_.plan(road.frame, pts, K0, V0, {});
   std::printf("PLAN ok=%d reason=%s cost=%.2f min_clear=%.3f\n", ap.ok, ap.reason.c_str(), ap.cost, ap.min_clear);
   { // 검증 rollout 재현: 최소 이격 점·자세
     Reference ref; ref.build(ap.path); std::vector<Pose2> poses;
-    rollout(ref, nullptr, Pose2{}, 0, .2, std::min(length(ap.path) - pl_.cfg.tail * .5, ref.end() - .05), pl_.sm, poses);
+    rollout(ref, nullptr, Pose2{}, K0, std::max(.15, V0), std::min(length(ap.path) - pl_.cfg.tail * .5, ref.end() - .05), pl_.sm, poses);
     double best = 1e9; Vec2 bp{0,0}; for (auto& q : pts) { double cl = 1e9; SafetySupervisor::free_distance(poses, Polyline{q}, fp, 0., &cl); if (cl < best) { best = cl; bp = q; } }
     Projection qb = project(road.frame.center, bp);
     std::printf("MIN clear(margin0)=%.3f at pt x=%.2f y=%.2f (s=%.2f d=%.2f)\n", best, bp.x, bp.y, qb.station - pv.station, qb.lateral);

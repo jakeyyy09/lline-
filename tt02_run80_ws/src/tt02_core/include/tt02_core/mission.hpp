@@ -43,6 +43,8 @@ struct MissionConfig {
   double obstacle_match_conf = .30, obstacle_link = .06;   // 카메라-LiDAR 매칭 obstacle 최소 신뢰도, 스캔 군집 연결 거리 [m] (Run78A fusion40)
   double cone_trigger_x = 1.2, cone_trigger_y = .7, cone_search_max_m = 3.0, cone_retry_m = 1.0, cone_stuck_s = 3.0;
   double obstacle_min_conf = .3, obstacle_mem_s = 2.0, obstacle_mem_m = 3.0, obstacle_retry_s = 1.0;
+  double block_hold_m = .80;       // (R3.1j) [가정] 카메라 확인 장애물에 막혔는데 회피 계획 불가(blocked_no_plan)일 때 기본 경로 자유거리가 이 값 이하면
+                                   //   접근 중단(정지)·매 주기 재계획 (계속 접근해 회피 공간을 잃지 않음. 234411: 0.17 m 까지 접근 후 계획 불가 고착)
   double parking_trigger_x = .6, parking_front_stop_m = .12;
   std::vector<std::array<double, 3>> parking_steps;   // steer_us, speed, distance
   std::string start_state = "WAIT_START";

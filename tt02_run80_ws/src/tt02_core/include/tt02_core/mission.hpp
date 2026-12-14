@@ -36,7 +36,7 @@ struct MissionConfig {
   double emergency_margin_m = .08;
   // path missions
   int fork_confirm = 2; double branch_cooldown_m = 3.0; bool branch_a_left = true;   // 기본 방향 없음 (A/B 표지판으로만 결정)
-  double v_branch_search = .15;    // [가정] V 확인·방향 미확인 시 접근 속도 [m/s]
+  double v_branch_search = .25;    // [가정] V 확인·방향 미확인 시 접근 속도 [m/s] (R4.0c .15 -> .25, 꼭짓점 앞 정지 원칙 유지)
   double branch_stop_gap = .60;    // [가정] 방향 미확인 시 앞범퍼 ~ V 꼭짓점 정지 여유 [m]: 정지 후 양쪽 차로 모두 진입 가능한 거리 (합성 시험 기준)
   double branch_veto_s = .65, branch_veto_m = .35;   // V 거부(장애물 장면·매칭) 유지 시간 [s]·거리 [m] (Run78A guard74)
   double branch_ab_window_m = .5, branch_ab_ratio = 2.0, branch_ab_min = 2.0;   // (R3.1h) [가정] A/B 판정 거리 창 [m], 우세 비율, 최소 신뢰도 합 (051441 실측 순서 기준)

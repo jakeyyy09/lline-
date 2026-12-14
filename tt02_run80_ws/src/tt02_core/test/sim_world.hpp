@@ -48,8 +48,10 @@ struct Road {
   double isl_end() const { return isl_s0 + isl_div + isl_par + isl_conv; }
   // (R3.1e) 깔때기 합류 (실차 run80_20261212_023723 형상 [가정 치수]): fun_L > 0 이면 섬 합류부(isl_div+isl_par 이후)부터
   //   외곽 노란선 ±edge 가 fun_L 동안 ±.26 으로 좁아지고 이후 1차로(경계 ±.26 노랑, 흰 점선 없음)
+  double flare = -1, flare_length = .65;  // photo-inspired, assumed metres
   double fun_L = 0;
   double edge_at(double st) const {
+    if (flare>=0) return .26+(edge-.26)*clip((st-flare)/flare_length,0.,1.);
     if (!island() || fun_L <= 0) return edge;
     auto ss = [](double u) { u = clip(u, 0., 1.); return u * u * (3 - 2 * u); };
     return edge - (edge - .26) * ss((st - isl_s0 - isl_div - isl_par) / fun_L);
@@ -57,6 +59,7 @@ struct Road {
   bool funnel_after(double st) const { return island() && fun_L > 0 && st >= isl_s0 + isl_div + isl_par + fun_L && isl(st) <= 0; }
   std::vector<double> lanes_at(double st) const {
     if (island() && isl(st) > 0) return {(isl(st) + edge_at(st)) / 2, -(isl(st) + edge_at(st)) / 2};
+    if (flare>=0 && st<flare+flare_length) return {0.};
     if (funnel_after(st)) return {0.};
     return wide(st) ? std::vector<double>{0., .52} : lanes; }
   double br_off(double st) const {
@@ -198,12 +201,25 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
           for (double d : {.78, .26, -.26}) { Polyline l = line(d); bool dash = d == .26;
             if (l.size() >= 8 && !hide) f.observed.push_back({dash ? 'D' : 'Y', l}); }
           if (o.lane_colors) { f.left_yellow = ego + .26 > .5 ? 1 : 0; f.right_yellow = ego - .26 < 0 ? 1 : 0; }
+        } else if (road.flare >= 0) {
+          // Two exterior lines diverge, the road heading stays unchanged.
+          f.center = line(ego);
+          for (int side : {1, -1}) {
+            auto edge = line_f([&](double st) { return side * road.edge_at(st); }, all);
+            auto divider = line_f([&](double) { return side * .26; },
+                                  [&](double st) { return st >= road.flare + road.flare_length; });
+            if (edge.size() >= 8) f.observed.push_back({'Y', edge});
+            if (divider.size() >= 8) f.observed.push_back({'D', divider});
+            const bool dash = pv.station >= road.flare + road.flare_length && std::abs(ego + side * .26) < .50;
+            (side > 0 ? f.left : f.right) = dash ? line(ego + side * .26) : edge;
+            (side > 0 ? f.left_yellow : f.right_yellow) = !dash;
+          }
         } else if (!road.branch()) {
           f.center = line(ego);
           f.left = line(ego + .26); f.right = line(ego - .26);
           for (double d : {.78, .26, -.26, -.78}) { Polyline l = line(d); bool dash = std::abs(d) < .5;
             if (l.size() >= 8 && !hide && !(dash && pv.station < o.hide_dash_s1)) f.observed.push_back({dash ? 'D' : 'Y', l}); }
-        } else {   // 분기 도로: 꼭짓점 전·합류 후 = 넓어진 단일 차로, 두 차로 구간 = 자차가 있는 차로(A/B)
+        } else {  // 분기 도로: 꼭짓점 전·합류 후 = 넓어진 단일 차로, 두 차로 구간 = 자차가 있는 차로(A/B)
           const double off = road.br_off(pv.station), apex = road.apex_s();
           auto vline = [&](double st) { return road.br_off(st) >= .26; };
           auto Ao = [&](double st) { return road.br_off(st) + .26; }; auto Ai = [&](double st) { return road.br_off(st) - .26; };
@@ -223,7 +239,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         }
         f.has_left = f.left.size() >= 8; f.has_right = f.right.size() >= 8;
         if (hide) { f.has_left = false; f.has_right = false; }
-        if (o.lane_colors && !road.branch() && !road.island()) { f.left_yellow = std::abs(ego + .26) > .5 ? 1 : 0; f.right_yellow = std::abs(ego - .26) > .5 ? 1 : 0; }   // 차로 경계 색 (인식기 yellow 판정 모사). (R3.1i) 섬 도로는 위에서 선택한 선의 실제 색 사용 (3차로 공식은 합류 후 1차로 노란 경계를 흰선으로 잘못 보고)
+        if (o.lane_colors && road.flare<0 && !road.branch() && !road.island()) { f.left_yellow = std::abs(ego + .26) > .5 ? 1 : 0; f.right_yellow = std::abs(ego - .26) > .5 ? 1 : 0; }   // 차로 경계 색 (인식기 yellow 판정 모사). (R3.1i) 섬 도로는 위에서 선택한 선의 실제 색 사용 (3차로 공식은 합류 후 1차로 노란 경계를 흰선으로 잘못 보고)
         if (o.lane_noise > 0 || o.lane_noise_h > 0 || o.lane_jitter > 0) {   // 프레임 단위 강체 잡음 (BEV 투영·피치) + 점 잡음
           double dy = o.lane_noise * N01(nrng), dh = o.lane_noise_h * N01(nrng), c = std::cos(dh), sn = std::sin(dh);
           auto tf = [&](Polyline& l) { for (auto& q : l) { double x = q.x - .9, y = q.y; q = {.9 + c * x - sn * y + o.lane_jitter * N01(nrng), sn * x + c * y + dy + o.lane_jitter * N01(nrng)}; } };
@@ -305,8 +321,16 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
       if (std::abs(pr.lateral) + .09 > road.edge_at(pr.station) + .02 || (wi > 0 && std::abs(pr.lateral) - .09 < wi - .02)) M.offroad = true; }
     else if (road.wide(pr.station)) { if (pr.lateral + .09 > .78 + .02 || pr.lateral - .09 < -.26 - .02) M.offroad = true; }
     else if (road.branch()) { double off = road.br_off(pr.station); bd = std::min({std::abs(pr.lateral), std::abs(pr.lateral - off), std::abs(pr.lateral + off)});
-      if (std::abs(pr.lateral) + .09 > off + .26 + .02 || (off >= .26 && std::abs(pr.lateral) - .09 < off - .26 - .02)) M.offroad = true; }   // 바깥 경계 / V 안쪽
-    else if (std::abs(pr.lateral) + .09 > road.edge + .02) M.offroad = true;
+      if (std::abs(pr.lateral) + .09 > off + .26 + .02 || (off >= .26 && std::abs(pr.lateral) - .09 < off - .26 - .02)) M.offroad = true;
+    }  // 바깥 경계 / V 안쪽
+    else if (road.flare >= 0) {
+      for (double x : {-cfg.fp.rear, cfg.fp.front})
+        for (double y : {-cfg.fp.half, cfg.fp.half}) {
+          auto corner = road.proj(pose.to_world({x, y}));
+          if (std::abs(corner.lateral) > road.edge_at(corner.station) + .02) M.offroad = true;
+        }
+    } else if (std::abs(pr.lateral) + .09 > road.edge + .02)
+      M.offroad = true;
     M.lat_err.push_back(bd);
     if (hook) hook(t, pt, ct, pose);
     if (o.verbose && it % 10 == 0) std::printf("t=%.2f s=%.2f d=%.3f v=%.2f k=%.2f %s/%s/%s src=%s cap=%.2f(%s) vt=%.2f(%s) safe=%s %.2f\n", t, pr.station, pr.lateral, car.v, k, pt.path_mode.c_str(), pt.speed_mode.c_str(), pt.stop_mode.c_str(), pt.source, pt.v_cap, pt.cap_source.c_str(), ct.v_target, ct.speed_source, ct.safety_reason.c_str(), ct.v_allow);

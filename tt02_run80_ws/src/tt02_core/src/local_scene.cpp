@@ -15,6 +15,20 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
   RoadFrame r;
   r.lane_width = lane_width;
   Polyline ctr = smooth_path(f.center);  // 인식 점 잡음 제거 (곡률 보존 국부 2차 회귀): 계획 기준선
+  // A missing guide must not erase a continuous physical side. Use a
+  // coarse inward normal only for scoring; the measured curve stays intact.
+  if (ctr.size() < 2 && f.has_left != f.has_right) {
+    const auto& edge = f.has_left ? f.left : f.right;
+    if ((f.has_left ? f.left_yellow : f.right_yellow) == 1 && edge.size() >= 8 && all_finite(edge)) {
+      auto line = smooth_path(edge);
+      for (size_t i = 0; i < line.size(); ++i) {
+        auto t = line[std::min(i + 2, line.size() - 1)] - line[i > 2 ? i - 2 : 0];
+        if (norm(t) < 1e-6) continue;
+        auto q = line[i] + Vec2{-t.y, t.x} * ((f.has_left ? -.5 : .5) * lane_width / norm(t));
+        if (ctr.empty() || dot(q - ctr.back(), t) > 0) ctr.push_back(q);
+      }
+    }
+  }
   if (ctr.size() < 2) return r;
   // 중심선을 차량 뒤 0.4 m 까지 접선 연장. (R4.0d) 방향은 시작점에서 .5 m 이상 떨어진 첫 점 기준 [가정]
   //   (첫 4점 기준은 근거리 평활 굴곡을 따라 차량 방위·횡위치를 크게 왜곡: 044452 -0.55 rad vs 전방 +0.13 rad)
@@ -285,12 +299,12 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
         // If the observed curve itself spans the axle there is no blind
         // lateral extension. A frame change still needs coherence above.
         return std::abs(wrap(a.heading-b.heading)) <= .20+turn &&
-               (shift <= .12+travel || lane->center.front().x <= 0);
+               (shift <= .12+travel || (!lane->center.empty() && lane->center.front().x <= 0));
       };
       if (!compatible(scene.frame)) {
         // Only the extrapolated part is uncertain. Connect fresh, confirmed
         // forward geometry to the previous axle projection in the same pose.
-        if (lane->center.front().x > 0) {
+        if (!lane->center.empty() && lane->center.front().x > 0) {
           const Vec2 anchor{a.lateral*std::sin(a.heading),-a.lateral*std::cos(a.heading)};
           LaneFrame joined = *lane;
           joined.approach = smooth_path(lane->center).front()-lane->pose.to_local(pose.to_world(anchor));
@@ -315,7 +329,7 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
   }
   if (accepted_) {
     const bool mismatch = !scene.ok || lane->stamp != accepted_->stamp;
-    if (mismatch) scene = build(&*accepted_);
+    scene = build(&*accepted_);  // same stamp may have an adjusted approach
     scene.expired = !scene.ok || now-accepted_->stamp > .40;
     scene.held = !scene.expired && (mismatch || now-accepted_->stamp > .30);
     if (scene.expired) {
@@ -350,11 +364,79 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
     if (line.kind != 'Y' || line.xy.size()<2 || !all_finite(line.xy)) continue;
     auto same = [&](const Polyline& p) {
       return p.size()==line.xy.size() && std::equal(p.begin(),p.end(),line.xy.begin(),
-          [](Vec2 a,Vec2 b){ return norm(a-b)<1e-5; });
+          [](Vec2 a,Vec2 b){ return norm(a-b)<.001; });
     };
     if ((lane->has_left && lane->left_yellow==1 && same(lane->left)) ||
         (lane->has_right && lane->right_yellow==1 && same(lane->right))) continue;
     add(to_world(lane->pose,line.xy),lane->stamp,false);
+  }
+  // Select exterior lines by their physical side, independently of the
+  // offset guide. Interior yellow fragments remain exact collision constraints.
+  auto& area = scene.frame.area;
+  area.camera = true;
+  double outer[2] = {-kInf, -kInf};
+  for (const auto& edge : scene.frame.edges) {
+    const auto& xy = edge.xy;
+    if (xy.size() < 4 || xy.back().x - xy.front().x < .25) continue;
+    const double y = xy[std::min<size_t>(3, xy.size() - 1)].y;
+    int side = y < 0;
+    // The labelled side survives an oblique camera view across the lane.
+    for (int j = 0; j < 2; ++j)
+      if (edge.stamp == sides_[j].stamp && !sides_[j].world.empty() &&
+          norm(pose.to_world(xy.front()) - sides_[j].world.front()) < .001)
+        side = j;
+    const double offset = side ? -y : y;
+    if (offset <= outer[side]) continue;
+    outer[side] = offset;
+    auto& dst = side ? area.right : area.left;
+    dst = {smooth_path(xy), edge.remembered ? Evidence::Remembered : Evidence::Observed};
+  }
+  // A disappearing exterior does not erase a visible adjacent lane.
+  // Keep the measured divider geometry, offset only a classified ego dash
+  // by one lane as in the existing adjacent-lane policy. Unknown markings
+  // bound the ego lane itself. Never infer the far side from a flare angle.
+  if (accepted_ && scene.ok) {
+    const auto& f = *accepted_;
+    auto estimate = [&](RoadSide& dst, const Polyline& xy, int color, int sign) {
+      if (!dst.xy.empty() || xy.size() < 2 || !all_finite(xy)) return;
+      // A more distant actual divider bounds the visible strip even if
+      // the ego marking is unclassified. Never add width past this line.
+      const Polyline* support = &xy;
+      double best = 0.;
+      if (color < 0)
+        for (const auto& line : f.observed) {
+          if (line.kind != 'D' || line.xy.size() < 4 || !all_finite(line.xy)) continue;
+          const auto offset = sign * project(xy, line.xy[line.xy.size() / 2]).lateral;
+          if (offset > best && length(line.xy) > .25) {
+            support = &line.xy;
+            best = offset;
+          }
+        }
+      auto guide = smooth_path(to_local(pose, to_world(f.pose, *support)));
+      auto bound = guide;
+      if (color == 0)
+        for (size_t i = 0; i < guide.size(); ++i) {
+          auto t = guide[std::min(i + 2, guide.size() - 1)] - guide[i > 2 ? i - 2 : 0];
+          if (norm(t) < 1e-6) return;
+          bound[i] = guide[i] + Vec2{-t.y, t.x} * (sign * cfg.lane_width / norm(t));
+        }
+      dst = {std::move(bound), Evidence::Inferred};
+    };
+    if (f.has_left) estimate(area.left, f.left, f.left_yellow, 1);
+    if (f.has_right) estimate(area.right, f.right, f.right_yellow, -1);
+  }
+  if (area.left.xy.empty() != area.right.xy.empty()) {
+    // Implicit parallel boundary = signed distance to measured polyline.
+    // Never construct a second folded offset polyline.
+    (area.left.xy.empty() ? area.left : area.right).source = Evidence::Inferred;
+    scene.frame.lanes = {0.};
+    scene.lane_d = 0;
+    if (scene.ok) {
+      scene.block_s = kInf;
+      LatticeSearch::lane_blocked(scene.frame, current, 0, std::max(cfg.blocked_ahead, cfg.corridor_ahead),
+                                  cfg.blocked_half, &scene.block_s);
+      scene.blocked = scene.block_s < cfg.blocked_ahead;
+    }
   }
   scene.scan_fresh = valid;
   if (valid && previous_scan_ && previous_scan_->stamp < scan->stamp &&

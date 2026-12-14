@@ -33,11 +33,11 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
     bool end_bad = false;
     if (std::isfinite(rf.goal)) {  // (R3.1h) 목표 적합성: 경로 끝이 목표 영역 밖이면 재계획 (직전 계획이 도달 불가면
                                    // .20 m 주행마다만 재평가)
-      Projection pe = project_road(rf.center, lp.back());
+      Projection pe = rf.coordinate(lp.back());
       end_bad = std::abs(pe.lateral - rf.goal) > std::max(.03, rf.lane_width / 2 - planner.fp.half - k.edge_margin) &&
                 !(goal_state == 3 && c.odo - goal_odo_ < .20);
     } else if (!rf.lanes.empty()) {  // 경로 끝 = 차로 중심 정렬
-      Projection pe = project_road(rf.center, lp.back());
+      Projection pe = rf.coordinate(lp.back());
       double b = kInf;
       for (double l : rf.lanes) b = std::min(b, std::abs(pe.lateral - l));
       end_bad = b > k.keep_end_tol;
@@ -68,9 +68,9 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
   }
   std::vector<Vec2> prev_sd;  // 확정 경로를 현재 도로좌표 (s,d) 로 -> 경로 연속성 비용
   if (prev) {
-    Projection pv = project_road(rf.center, {0, 0});
+    Projection pv = rf.coordinate({0, 0});
     for (auto& q : lp) {
-      Projection pr = project_road(rf.center, q);
+      Projection pr = rf.coordinate(q);
       prev_sd.push_back({pr.station - pv.station, pr.lateral});
     }
   }
@@ -412,7 +412,13 @@ TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& miss
 void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& path, MissionPlan& p) {
   if (p.v_cap <= 0 || !c.road || p.steer_override_us) return;
   if (c.road->held && path.lattice) cap(p, config_.mission.v_block, "road_hold");
-  if (!c.scan || !c.road->scan_fresh || c.scan->rays.empty()) return;
+  if (!c.scan || !c.road->scan_fresh || c.scan->rays.empty()) {
+    if (path.lattice) {
+      cap(p, 0, "missing_scan");
+      p.hold_brake = true;
+    }
+    return;
+  }
   const auto& s = config_.safety;
   const double brake_delay = s.latency + .05;
   // Reserve another scan interval for target speed. A speed at the exact
@@ -431,6 +437,11 @@ void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& 
                                 std::min(s.horizon,need+.04),cache_.planner.sm,poses,1./kSteerRate,p.v_cap)) {
     room = LocalScene::visible(*c.scan,c.pose,poses,config_.fp,s.margin,
                                c.road->previous_scan ? &*c.road->previous_scan : nullptr, c.speed <= .05);
+    if (path.lattice) {
+      room = std::min(room, path_ahead(path, c.pose) - .20);  // tracker padding
+      const auto& road = path.source == PathSource::Cones ? cache_.rf : c.road->frame;
+      if (road.area.camera) room = std::min(room, cache_.planner.supported(road, poses));
+    }
     room = std::min(room,cache_.planner.edge_free(c.road->frame,poses));
     room = std::min(room,SafetySupervisor::free_distance(poses,c.road->occupied,config_.fp,s.margin,nullptr));
   }

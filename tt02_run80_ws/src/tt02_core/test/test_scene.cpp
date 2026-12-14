@@ -141,5 +141,48 @@ int main() {
   now.rays.assign(720,4);
   check(limit(3.1)==0 && limit(3.1)==0,"repeated_plan_cannot_confirm_recovery");
   check(limit(3.21)>.29,"release_after_reaction_interval");
+  // Guide corruption must not invent a wall or erase a physical one.
+  RoadFrame xy;
+  xy.center = {{0, 0}, {.4, 0}, {1, 1}};
+  xy.area.camera = true;
+  xy.lanes = {0};
+  xy.area.left = {{{0, .26}, {1.35, .26}}, Evidence::Observed};
+  xy.area.right.source = Evidence::Inferred;
+  std::vector<Pose2> sweep2{{}, {.3, 0, 0}, {.6, 0, 0}, {.9, 0, 0}, {1.1, 0, 0}};
+  check(std::abs(search.supported(xy, sweep2) - .9) < 1e-6, "finite_single_edge_prefix");
+  check(search.supported(xy, {{}, {.4, -.18, 0}}) == 0, "missing_side_cannot_expand");
+  check(search.supported(xy, {{}, {.4, .19, 0}}) > .39, "measured_paint_allows_overlap");
+  check(search.verify(xy, road.center, {}, 0, .3, .9, nullptr, &why, nullptr, true, .3),
+        "false_guide_cannot_block_measured_strip");
+  xy.area.right = {{{0, -.26}, {.8, -.12}}, Evidence::Remembered};
+  check(search.supported(xy, {{}, {.4, -.14, 0}}) == 0, "remembered_side_limits_body");
+  xy.area = {};
+  xy.area.camera = true;
+  check(!search.plan(xy, {}, 0, .3, {}).ok, "unknown_road_never_approved");
+  xy.area.left = {{{0, .26}, {.50, .26}}, Evidence::Observed};
+  xy.area.right.source = Evidence::Inferred;
+  path.lattice = true;
+  space.frame = xy;
+  ctx.speed = .50;
+  check(limit(5.) == 0, "road_prefix_shorter_than_braking_distance");
+  ctx.speed = 0;
+  check(limit(5.3) > 0, "partial_prefix_allows_safe_restart");
+  for (double jitter : {-.0005, 0., .0005}) {
+    LaneFrame one;
+    one.pose_ok = true;
+    one.has_left = true;
+    one.left_yellow = 1;
+    for (int i = 0; i < 68; ++i)
+      one.left.push_back({.45 + i * .02, .26 - .55 * std::max(0., i * .02 - .65) + (i % 2 ? jitter : -jitter)});
+    SceneHistory single;
+    LocalScene snapshot;
+    for (int j = 1; j <= 3; ++j) {
+      one.stamp = j * .05;
+      snapshot = single.update(&one, nullptr, {}, 0, one.stamp, cfg);
+    }
+    auto solution = search.plan(snapshot.frame, {}, 0, .25, {});
+    check(snapshot.ok && solution.ok && snapshot.frame.area.right.source == Evidence::Inferred,
+          "submillimeter_single_edge_turn_without_center");
+  }
   return failures != 0;
 }

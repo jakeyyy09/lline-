@@ -39,15 +39,98 @@ Polyline extended(const Polyline& center, double horizon) {
   if (norm(t) > 1e-6) p.push_back(p.back() + t * (horizon / norm(t)));
   return p;
 }
+
+// The search may score a continuation beyond the last measurement. Only
+// the supported prefix can be executed. The same footprint test is used
+// for primitives, closed-loop validation and the braking horizon.
+enum class Coverage { Inside, Outside, Unknown };
+struct Region {
+  const RoadFrame& road;
+  Axis left, right, corridor;
+  explicit Region(const RoadFrame& r)
+      : road(r),
+        left(r.area.left.xy),
+        right(r.area.right.xy),
+        corridor(r.area.camera ? Polyline{} : extended(r.center, 6.)) {}
+
+  Coverage check(const Pose2& p, const Footprint& fp, double inset) const {
+    const bool l = !left.segments.empty(), r = !right.segments.empty();
+    if (!l && !r && road.area.camera) return Coverage::Unknown;
+    const double c = std::cos(p.yaw), s = std::sin(p.yaw);
+    bool unknown = false;
+    for (double x : {-fp.rear, fp.front})
+      for (double y : {-fp.half, fp.half}) {
+        Vec2 q{p.x + c * x - s * y, p.y + s * x + c * y};
+        if (!road.area.camera) {  // explicit corridor supplied by a mission (e.g. cones)
+          if (corridor.segments.empty()) continue;
+          auto& a = corridor.nearest(q);
+          double d = cross(a.tangent, q - a.a);
+          if (d > road.d_left || d < road.d_right) return Coverage::Outside;
+          continue;
+        }
+        auto outside = [&](const Axis& edge, int sign, bool single, Evidence evidence) {
+          const auto& a = edge.nearest(q);
+          Vec2 v = q - a.a;
+          double along = dot(v, a.tangent);
+          if (&a == &edge.segments.back() && along > a.length) {
+            unknown = true;
+            // A hypothetical tail may not escape between the ends of
+            // parallel boundaries. Diverging edges do not specify a heading.
+            if (l && r) {
+              const auto u = left.segments.back().tangent;
+              const auto w = right.segments.back().tangent;
+              if (dot(u, w) > .98 && sign * cross(a.tangent, v) > 0) return true;
+            }
+            return false;
+          }
+          double gap = -sign * cross(a.tangent, v);
+          if (&a == &edge.segments.front() && along < 0) {
+            // Camera near blind strip: interpolate between the occupied axle
+            // and the first supported section, never extrapolate a corner tangent.
+            double w = clip(q.x / std::max(.01, a.a.x), 0., 1.);
+            gap = (1 - w) * road.lane_width * .5 + w * sign * a.a.y - sign * q.y;
+          } else {
+            double d = along - clip(along, 0., a.length);
+            gap = std::copysign(std::sqrt(gap * gap + d * d), gap);
+          }
+          return gap < -(evidence == Evidence::Inferred ? 0. : inset) || (single && gap > road.lane_width);
+        };
+        if ((l && outside(left, 1, !r, road.area.left.source)) || (r && outside(right, -1, !l, road.area.right.source)))
+          return Coverage::Outside;
+      }
+    return unknown ? Coverage::Unknown : Coverage::Inside;
+  }
+};
 }  // namespace
+
+Projection RoadFrame::coordinate(Vec2 q) const {
+  if (area.left.xy.empty() == area.right.xy.empty()) return project_road(center, q);
+  const bool left = !area.left.xy.empty();
+  auto a = project_road(left ? area.left.xy : area.right.xy, q);
+  a.lateral += (left ? 1 : -1) * lane_width * .5;
+  // A single outer edge can flare across lanes. It gives clearance,
+  // not the direction for steering or terminal alignment.
+  if (center.size() >= 2) a.heading = project_road(center, q).heading;
+  return a;
+}
+
+double LatticeSearch::supported(const RoadFrame& road, const std::vector<Pose2>& poses) const {
+  Region region(road);
+  double room = 0;
+  for (size_t i = 0; i < poses.size(); ++i) {
+    if (region.check(poses[i], fp, line_in()) != Coverage::Inside) break;
+    if (i) room += std::hypot(poses[i].x - poses[i - 1].x, poses[i].y - poses[i - 1].y);
+  }
+  return room;
+}
 bool LatticeSearch::lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead,
                                  double half_w, double* s_first) {
   if (road.center.size() < 2) return false;
-  const auto& axis = road.center;
-  Projection v = project_road(axis, {0, 0});
+
+  Projection v = road.coordinate({});
   double sf = kInf;
   for (auto& p : pts) {
-    Projection q = project_road(axis, p);
+    Projection q = road.coordinate(p);
     double s = q.station - v.station;
     if (s > .05 && s < s_ahead && std::abs(q.lateral - lane_d) <= half_w) sf = std::min(sf, s);
   }
@@ -140,24 +223,25 @@ bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Po
     if (why) *why = "paint";
     return false;
   }
-  // 도로 경계: 차체 4모서리 (도로 모델 없음 = 갈림길 경로: 생략)
-  Axis axis(extended(road.center, dist + fp.front));
-  // An executable lattice solution cannot spend measurement tolerance
-  // as extra lane width (e.g. squeeze past a box on a single lane).
-  const double tol = lattice ? 0. : line_in();
-  if (!axis.segments.empty())
-    for (auto& p : poses)
-      for (double x : {-fp.rear, fp.front})
-        for (double y : {-fp.half, fp.half}) {
-          double c = std::cos(p.yaw), s = std::sin(p.yaw);
-          Vec2 q{p.x + c * x - s * y, p.y + s * x + c * y};
-          const auto& seg = axis.nearest(q);
-          const double d = cross(seg.tangent, q - seg.a);
-          if (d > road.d_left + tol || d < road.d_right - tol) {
-            if (why) *why = "road_edge";
-            return false;
-          }
-        }
+  Region region(road);
+  double confirmed = 0;
+  bool prefix = true;
+  for (size_t i = 0; i < poses.size(); ++i) {
+    const auto& p = poses[i];
+    auto status = region.check(p, fp, line_in());
+    if (status == Coverage::Unknown) prefix = false;
+    if (i && prefix) confirmed += std::hypot(p.x - poses[i - 1].x, p.y - poses[i - 1].y);
+    if (status == Coverage::Outside) {
+      if (why) *why = road.area.camera ? "area" : "road_edge";
+      return false;
+    }
+  }
+  // Do not publish a tracker-only preview. The speed-dependent stopping
+  // test uses the same region again on the actual command every plan tick.
+  if (road.area.camera && confirmed < .15) {
+    if (why) *why = "unknown";
+    return false;
+  }
   return true;
 }
 
@@ -225,16 +309,16 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
   AvoidPlan out;
   const bool goal = std::isfinite(road.goal);
   out.goal_state = goal ? 3 : 0;
-  Axis axis(extended(road.center, cfg.horizon + fp.front));
-  if (axis.segments.empty() || !std::isfinite(k0) || !std::isfinite(speed) || !(limit > 0) ||
+  Region region(road);
+  if (road.center.size()<2 || !std::isfinite(k0) || !std::isfinite(speed) || !(limit > 0) ||
       !(cfg.ds >= .1 && cfg.ds <= .3) || !(cfg.horizon >= 1 && cfg.horizon <= 5)) {
     out.reason = "invalid_scene";
     return out;
   }
-  const auto& start = axis.nearest({});
-  const double initial = cross(start.tangent, Vec2{} - start.a);
+  const auto start = road.coordinate({});
+  const double initial = start.lateral;
   const double goal_tol = std::max(.03, road.lane_width / 2 - fp.half - cfg.edge_margin);
-  const int depth = int(std::ceil(cfg.horizon / cfg.ds));
+  int depth = int(std::ceil(cfg.horizon / cfg.ds));
   const double step = cfg.horizon / depth;
   std::vector<std::vector<State>> layers(depth + 1);
   State root;
@@ -252,6 +336,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
   const double reach = step + std::hypot(std::max(fp.front, fp.rear), fp.half) + cfg.margin + cfg.soft;
   for (int i = 1; i <= depth; ++i) {
     pool.clear();
+    bool boundary_limited=false, blocked=false;
     const double station = i * step;
     double prior = kNaN;
     for (auto q : prev)
@@ -269,14 +354,20 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
         State a = b;
         a.parent = int(j);
         double gap;
-        if (!advance(a, cmd, step, sm, fp, nearby, cfg, gap)) continue;
-        const auto& seg = axis.nearest(a.points.back());
-        a.d = cross(seg.tangent, a.points.back() - seg.a);
+        if (!advance(a, cmd, step, sm, fp, nearby, cfg, gap)) {
+          blocked = true;
+          continue;
+        }
+        const auto seg = road.coordinate(a.points.back());
+        a.d = seg.lateral;
         a.h = wrap(a.pose.yaw - seg.heading);
-        if (std::abs(a.h) > 1.2) continue;
-        double front = a.d + fp.front * std::sin(a.h), rear = a.d - fp.rear * std::sin(a.h);
-        double half = fp.half * std::cos(a.h);
-        if (std::max(front, rear) + half > road.d_left || std::min(front, rear) - half < road.d_right) continue;
+        if (!road.area.camera && std::abs(a.h) > 1.2) continue;
+        // Nominal primitives must fit the road. Keep paint overlap for
+        // tracking error in closed-loop validation, not extra lane width.
+        if (region.check(a.pose, fp, 0) == Coverage::Outside) {
+          boundary_limited = true;
+          continue;
+        }
         // Prune before beam thinning so invalid arms cannot crowd out a turn.
         if (!road.edges.empty() && hits_paint(road,a.pose,fp,line_in())) continue;
         double lane = std::abs(a.d);
@@ -301,6 +392,14 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
     }
     thin(pool, layers[i], cfg.beam);
     if (layers[i].empty()) {
+      // A known obstruction is not permission to creep toward a dead end.
+      // Replan a short prefix only when boundary support runs out.
+      if (boundary_limited && !blocked && road.area.camera && !road.goal_hard && i > 2 &&
+          region.check(layers[i - 1].front().pose, fp, line_in()) == Coverage::Unknown) {
+        depth = i - 1;
+        layers.resize(depth + 1);
+        break;
+      }
       out.reason = "no_corridor";
       return out;
     }
@@ -339,7 +438,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
     std::string why;
     double mc;
     ++out.checked;
-    if (!verify(road, path, pts, k0, speed, cfg.horizon, &mc, &why, lines, true, a.target)) {
+    if (!verify(road, path, pts, k0, speed, step*depth, &mc, &why, lines, true, a.target)) {
       if (!out.ok) out.reason = "verify_" + why;
       continue;
     }
@@ -349,7 +448,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
     out.min_clear = mc;
     out.speed = a.target;
     out.lane = a.lane;
-    out.reason = "lattice";
+    out.reason = step*depth+1e-6<cfg.horizon ? "partial" : "lattice";
     out.goal_state = !goal ? 0 : reached(a) ? 1 : possible ? 2 : 3;
     out.d = std::move(offsets);
     out.s.clear();

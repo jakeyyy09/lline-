@@ -89,6 +89,9 @@ int main(int argc, char** argv) {
     // 출발 직후 근접 (중앙 상자 앞면 2.2 m, 실차 기록의 0.5 m/s 진행 중 확인 위치보다 짧은 준비 거리)
     // 실차와 같은 진입: 횡단보도 정지 출발 -> .6 m 뒤 우 90° 코너(k -.8) -> 코너 끝 1.2 / 1.6 m 뒤 중앙 상자 앞면 (실차 1.2 m, 조향 -0.8 유지 상태로 접근)
     //   R4.0은 1.2 m에서도 무충돌 통과, 지정 위치, 차로 정렬까지 요구.
+    {"flare_short_entry", {}, true, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {8, 0}}, {}, {7.60, .27, .64}},
+    {"flare_after_corner", {}, true, 0, 0, 1, nullptr, {{5.6, 0}, {1.963, -.8}, {8, 0}}, {}, {9.60, .27, .64}},
+    {"flare_straight", {}, true, 0, 0, 1, nullptr, {{16, 0}}, {}, {7.60, .27, .64}},
     {"run234411_corner_1.2", {}, true, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {6, 0}}, {}, {3.6 + 1.963 + 1.2 + .125, .27, .45}},
     {"run234411_corner_1.6", {}, true, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {6, 0}}, {}, {3.6 + 1.963 + 1.6 + .125, .27, .45}},
     {"run234411_short", layout234411(2.2), true, 7.5, -.15, 1, [](Options& o) { o.yaw0 = .25; }, {}, {}, {3 + 2.2 + .125, .27, .45}},
@@ -100,6 +103,16 @@ int main(int argc, char** argv) {
     Options o; o.verbose = only != nullptr; o.boxes = s.boxes; o.y0 = s.y0; o.s_end = s.x_end + 3; o.t_max = 45; o.lane_colors = true;
     for (auto [st, d] : s.sd) { Vec2 q = r.at(st, d); o.boxes.push_back({q.x, q.y, .15, .15}); }
     if (!std::strncmp(s.name, "run234411_corner", 16)) { const double Fs = s.pass.s - .125; o.boxes = layout234411_corner(r, Fs); o.s_end = Fs + 3.0; }
+    if (!std::strncmp(s.name, "flare_", 6)) {
+      double shift = s.pass.s - 7.6;
+      r.flare = 3.6 + 1.963 + shift;
+      // One centre box, then adjacent centre/right boxes. Dimensions assumed.
+      for (auto [st, d] : std::vector<std::pair<double, double>>{{7.6, 0}, {8.8, -.12}, {8.8, -.47}}) {
+        Vec2 q = r.at(st + shift, d);
+        o.boxes.push_back({q.x, q.y, s.segs.size() > 1 ? .30 : .25, s.segs.size() > 1 ? .25 : .30});
+      }
+      o.s_end = 11. + shift;
+    }
     if (s.setup) s.setup(o);
     int entries = 0; double pass_lat = kNaN; std::string prev_mode;
     DriveConfig cfg; cfg.mission.v_cruise = .5;

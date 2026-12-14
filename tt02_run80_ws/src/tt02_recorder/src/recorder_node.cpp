@@ -71,7 +71,7 @@ class Recorder : public rclcpp::Node {
       std::ostringstream o; o.precision(4); o << std::fixed << now_s() << ',' << ts(m->header.stamp) << ',' << m->seq << ',' << m->pose_ok << ',' << m->odo << ',' << m->pose_x << ',' << m->pose_y << ','
         << m->pose_yaw << ',' << m->has_left << ',' << m->has_right << ',' << int(m->left_yellow) << ',' << int(m->right_yellow) << ',' << m->center.x.size() << ',' << m->observed.size() << ','
         << m->stop_line_x << ',' << m->fork_x << ',' << m->capture_age_ms << ',' << m->bev_ms << ',' << m->infer_ms << ',' << m->extract_ms << ',' << m->total_ms << ',' << m->frames_dropped << ','
-        << join(m->center.x) << ',' << join(m->center.y) << ',' << join(m->left.x) << ',' << join(m->left.y) << ',' << join(m->right.x) << ',' << join(m->right.y) << ',';
+        << std::setprecision(7) << join(m->center.x,7) << ',' << join(m->center.y,7) << ',' << join(m->left.x,7) << ',' << join(m->left.y,7) << ',' << join(m->right.x,7) << ',' << join(m->right.y,7) << ',';
       // 관측선: kind(0 미상, 1 노란 실선, 2 흰 점선) x1 y1 x2 y2 ... 를 '|' 로 구분
       for (size_t i = 0; i < m->observed.size(); ++i) { const auto& l = m->observed[i]; if (i) o << '|'; o << int(l.kind);
         for (size_t j = 0; j < std::min(l.x.size(), l.y.size()); ++j) o << ' ' << l.x[j] << ' ' << l.y[j]; }

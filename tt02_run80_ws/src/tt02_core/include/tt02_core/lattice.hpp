@@ -10,6 +10,15 @@ struct RoadEdge {
   double stamp = 0;
   bool remembered = false;
 };
+enum class Evidence { Unknown, Observed, Remembered, Inferred };
+struct RoadSide {
+  Polyline xy;  // finite ordered boundary, not the lane guidance
+  Evidence source = Evidence::Unknown;
+};
+struct RoadArea {
+  RoadSide left, right;
+  bool camera = false;  // distinguish unknown camera area from explicit mission corridors
+};
 struct RoadFrame {                      // 계획 시점 차량좌표
   Polyline center;                      // 기준 차로 중심선 (차량 뒤 ~ 앞 2.5 m 이상)
   std::vector<double> lanes;            // 차로 중심 횡위치 (center 기준, +좌)
@@ -19,6 +28,8 @@ struct RoadFrame {                      // 계획 시점 차량좌표
   double goal =
       kNaN;  // (R3.1h) 목표 차로 중심 횡위치 (NaN: 목표 없음). w_stay 기준 + 종단 목표 영역(차로 안 차체 통과 범위)
   std::vector<RoadEdge> edges;
+  RoadArea area;
+  Projection coordinate(Vec2 q) const;
   bool goal_hard = false;  // (R3.1h) 종단이 목표 영역 안인 경로만 허용 (확인된 섬이 있을 때: 반대 방향 진입 금지)
 };
 
@@ -69,6 +80,7 @@ class LatticeSearch {
   // 금지 (도로 경계 검사와 같은 허용)
   static double cons_free(const std::vector<Pose2>& poses, const Polyline& obs, const Polyline* lines,
                           const Footprint& fp, double margin, double line_in);
+  double supported(const RoadFrame&, const std::vector<Pose2>&) const;
   double edge_free(const RoadFrame&, const std::vector<Pose2>&) const;
   double line_in() const { return cfg.edge_margin + .01; }
 };

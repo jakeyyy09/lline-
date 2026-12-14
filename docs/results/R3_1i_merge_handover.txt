@@ -1,0 +1,50 @@
+R3.1i 갈림길 합류·인계: 경로 연속성 판단 (R3.1h 기반)
+
+1. 배경
+ - 실차 run80_20261214_220116 (R3.1h): 합류 단계(BRANCH:exit)에서 LANE 인계 조건(차량 근처 정상 차선쌍: 시작점 <= .85 m,
+   x=0 외삽 횡편차 <= .23 m)을 한 번도 만족하지 못하고, 합류 직후 우측 코너로 차선쌍 방위가 35° 한계에 접근 -> 합류 경로 생성 중단
+   -> 1.2 s 유지 만료 -> 경로 유실 정지 (docs/results/R3_1h_real_run_20261214_220116.txt).
+
+2. 변경 (코드: mission_paths.cpp BranchMission / LaneFollowMission, missions.hpp, mission_api.hpp)
+ | 구분 | 이전 (R3.1f~h) | R3.1i |
+ | 합류 단계 진입 | 역 V 통과 + 전방 정상 차선쌍 연결 .5 s | 변경 없음 |
+ | 합류 단계 경로 | 전방 차선쌍 중앙 연결 경로 (차선쌍 판정 실패 시 갱신 없음 -> 만료 정지) | 차선 후보 연결 경로 > (없으면) 외곽선 경로 |
+ | 인계 판단 | 차량 기준 근거리 차선쌍(시작점·x=0 횡편차·방위) + 합류 후 .30 m | 현재 경로와 차선 후보가 같은 통로(근거리 공통구간 >= overlap_min .24 m, 최대 횡차 <= corridor_tol .12 m, PathArbiter 와 같은 기준) |
+ | 인계 경로 | 없음 (모드만 전환, 경로는 LANE 이 Branch 출처 경로를 별도 유지) | 차선 후보 자체(LANE 출처)를 BRANCH 가 제출 -> PathArbiter 검증(LiDAR + 섬 rollout + 추종 가능성) 승인 다음 주기에만 LANE 전환 |
+ | 차선 후보 | BRANCH 중 미생성 (코너 추적 리셋) | 합류 단계부터 LaneFollow 후보 생성·코너 추적 시작 (차선쌍 중앙 / 한쪽 선 + 차로폭 / 코너 안쪽선·원호) |
+ - 차선 후보 = 인계 후 LANE 이 실제로 추종할 경로 -> 인계 후 다음 후보도 같은 통로 (경로 급변 없음).
+ - 한쪽 차선 유실: 차선 후보(인식기 단일선 + 차로폭/2, 코너 안쪽선)를 그대로 사용, 섬 경계 기억·LiDAR 차체 영역 검사로 잘못된 선 연결 차단.
+ - 삭제: handover_ (근거리 차선쌍 인계), exit_odo_ (.30 m), exit_w_/exit_new_ (차선쌍 중앙 합류 경로), LaneFollowMission::keep 의 Branch 출처 유지 규칙.
+ - 유지: 진입·A/B·섬 기억·외곽선 추적·역 V 판정, 충돌·섬 검사, 경로 유실 정지, 코너 알고리즘 (변경 없음).
+
+3. 시험 결과
+ 3-1. 전체 ctest 10/10 PASS (공용 시험 도구 sim_world 변경으로 1회 실행). test_branch 50/50 (기존 41 + 신규 9).
+ 3-2. 신규 폐루프 합성 [가정 치수: 깔때기 .8 m, 차로 중심 횡 .52 m, 코너 반경 1.2 m, 깔때기 끝 + .8 m]
+  merge_offset_B                     PASS committed=1 exited=1 hand_s=9.15(merge 8.50 funnel_end 9.30) reached=1 offroad=0 collided=0 none=0 stop_s=nan merge_dk=0.11@9.14 arc_lock=nan arc_dk=0.00 lat_after=0.035@10.01(corner nan)
+  merge_offset_A                     PASS committed=1 exited=1 hand_s=9.15(merge 8.50 funnel_end 9.30) reached=1 offroad=0 collided=0 none=0 stop_s=nan merge_dk=0.15@9.14 arc_lock=nan arc_dk=0.00 lat_after=0.035@10.01(corner nan)
+  merge_corner_B_right               PASS committed=1 exited=1 hand_s=9.15(merge 8.50 funnel_end 9.30) reached=1 offroad=0 collided=0 none=0 stop_s=nan merge_dk=0.38@9.30 arc_lock=9.43 arc_dk=0.60 lat_after=0.077@10.70(corner 10.10)
+  merge_corner_B_left                PASS committed=1 exited=1 hand_s=9.15(merge 8.50 funnel_end 9.30) reached=1 offroad=0 collided=0 none=0 stop_s=nan merge_dk=0.10@9.14 arc_lock=9.42 arc_dk=0.51 lat_after=0.165@10.84(corner 10.10)
+  merge_corner_A_left                PASS committed=1 exited=1 hand_s=9.15(merge 8.50 funnel_end 9.30) reached=1 offroad=0 collided=0 none=0 stop_s=nan merge_dk=0.37@9.30 arc_lock=9.43 arc_dk=0.60 lat_after=0.077@10.70(corner 10.10)
+  merge_corner_A_right               PASS committed=1 exited=1 hand_s=9.15(merge 8.50 funnel_end 9.30) reached=1 offroad=0 collided=0 none=0 stop_s=nan merge_dk=0.09@9.14 arc_lock=9.42 arc_dk=0.53 lat_after=0.159@10.84(corner 10.10)
+  merge_line_loss_B                  PASS committed=1 exited=1 hand_s=10.10(merge 8.50 funnel_end 9.30) reached=1 offroad=0 collided=0 none=0 stop_s=nan merge_dk=0.00@10.28 arc_lock=nan arc_dk=0.00 lat_after=0.016@10.93(corner nan)
+  merge_line_loss_A                  PASS committed=1 exited=1 hand_s=10.10(merge 8.50 funnel_end 9.30) reached=1 offroad=0 collided=0 none=0 stop_s=nan merge_dk=0.00@10.26 arc_lock=nan arc_dk=0.00 lat_after=0.018@10.89(corner nan)
+  merge_line_loss_corner_B           PASS committed=1 exited=1 hand_s=9.15(merge 8.50 funnel_end 9.30) reached=1 offroad=0 collided=0 none=0 stop_s=nan merge_dk=0.38@9.30 arc_lock=9.43 arc_dk=0.60 lat_after=0.077@10.70(corner 10.10)
+   - hand_s: LANE 전환 station, merge_dk: 합류 단계 ~ 원호 고정 전 조향명령 곡률 1틱 최대 변화 [1/m], arc_dk: 원호 고정 이후(기존 코너 알고리즘)
+ 3-3. 기록 재생 (개루프)
+   | 기록 | 결과 |
+   | 220116 | 합류 단계 338.68 s 이후 합류 경로(차선 후보 연결) 계속 생성, 343.6 s 경로 유실 없음 (R3.1h: 343.6 s 정지). 개루프라 차량이 새 경로를 따르지 않아 횡차 .13~.23 m 유지 -> 인계 미발생 (인계 시점은 재생으로 판단 불가) |
+   | 035611 | 합류 단계 이후 경로 유실 없음 (기록 차량 정지 구간 포함), none 3 (R3.1h 와 같음, 장애물 구간) |
+   | 051441·003813·023723 | 모드 순서·경로 없음 수 R3.1h 와 같음 (합류 단계 미도달) |
+
+4. 시험 도구 변경 (test/sim_world.hpp)
+ - 섬 도로 차선 색: 3차로 공식이 합류 후 1차로 노란 경계를 흰선으로 덮어쓰던 결함 수정 (선택한 선의 색 사용)
+ - 섬 도로에서 한쪽 선만 선택되면 중심선 = 그 선 -+ .26 (인식기 lane_extractor 단일선 출력과 같은 동작)
+ - side_hide 옵션 (바깥 경계 하나 미검출), SIM_DBG 출력에 코너 상태 추가
+
+5. 미해결·한계 (기록)
+ - 합류 직후 차량이 횡이동 중일 때 코너 원호가 고정되면 기존 원호 승인 규칙(원호는 추종 가능성 검사 없이 승인)으로 조향 단차 .51~.60 1/m
+   (일반 코너 .06). 코너 알고리즘 변경 금지 범위라 미수정. 코너 구간 횡오차 최대 .16 m, 침범 없음 [폐루프].
+ - 깔때기 끝 + .2 m 에 코너가 있으면 합류 단계 진입 전(BRANCH:committed, 외곽선 경로) 경로 유실 정지 [폐루프]. 갈림길 내부 주행 알고리즘 범위라 미수정.
+ - 코너 원호 고정 전에 코너 안쪽선이 사라지면 LANE 이 후보를 만들지 못해 정지 (기존 코너 동작, 합류와 무관) [폐루프].
+ - 같은 통로 조건을 끝내 만족하지 못하면 BRANCH:exit(속도 v_branch .25)로 차선 후보 연결 경로를 계속 추종 (정지는 아님).
+ - 실차·Jetson 미검증.

@@ -85,6 +85,8 @@ struct Options {
   double sign_x0 = .3, sign_x1 = .9;                     // (R3.1h) 표지판 검출 차량좌표 x 범위 [m]
   double sign_flip_s0 = 1e9, sign_flip_s1 = -1;          // (R3.1h) 차량 station 이 이 구간이면 표지판을 반대 방향으로 오검출
   double isl_hide_s0 = 1e9, isl_hide_s1 = -1;            // (R3.1h) 차량 station 이 이 구간이면 섬 경계(V 다리) 미관측 (부분 유실)
+  int side_hide = 0; double side_hide_s0 = 1e9, side_hide_s1 = -1;   // (R3.1i) 섬 도로: 이 station 구간에서 바깥 경계선 하나(+1 왼쪽 +edge / -1 오른쪽 -edge) 미검출.
+                                                                    //   경계선 선택은 남은 선 중에서, 한쪽만 있으면 중심선 = 그 선 -+ 차로폭/2 (인식기 단일선 출력 'L'/'R' 모사)
   double obstacle_det_dy = 0;                            // 카메라 obstacle 지면점 횡오차 [m] (투영 오차·오검출 모사)
   double obstacle_cam_x1 = 1e9;                         // (R3.1g) 차량 x 가 이 값 이상이면 카메라 obstacle 미검출 (검출 중단·지연 모사)
   // 측정 오차 (R2-E): 오도메트리 추정 자세 = 곡률 적분(곡률 배율 오차 + 주행거리당 방향 편류) / 차선 프레임 강체 잡음 / 스캔 시각 오차
@@ -162,7 +164,8 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
                             {[](double) { return .26; }, dash_ok, false}, {[](double) { return -.26; }, dash_ok, false},
                             {[&](double st) { return road.isl(st); }, isl_on, true}, {[&](double st) { return -road.isl(st); }, isl_on, true}};
           const double sr = pv.station + .6; int li = -1, ri = -1;
-          for (int i = 0; i < int(ls.size()); ++i) { double st = ls[i].ok(sr) ? sr : ls[i].ok(pv.station + .3) ? pv.station + .3 : kNaN;
+          const bool sh = o.side_hide && pv.station >= o.side_hide_s0 && pv.station <= o.side_hide_s1; const int hid = !sh ? -1 : o.side_hide > 0 ? 0 : 1;
+          for (int i = 0; i < int(ls.size()); ++i) { if (i == hid) continue; double st = ls[i].ok(sr) ? sr : ls[i].ok(pv.station + .3) ? pv.station + .3 : kNaN;
             if (!std::isfinite(st)) continue;
             double y = ls[i].d(st) - pv.lateral;
             if (y > 0 && (li < 0 || y < ls[li].d(ls[li].ok(sr) ? sr : pv.station + .3) - pv.lateral)) li = i;
@@ -170,7 +173,10 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
           if (li >= 0) { f.left = line_f(ls[li].d, ls[li].ok); f.left_yellow = ls[li].yellow; }
           if (ri >= 0) { f.right = line_f(ls[ri].d, ls[ri].ok); f.right_yellow = ls[ri].yellow; }
           if (li >= 0 && ri >= 0) f.center = line_f([&](double st) { return (ls[li].d(st) + ls[ri].d(st)) / 2; }, [&](double st) { return ls[li].ok(st) && ls[ri].ok(st); });
-          for (int i = 0; i < 4; ++i) { Polyline l = line_f(ls[i].d, ls[i].ok); if (l.size() >= 8) f.observed.push_back({ls[i].yellow ? 'Y' : 'D', l}); }
+          // (R3.1i) 한쪽 선만 선택되면 중심선 = 그 선 -+ 차로폭/2 (인식기 lane_extractor 단일선 출력 'L'/'R' 과 같은 동작)
+          else if (ri >= 0) f.center = line_f([&](double st) { return ls[ri].d(st) + .26; }, ls[ri].ok);
+          else if (li >= 0) f.center = line_f([&](double st) { return ls[li].d(st) - .26; }, ls[li].ok);
+          for (int i = 0; i < 4; ++i) { if (i == hid) continue; Polyline l = line_f(ls[i].d, ls[i].ok); if (l.size() >= 8) f.observed.push_back({ls[i].yellow ? 'Y' : 'D', l}); }
           // V 섬 노란선: 꼭짓점(최소 x)에서 두 다리가 이어진 한 선 (실차 인식 출력 형태). 합류부 역 V 는 좌우 별도 선
           Polyline lv = line_f(ls[4].d, isl_on), rv = line_f(ls[5].d, isl_on);
           // (R3.1e) 깔때기 형상: 섬 경계선을 섬 끝까지 한 선으로 출력 (실차 run80_20261212_023723 인식 출력 형태)
@@ -211,7 +217,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         }
         f.has_left = f.left.size() >= 8; f.has_right = f.right.size() >= 8;
         if (hide) { f.has_left = false; f.has_right = false; }
-        if (o.lane_colors && !road.branch()) { f.left_yellow = std::abs(ego + .26) > .5 ? 1 : 0; f.right_yellow = std::abs(ego - .26) > .5 ? 1 : 0; }   // 차로 경계 색 (인식기 yellow 판정 모사)
+        if (o.lane_colors && !road.branch() && !road.island()) { f.left_yellow = std::abs(ego + .26) > .5 ? 1 : 0; f.right_yellow = std::abs(ego - .26) > .5 ? 1 : 0; }   // 차로 경계 색 (인식기 yellow 판정 모사). (R3.1i) 섬 도로는 위에서 선택한 선의 실제 색 사용 (3차로 공식은 합류 후 1차로 노란 경계를 흰선으로 잘못 보고)
         if (o.lane_noise > 0 || o.lane_noise_h > 0 || o.lane_jitter > 0) {   // 프레임 단위 강체 잡음 (BEV 투영·피치) + 점 잡음
           double dy = o.lane_noise * N01(nrng), dh = o.lane_noise_h * N01(nrng), c = std::cos(dh), sn = std::sin(dh);
           auto tf = [&](Polyline& l) { for (auto& q : l) { double x = q.x - .9, y = q.y; q = {.9 + c * x - sn * y + o.lane_jitter * N01(nrng), sn * x + c * y + dy + o.lane_jitter * N01(nrng)}; } };
@@ -287,7 +293,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     M.lat_err.push_back(bd);
     if (hook) hook(t, pt, ct, pose);
     if (o.verbose && it % 10 == 0) std::printf("t=%.2f s=%.2f d=%.3f v=%.2f k=%.2f %s/%s/%s src=%s cap=%.2f(%s) vt=%.2f(%s) safe=%s %.2f\n", t, pr.station, pr.lateral, car.v, k, pt.path_mode.c_str(), pt.speed_mode.c_str(), pt.stop_mode.c_str(), pt.source, pt.v_cap, pt.cap_source.c_str(), ct.v_target, ct.speed_source, ct.safety_reason.c_str(), ct.v_allow);
-    if (o.verbose && std::getenv("SIM_DBG") && pt.t != dbg_t) { dbg_t = pt.t; std::printf("  [%.2f] %s arb=%s rej=%s info=%s av=%s pb=%d/%.2f\n", t, pt.path_mode.c_str(), pt.arbiter, pt.arb_reject, pt.info.c_str(), pt.avoid_reason.c_str(), (int)pt.path_blocked, pt.path_block_s); }
+    if (o.verbose && std::getenv("SIM_DBG") && pt.t != dbg_t) { dbg_t = pt.t; std::printf("  [%.2f] %s arb=%s rej=%s info=%s av=%s pb=%d/%.2f cs=%s/%d\n", t, pt.path_mode.c_str(), pt.arbiter, pt.arb_reject, pt.info.c_str(), pt.avoid_reason.c_str(), (int)pt.path_blocked, pt.path_block_s, pt.corner_status.c_str(), pt.corner_dir); }
     M.last_safety = ct.safety_reason;
     if (car.v < .005 && M.stopped_t < 0 && t > 1) M.stopped_t = t;
     if (car.v > .02) M.stopped_t = -1;

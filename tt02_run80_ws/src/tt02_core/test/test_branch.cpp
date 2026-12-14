@@ -203,6 +203,53 @@ int main(int argc, char** argv) {
                             lat_mid, m.reached, m.offroad, m.collided, crossed, m.stopped_t > 0, stop_s, m.min_clear, b.modes.c_str()));
     }
   }
+  // ---------- 7c. (R3.1i) 합류 인계: 인계 경로(현재 합류 경로 -> 차선 추종 후보 연결) 확보 시 PathArbiter 승인 후 LANE ----------
+  //   깔때기 합류(B/A 차로 중심 횡 .52 m -> 1차로 중심: 합류 시작 시 큰 횡편차) / 합류 직후 90도 코너(반경 1.2 m, 깔때기 끝 + gap) / 합류 중 한쪽 경계선 유실
+  //   공통 판정: LANE 전환, 완주, 외곽·섬 침범·충돌 없음, 경로 없음(arbiter none) 0, 출발 후 정지 없음,
+  //   합류 단계 시작 ~ 코너 원호 고정 전 조향명령 곡률 1틱 변화 <= .40 1/m [가정: 기존 회피 시험 최대 .39 수준], 직선 합류 후 횡오차 <= .10 m.
+  //   코너 원호 고정 이후(기존 코너 알고리즘 구간)는 침범·정지 판정만 하고 조향 변화·횡오차는 기록 (합류 직후 횡이동 중 원호 고정 시 기존 원호 승인 규칙으로 조향 단차 발생, 결과 문서 참조)
+  //   [가정 치수] 합성 형상이며 실차 형상 아님
+  {
+    //   hide: 유실 경계선(+1 왼쪽 / -1 오른쪽 바깥 경계), h0/h1: 유실 station 구간. gap: 깔때기 끝 -> 코너 시작 [m]
+    struct MergeCase { const char* name; char sg; int corner; double gap; int hide; double h0, h1; };
+    const MergeCase cases[] = {{"merge_offset_B", 'B', 0, 0, 0, 0, 0}, {"merge_offset_A", 'A', 0, 0, 0, 0, 0},
+                               {"merge_corner_B_right", 'B', -1, .8, 0, 0, 0}, {"merge_corner_B_left", 'B', 1, .8, 0, 0, 0},
+                               {"merge_corner_A_left", 'A', 1, .8, 0, 0, 0}, {"merge_corner_A_right", 'A', -1, .8, 0, 0, 0},
+                               {"merge_line_loss_B", 'B', 0, 0, 1, 8.9, 9.9}, {"merge_line_loss_A", 'A', 0, 0, -1, 8.9, 9.9},           // 합류 단계 진입 전후 안쪽(섬 쪽) 경계 유실
+                               {"merge_line_loss_corner_B", 'B', -1, .8, -1, 9.7, 10.9}};   // 220116 형상: 합류 후 코너 안쪽(오른쪽) 선 유실 (원호 고정 후)
+    for (const MergeCase& k : cases) {
+      if (!want(k.name)) continue;
+      const double S0 = 7.0, Sc = S0 + .30 + 1.2 + .8 + k.gap, R = 1.2;
+      Road rd; if (k.corner) rd.build({{Sc, 0}, {R * kPi / 2, k.corner / R}, {8, 0}}); else rd.build({{24, 0}});   // station 0 = 시작점 (코너 시작 station = Sc)
+      rd.isl_s0 = S0; rd.isl_par = 1.2; rd.fun_L = .8;
+      const double s_corner_end = Sc + R * kPi / 2;
+      Options o = vo; o.fork_s = S0; o.fork_sign = k.sg; o.sign_ds = -.9; o.t_max = 70; o.lane_colors = true;
+      o.s_end = k.corner ? s_corner_end + 2.5 : rd.isl_end() + 3;
+      o.boxes = {{S0 - 3, 0., .035, .035, false, true}};
+      if (k.hide) { o.side_hide = k.hide; o.side_hide_s0 = k.h0; o.side_hide_s1 = k.h1; }
+      Metrics m; BranchTrace b{}; double hand_s = kNaN, stop_s = kNaN, s_start = kNaN, lat_after = 0, dk = 0, dk_s = kNaN, dk_arc = 0, lat_s = kNaN, k_last = kNaN, lock_s = kNaN; int none_ticks = 0; bool merge = false;
+      m = run(rd, base(), o, [&](double, const PlanTelemetry& p, const ControlTelemetry& c, const Pose2& pose) {
+        Projection pr = rd.proj({pose.x, pose.y});
+        if (!std::isfinite(s_start)) s_start = pr.station;
+        if (p.path_mode == "BRANCH:committed") b.committed = true;
+        if (b.committed && p.path_mode == "LANE") { b.exited = true; if (!std::isfinite(hand_s)) hand_s = pr.station; }
+        if (p.path_mode == "BRANCH:exit") merge = true;
+        if (merge && !std::isfinite(lock_s) && (p.corner_status == "locked" || p.corner_status == "live")) lock_s = pr.station;
+        const double ddk = std::isfinite(k_last) && c.speed > .05 ? std::abs(c.k_cmd - k_last) : 0.;
+        if (merge && !std::isfinite(lock_s) && ddk > dk) { dk = ddk; dk_s = pr.station; }
+        if (std::isfinite(lock_s)) dk_arc = std::max(dk_arc, ddk);
+        k_last = c.k_cmd;
+        if (b.modes.find(p.path_mode) == std::string::npos) b.modes += p.path_mode + " ";
+        if (pr.station - s_start > .3 && p.path_mode != "WAIT_START" && std::strcmp(p.arbiter, "none") == 0) ++none_ticks;
+        if (pr.station - s_start > .3 && c.v_target <= 0 && !std::isfinite(stop_s) && pr.station < o.s_end - .05) stop_s = pr.station;
+        const double after0 = k.corner ? Sc + .6 : rd.isl_end() + rd.fun_L + .4;   // 코너 진입 .6 m 이후(원호 수렴) / 합류 후 직선
+        if (pr.station > after0 && pr.station < o.s_end && std::abs(pr.lateral) > lat_after) { lat_after = std::abs(pr.lateral); lat_s = pr.station; }
+      });
+      const bool ok = b.committed && b.exited && m.reached && !m.offroad && !m.collided && none_ticks == 0 && !std::isfinite(stop_s) && dk <= .40 && (k.corner || lat_after <= .10);
+      check(k.name, ok, fmt("committed=%d exited=%d hand_s=%.2f(merge %.2f funnel_end %.2f) reached=%d offroad=%d collided=%d none=%d stop_s=%.2f merge_dk=%.2f@%.2f arc_lock=%.2f arc_dk=%.2f lat_after=%.3f@%.2f(corner %.2f) min_clear=%.3f modes=%s",
+                            b.committed, b.exited, hand_s, S0 + .30 + 1.2, S0 + .30 + 1.2 + .8, m.reached, m.offroad, m.collided, none_ticks, stop_s, dk, dk_s, lock_s, dk_arc, lat_after, lat_s, k.corner ? Sc : kNaN, m.min_clear, b.modes.c_str()));
+    }
+  }
 #ifdef HAVE_FORK
   // ---------- 8. 단위: 점선쌍 / 장애물 장면 / 카메라-LiDAR 매칭 ----------
   {

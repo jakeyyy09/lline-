@@ -142,6 +142,7 @@ struct MissionBoard {
   int target_side = 0;              // (R3.1h) A/B 목표 방향 (+1 왼쪽 / -1 오른쪽 / 0 미확정) - BranchMission
   Polyline island_w;                // (R3.1h) 확인된 섬 경계 관측 기억 (world) - BranchMission. 충돌 검증 공통 제약 (SafetySupervisor 미사용)
   std::optional<Polyline> lane_cand;   // (R3.1h) 이번 차선 프레임의 차선 추종 후보 (world, 원호는 표본) - LaneFollow
+  bool branch_merge = false;        // (R3.1i) 갈림길 합류 단계(BRANCH:exit): 차선 추종 후보·코너 추적 유지 (인계 후보) - BranchMission
   int goal_state = 0;               // (R3.1h) 공통 계획기 직전 목표 상태 (AvoidPlan::goal_state) - ObstacleMission
   PlanTelemetry* tel = nullptr;
 };

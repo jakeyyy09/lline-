@@ -123,6 +123,7 @@ class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A
   std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override;
   bool verify(const PlanContext&, const MissionPlan&, const Polyline& local) const override;   // (R3.1h) 공통 검증 (LiDAR + 섬 경계)
+  void finalize(const PlanContext&, const ActivePath& next, MissionPlan&) const override;   // (R3.1i) 인계 경로 실제 승인 확인
  private:
   Polyline island(const PlanContext& c) const;               // (R3.1h) 섬 경계 기억 (현재 차량좌표) = 경계선 제약 (도로 경계와 같은 허용)
   void add_island(const PlanContext& c, const std::vector<Polyline>& legs_local);   // 이번 프레임 관측 다리 (같은 선의 이전 관측은 교체)
@@ -143,12 +144,12 @@ class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A
   int fork_n_ = 0; double apex_odo_ = kNaN; std::string veto_; double veto_t_ = -1e18, veto_odo_ = 0;
   double rejected_apex_ = kNaN;   // 거부된 V 꼭짓점(odo): 같은 꼭짓점(±.30 m)은 통과할 때까지 다시 V 로 해석하지 않음
   bool rejected_cam_ = false;     // (R3.1d) 그 거부가 카메라 장애물 장면·매칭 근거 -> A/B 방향 확정 시 해제
-  double cool_ = -1e18, exit_odo_ = 0; bool exit_ = false;
+  double cool_ = -1e18; bool exit_ = false;
   // (R3.1e) 외곽선 추적(world) / 역 V 연속 관측 수·관측 이력 / 종료 조건 동시 만족 시작 시각
   Polyline outer_w_; bool outer_new_ = false; int rv_n_ = 0; bool rv_seen_ = false; double ok_t0_ = kNaN;
   double enter_t_ = -1e18;   // (R3.1h) 진입 시각 (진입 직후 직전 확정 경로 유지 기준)
-  // (R3.1f) 종료 연결 경로(world, 외곽선 offset 경로 -> 전방 차선쌍 중앙) / 이번 프레임 갱신 / 기본 주행 인계 가능(차량 근처 정상 차선쌍)
-  Polyline exit_w_; bool exit_new_ = false, handover_ = false;
+  // (R3.1i) 합류 단계: 인계 경로(world, 현재 경로와 같은 통로인 차선 추종 후보) / 합류 경로(world, 현재 경로 -> 차선 후보 연결) / 상태(기록) / 인계 경로 실제 승인(finalize)
+  Polyline hand_w_, merge_w_; std::string hand_; mutable bool done_ = false;
   // (R3.1h) A/B 거리 창 (주행거리, A 신뢰도, B 신뢰도) / 마지막 A/B 검출 주행거리 / 확인된 섬 경계 기억(world) / 공통 검증기
   std::vector<std::array<double, 3>> ab_; double ab_odo_ = -1e18; Polyline island_w_; CorridorPlanner chk_;
   bool fork_confirmed() const { return fork_n_ >= c_.mission.fork_confirm && std::isfinite(apex_odo_); }

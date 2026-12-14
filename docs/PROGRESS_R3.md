@@ -124,3 +124,12 @@
 - 결과: docs/results/R3_1h_behavior_planning.txt. ctest 10/10, test_obstacle 23·test_branch 42 PASS.
   재생 1차에서 섬 경계 검사 회귀(035611 BRANCH 6 s 거부) 발견 -> 섬 경계 = 도로 경계 허용 + 같은 선 관측 교체로 수정, 최종 BRANCH 경로 없음 R3.1g 와 같은 수준.
   실차·Jetson 미검증
+
+## R3.1i 갈림길 합류 인계: 경로 연속성 판단 (R3.1h 기반)
+
+- 사용자 지시: 차량 횡편차·방위 대신 합류 경로와 전방 차선 경로의 위치·방향 연속성으로 인계, PathArbiter 승인 후 LANE 전환, 인계 직후 경로 급변 방지,
+  한쪽 차선 유실 시 남은 차선 + 차로폭, 합류 직후 90도 코너, 불필요 조건 삭제, 진입·A/B·내부 주행·충돌·섬·경로 유실 정지 유지
+- 변경: 합류 단계 차선 후보(LaneFollow) 생성·코너 추적 시작, 같은 통로면 차선 후보를 인계 경로로 제출(finalize 승인 확인), 아니면 차선 후보 연결 합류 경로, 없으면 외곽선 경로.
+  handover_·exit_odo_·exit_w_·LaneFollow Branch 출처 유지 규칙 삭제. sim_world 섬 도로 차선 색·단일선 중심선 결함 수정
+- 결과: docs/results/R3_1i_merge_handover.txt. ctest 10/10, test_branch 50 PASS (합류 9 신규). 220116 재생 경로 유실 없음. 실차·Jetson 미검증
+

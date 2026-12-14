@@ -19,7 +19,8 @@ void LaneFollowMission::perceive(const PlanContext& c, MissionBoard& b) {
   cand_.reset(); arc_cand_.reset(); b.lane_cand.reset();
   if (!c.new_lane) return;
   // (R3.1d) 갈림길 경로(BRANCH) 추종 중에는 코너 추적 누적 안 함 (섬 경계선 꺾임을 코너 안쪽선으로 고정하지 않도록). 그 밖의 코너 동작은 그대로
-  if (c.last_path == PathRequest::Branch) { corner_.reset(); corner_dir_ = 0; return; }
+  // (R3.1i) 합류 단계(역 V 통과 후)는 예외: 인계 후 추종할 차선 후보를 만들고 코너 추적을 미리 시작 (합류 직후 코너)
+  if (c.last_path == PathRequest::Branch && !b.branch_merge) { corner_.reset(); corner_dir_ = 0; return; }
   const LaneFrame& f = *c.new_lane; const Pose2& P = c.pose;
   CornerOutput co = corner_.update(f.has_left ? &f.left : nullptr, f.has_right ? &f.right : nullptr, f.center, f.pose, f.odo, f.stamp,
                                    f.left_yellow != 0, f.right_yellow != 0);
@@ -42,8 +43,6 @@ std::optional<ActivePath> LaneFollowMission::propose(const PlanContext& c, const
   return make_path(*cand_, arc_cand_ ? PathSource::Arc : PathSource::Lane, c, arc_cand_);
 }
 bool LaneFollowMission::keep(const PlanContext& c, const MissionPlan&, ActivePath& cur) const {
-  // (R3.1f) 갈림길 종료 인계 직후 (BRANCH 주기에는 코너 추적 미누적 -> 첫 차선 후보 전): 갈림길 연결 경로를 갈림길 유지 조건으로 유지
-  if (cur.source == PathSource::Branch) return cur.world.size() > 1 && path_ahead(cur, c.pose) >= .25 && c.t - cur.stamp <= c_.lane_hold_s;
   if (cur.world.size() < 2 || !(cur.source == PathSource::Lane || cur.source == PathSource::Arc || cur.source == PathSource::Hold)) return false;
   bool arc_keep = cur.arc && corner_.arc_allowed(c.pose, c.odo, c.t);
   bool hold_ok = c.t - good_t_ <= c_.lane_hold_s && std::abs(c.odo - good_odo_) <= c_.lane_hold_m && path_ahead(cur, c.pose) >= .25;
@@ -386,8 +385,8 @@ std::optional<ActivePath> ConeMission::propose(const PlanContext& c, const Missi
 // ================= Branch =================
 BranchMission::BranchMission(const DriveConfig& c) : c_(c) { chk_.cfg = c.avoid; chk_.fp = c.fp; }
 void BranchMission::reset() { phase_ = "committed"; choice_ = 0; choice_why_.clear(); forget_fork(); veto_.clear(); veto_t_ = -1e18; veto_odo_ = 0; rejected_apex_ = kNaN; rejected_cam_ = false;
-  cool_ = -1e18; exit_odo_ = 0; exit_ = false; outer_w_.clear(); outer_new_ = false; rv_n_ = 0; rv_seen_ = false; ok_t0_ = kNaN;
-  exit_w_.clear(); exit_new_ = handover_ = false; ab_.clear(); ab_odo_ = -1e18; island_w_.clear(); enter_t_ = -1e18; }
+  cool_ = -1e18; exit_ = false; outer_w_.clear(); outer_new_ = false; rv_n_ = 0; rv_seen_ = false; ok_t0_ = kNaN;
+  done_ = false; hand_w_.clear(); merge_w_.clear(); hand_.clear(); ab_.clear(); ab_odo_ = -1e18; island_w_.clear(); enter_t_ = -1e18; }
 Polyline BranchMission::island(const PlanContext& c) const { return to_local(c.pose, island_w_); }
 void BranchMission::add_island(const PlanContext& c, const std::vector<Polyline>& legs) {   // 현재 차량좌표 다리 -> world .05 m 표본 (.03 m 중복 제외)
   // 같은 선의 이전 관측(이번 관측 다리의 x 구간 안, 다리에서 kIslandRefresh 이내)은 이번 관측으로 교체: 프레임 간 인식 편차가 합집합으로
@@ -408,27 +407,37 @@ void BranchMission::add_island(const PlanContext& c, const std::vector<Polyline>
     if (!dup) island_w_.push_back(w);
   }
 }
-void BranchMission::perceive(const PlanContext& c, MissionBoard&) {
-  // (R3.1e) BRANCH 중: 외곽선 추적 + 시야 기반 종료 판정. 종료 = 역 V 관측 이력 + 이후 역 V 미관측 + 정상 차선쌍(exit_pair_evidence)
-  //   + 현재 경로 -> 새 중앙 경로 연결·충돌 검사 통과, 네 조건을 kBranchExitHoldS 동안 동시 유지. 거리 상한 종료 없음 (외곽선 유실 시 기존 경로 유지·안전 기능)
-  // (R3.1f) 정상 차선쌍 = BEV 전체 범위의 전방 차선쌍 (코너 출구의 시작점 .85 m 제한 해제). 종료 단계(exit)는 그 중앙 경로에 연결한 경로를 추종,
-  //   차량 근처 정상 차선쌍(코너 출구와 같은 기준)이 보이면 기본 주행으로 인계
-  exit_ = false; outer_new_ = false; exit_new_ = false;
+void BranchMission::perceive(const PlanContext& c, MissionBoard& b) {
+  // (R3.1e) BRANCH 중: 외곽선 추적(분기 경로 = 외곽선 안쪽 차로폭/2). 거리 상한 종료 없음 (외곽선 유실 시 기존 경로 유지·안전 기능)
+  //   합류 단계(exit) 진입 = 역 V 관측 이력 + 이후 역 V 미관측 + 전방 정상 차선쌍(exit_pair_evidence 전방) 중앙 연결·충돌 검사 통과, kBranchExitHoldS 동안 유지 (R3.1f 그대로)
+  // (R3.1i) 합류 단계 = 경로 연속성 판단 (차량 정렬 판단 아님). 차선 후보 = LaneFollow 가 인계 후 실제로 추종할 경로 (차선쌍 중앙 / 한쪽 차선 + 차로폭 /
+  //   코너 안쪽선·원호, 합류 단계부터 코너 추적 시작).
+  //   - 현재 경로와 차선 후보가 같은 통로(PathArbiter 와 같은 기준: 근거리 공통구간 >= overlap_min, 최대 횡차 <= corridor_tol) -> 차선 후보 자체를 인계 경로로 제출
+  //     (인계 후 LANE 의 다음 후보도 같은 통로 -> 경로 급변 없음)
+  //   - 아니면 합류 경로 = 현재 경로에서 차선 후보로 hermite 연결(위치·방향·곡률 연속) + 공통 제약(LiDAR + 섬 경계 기억) 차체 영역 검사 통과 경로
+  //   - 둘 다 없으면 외곽선 경로 (기존 분기 경로 생성)
+  //   승인 = PathArbiter 실제 선택(공통 검증 rollout + 추종 가능성). 인계 경로가 승인된 다음 주기에만 LANE 전환 (finalize)
+  exit_ = false; outer_new_ = false; hand_w_.clear(); merge_w_.clear();
   if (c.last_path != PathRequest::Branch || !c.new_lane) return;
   const LaneFrame& f = *c.new_lane; const int s = side() > 0 ? 1 : -1; const double w = c_.lane_width;
-  auto pair_path = [&](bool near, bool connect) -> std::optional<Polyline> {   // 차선쌍 중앙(현재 차량좌표) -> 연결·충돌 검사 통과 경로
-    if (!f.has_left || !f.has_right) return std::nullopt;
-    Polyline pc = pair_center(f.left, f.right, w), cen = pc.size() >= 6 ? smooth58(pc) : Polyline{};
-    if (cen.size() < 6 || exit_pair_evidence(&f.left, &f.right, cen, w, near).empty()) return std::nullopt;
-    if (!connect) return cen;
-    double sb = kNaN; auto q = connect_path(c, to_local(c.pose, to_world(f.pose, cen)), c.pts, &sb);
-    if (!q || std::isfinite(sb)) return std::nullopt;
-    return q;
-  };
   if (phase_ == "exit") {
-    handover_ = pair_path(true, false).has_value();
-    if (auto q = pair_path(false, true)) { exit_w_ = to_world(c.pose, *q); exit_new_ = true; }
-    return;
+    if (!b.lane_cand) hand_ = "merge: no_lane_cand";
+    else {
+      const Polyline L = to_local(c.pose, *b.lane_cand);
+      Polyline a; if (c.active && c.active->world.size() > 1) a = to_local(c.pose, c.active->world);
+      Overlap ov; double diff = kNaN;
+      if (!a.empty() && path_overlap(a, L, ov, 0., c_.arbiter.near_x) && ov.x.back() - ov.x.front() >= c_.arbiter.overlap_min) {
+        diff = 0; for (size_t i = 0; i < ov.x.size(); ++i) diff = std::max(diff, std::abs(ov.ya[i] - ov.yb[i]));
+      }
+      char buf[80];
+      if (diff <= c_.arbiter.corridor_tol) { hand_w_ = *b.lane_cand; std::snprintf(buf, sizeof buf, "merge: handover diff=%.2f", diff); }
+      else {
+        double sb = kNaN; auto q = connect_path(c, L, c.pts, &sb);
+        if (q) merge_w_ = to_world(c.pose, *q);
+        std::snprintf(buf, sizeof buf, "merge: %s diff=%.2f block=%.2f", q ? "connect" : "no_connect", diff, sb);
+      }
+      hand_ = buf;
+    }
   }
   std::vector<Polyline> legs = legs_now(f, c.pose);
   Polyline prev; if (!outer_w_.empty()) prev = to_local(c.pose, outer_w_);
@@ -440,12 +449,20 @@ void BranchMission::perceive(const PlanContext& c, MissionBoard&) {
     std::vector<Polyline> in; for (auto& g : legs) if (&g != o && length(g) >= .25 && -s * project(ext, g.front()).lateral >= .15) in.push_back(g);
     add_island(c, in);
   }
+  if (phase_ == "exit") return;
+  auto pair_path = [&]() -> std::optional<Polyline> {   // 전방 차선쌍 중앙(현재 차량좌표) -> 연결·충돌 검사 통과 경로 (합류 단계 진입 판정 전용)
+    if (!f.has_left || !f.has_right) return std::nullopt;
+    Polyline pc = pair_center(f.left, f.right, w), cen = pc.size() >= 6 ? smooth58(pc) : Polyline{};
+    if (cen.size() < 6 || exit_pair_evidence(&f.left, &f.right, cen, w, false).empty()) return std::nullopt;
+    double sb = kNaN; auto q = connect_path(c, to_local(c.pose, to_world(f.pose, cen)), c.pts, &sb);
+    if (!q || std::isfinite(sb)) return std::nullopt;
+    return q;
+  };
   const bool rv = reverse_v(legs, *o, s, w);
   rv_n_ = rv ? rv_n_ + 1 : 0; if (rv_n_ >= kReverseVConfirm) rv_seen_ = true;
-  std::optional<Polyline> q; if (rv_seen_ && !rv) q = pair_path(false, true);
+  const bool q = rv_seen_ && !rv && pair_path().has_value();
   if (!q) ok_t0_ = kNaN; else if (!std::isfinite(ok_t0_)) ok_t0_ = c.t;
   exit_ = q && c.t - ok_t0_ >= kBranchExitHoldS;
-  if (exit_) { exit_w_ = to_world(c.pose, *q); exit_new_ = true; }
 }
 void BranchMission::observe(const PlanContext& c, MissionBoard& b) {
   const MissionConfig& m = c_.mission; const bool self = is_active(b, "BRANCH");
@@ -465,7 +482,7 @@ void BranchMission::observe(const PlanContext& c, MissionBoard& b) {
   }
   // 섬 경계 기억: 차량 뒤 1 m 밖 점만 삭제 (꼭짓점 통과로 해제하지 않음. 관측한 섬이 실제로 뒤로 지나가야 사라짐)
   island_w_.erase(std::remove_if(island_w_.begin(), island_w_.end(), [&](const Vec2& w) { return c.pose.to_local(w).x < -1.0; }), island_w_.end());
-  b.target_side = side(); b.island_w = island_w_;
+  b.target_side = side(); b.island_w = island_w_; b.branch_merge = self && phase_ == "exit";
   // 2) V: 기본 주행·공통 계획 중 감시 (R3.1h: 장애물·A/B 와 동시). 거부 조건은 V 관측과 독립 (갈림길이 아닌 형상을 V 로 해석하지 않음)
   if (self) return;
   if (c.odo < cool_ || !(is_active(b, "LANE") || is_active(b, "OBSTACLE"))) { forget_fork(); return; }
@@ -581,7 +598,7 @@ bool BranchMission::trigger(const PlanContext& c, const MissionBoard&) const {
 }
 void BranchMission::enter(const PlanContext& c, MissionBoard& b) {
   // (R3.1e) 진입 검사와 같은 외곽선으로 추적 시작, 종료 판정 상태 초기화
-  phase_ = "committed"; forget_fork(); outer_w_.clear(); exit_w_.clear(); rv_n_ = 0; rv_seen_ = false; ok_t0_ = kNaN; handover_ = false; enter_t_ = c.t;
+  phase_ = "committed"; forget_fork(); outer_w_.clear(); rv_n_ = 0; rv_seen_ = false; ok_t0_ = kNaN; hand_w_.clear(); hand_.clear(); done_ = false; enter_t_ = c.t;
   if (auto o = outer_now(c)) outer_w_ = to_world(c.pose, *o);
   b.reason = std::string("fork_and_sign ") + choice_ + " " + choice_why_;
 }
@@ -616,14 +633,16 @@ MissionResult BranchMission::update(const PlanContext& c, MissionBoard& b, Missi
   const MissionConfig& m = c_.mission;
   if (phase_ == "committed") {
     p.path = PathRequest::Branch; cap(p, m.v_branch, "branch");
-    if (exit_) { phase_ = "exit"; exit_odo_ = c.odo; handover_ = false; b.reason = "branch_merge"; }
+    if (exit_) { phase_ = "exit"; hand_w_.clear(); hand_.clear(); done_ = false; b.reason = "branch_merge"; }
   } else if (phase_ == "exit") {
-    // (R3.1f) 종료 단계: 외곽선 offset 경로 -> 전방 차선쌍 중앙 경로 연결 경로 추종. .30 m 이상 + 차량 근처 정상 차선쌍 관측 시 기본 주행 인계
+    // (R3.1f) 종료 단계: 합류 경로 추종. (R3.1i) 인계 경로가 직전 주기 PathArbiter 에 실제 승인된 경우만 기본 주행 전환 (승인 경로 그대로 LANE 이 유지)
     p.path = PathRequest::Branch; cap(p, m.v_branch, "branch_exit");
-    if (c.odo - exit_odo_ >= .30 && handover_) {
+    if (!hand_.empty()) p.info = hand_;
+    const bool done = done_; done_ = false;
+    if (done) {
       p.path = PathRequest::Lane;
       cool_ = c.odo + m.branch_cooldown_m; choice_ = 0; choice_why_.clear(); ab_.clear(); b.cues.drop(cat_cls(m.sign_a, m.sign_b)); phase_ = "committed";
-      outer_w_.clear(); exit_w_.clear(); rv_n_ = 0; rv_seen_ = false; ok_t0_ = kNaN; handover_ = false;
+      outer_w_.clear(); rv_n_ = 0; rv_seen_ = false; ok_t0_ = kNaN; hand_w_.clear(); hand_.clear();
       return {MissionNext::Lane, "branch_done"};
     }
   }
@@ -631,8 +650,10 @@ MissionResult BranchMission::update(const PlanContext& c, MissionBoard& b, Missi
 }
 std::optional<ActivePath> BranchMission::propose(const PlanContext& c, const MissionPlan& p, PlanTelemetry&) {
   // (R3.1e) 이번 차선 프레임에서 외곽선 추적 성공 시만 새 경로 (실패 프레임: keep -> 기존 경로 유지, 만료 시 기존 path_lost 안전 처리)
-  if (exit_new_) return make_path(exit_w_, PathSource::Branch, c);   // (R3.1f) 종료 판정/종료 단계: 전방 중앙 경로 연결 경로
-  if (phase_ == "exit" || !c.last_lane || !c.new_lane || !outer_new_) return std::nullopt;
+  // (R3.1i) 합류 단계: 인계 경로(차선 후보, 기본 주행 경로 출처) > 합류 경로(차선 후보 연결) > 외곽선 경로. 검증 = BranchMission::verify(LiDAR + 섬) + 추종 가능성
+  if (phase_ == "exit" && !hand_w_.empty()) return make_path(hand_w_, PathSource::Lane, c);
+  if (phase_ == "exit" && !merge_w_.empty()) return make_path(merge_w_, PathSource::Branch, c);
+  if (!c.last_lane || !c.new_lane || !outer_new_) return std::nullopt;
   (void)p;   // 방향 = side() (annotate 의 branch_side 와 같은 값)
   auto q = branch_path(c, c.pts);   // 외곽선 offset + 기존 경로 연결 (진입 검사와 같은 생성, 공통 제약 통과 연결만)
   if (!q) return std::nullopt;
@@ -648,6 +669,9 @@ bool BranchMission::verify(const PlanContext& c, const MissionPlan&, const Polyl
   std::string why; double mc;
   const Polyline isl = island(c);
   return chk_.verify(RoadFrame{}, local, *c.pts, c.k, std::max(c.speed, .2), 1.0, &mc, &why, &isl);
+}
+void BranchMission::finalize(const PlanContext& c, const ActivePath& next, MissionPlan&) const {
+  if (phase_ == "exit" && next.source == PathSource::Lane && next.stamp == c.t) done_ = true;   // 인계 경로가 이번 주기 실제 승인된 경우만 전환
 }
 
 // ================= Parking =================

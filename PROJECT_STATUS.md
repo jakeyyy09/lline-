@@ -15,6 +15,7 @@
 | R4.0 기준 | `r4.0` · `5f0dd37c2788c1f394534d927df42b41b317d9d1` |
 | 보존본 | `claude/beautiful-ride-l9b7rs` · R3.1j · `ae30c26b2be8de8907bb6bdeb13ab85479c28e54` |
 | 최신 실차 기록 | run80_20261215_003922, 설치본 R3.1j와 위 커밋 일치 |
+| R4.0b (작업 중) | 브랜치 `r4.0b`: 속도 정책 하한 0.30(천천히·갈림길·막힘·라바콘), 원호 중 차로 통로 판정 생략. **검증 미완료**: test_branch merge_corner 5건 FAIL(합류 조향 1틱 변화 기준), 사용자 결정 대기. VERSION·MANIFEST 미갱신(설치 차단). [기록](docs/results/R4_0b_speed_policy.md) |
 | R4.0a 검증 | [시험 결과 및 제한](docs/results/R4_0a_scene.md) · Jetson 및 실차 미검증 |
 | R4.0 검증 | [검증 보고서](docs/results/R4_0_trajectory.md) · Jetson 및 실차 미검증 |
 
@@ -244,3 +245,4 @@ git worktree add --detach ../lline-R4a origin/r4.0a
 | 2026-12-14 | R3.1j 장애물 회피 계획: DP 제한 완화·대체 후보·차로 통로 진입 확인·계획 불가 접근 중단 (docs/results/R3_1j_obstacle_planning.txt) |
 | 2026-12-15 | R4.0 별도 브랜치. 공통 계획기, XY 충돌 검사, 2 m 선행 관측 거리 일치. [시험 및 장착 전 확인](docs/results/R4_0_trajectory.md) |
 | 2026-12-15 | R4.0a 도로 관측 일관성, 단기 점유 기억과 가시거리 속도 제한, 도로 투영 분리, 조향 연속성 및 서보 시험. [결과](docs/results/R4_0a_scene.md) |
+| 2026-12-15 | R4.0b 속도 정책 수정 진행 (검증 미완료, test_branch 5건 결정 대기). [기록](docs/results/R4_0b_speed_policy.md) |

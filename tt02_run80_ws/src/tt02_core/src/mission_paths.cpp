@@ -529,13 +529,15 @@ void BranchMission::advise_idle(const PlanContext& c, const MissionBoard& b, Mis
   if (fork_n_ <= 0) return;
   cap(p, m.v_branch, "branch_approach");
   if (!fork_confirmed()) return;
+  // (R4.0b) v_branch_search == v_branch(.30) 이면 cap() 이 원인 표기를 바꾸지 않음 -> 같은 속도에서도 구체 원인(branch_no_sign 등) 기록. 속도 동작 동일
+  auto cap_s = [&](const char* src) { if (m.v_branch_search <= p.v_cap) { p.v_cap = m.v_branch_search; p.cap_source = src; } };
   // (R3.1d B안) 방향 확정이어도 분기 경로가 막혀 있으면 방향 미확인과 같은 감속 -> 꼭짓점 앞 정지, 매 주기 재검사(trigger)
   double s_blk = kNaN;
   if (choice_) {
     if (branch_clear(c, &s_blk)) return;
     // (R3.1h) 공통 계획 중 목표 영역(섬 확인 시 필수) 종단 경로가 있으면 정지 대신 탐색 속도로 진행 (도달 가능 여부 = 검증된 경로 존재)
-    if (is_active(b, "OBSTACLE") && b.goal_state == 1) { cap(p, m.v_branch_search, "branch_goal_plan"); return; }
-    cap(p, m.v_branch_search, "branch_path_blocked");
+    if (is_active(b, "OBSTACLE") && b.goal_state == 1) { cap_s("branch_goal_plan"); return; }
+    cap_s("branch_path_blocked");
     StopTarget st{true, apex_odo_ - m.front_x - m.branch_stop_gap, m.v_branch_search, false, "branch_path_blocked"};
     if (st.stop_odo - c.odo <= m.stop_coast_m) { st.hold = true; p.hold_brake = c.speed <= m.stopped_speed; }
     stop_at(p, st);
@@ -543,7 +545,7 @@ void BranchMission::advise_idle(const PlanContext& c, const MissionBoard& b, Mis
     return;
   }
   // 방향 미확인: 임의 선택 없이 감속 접근 -> 꼭짓점 앞 정지 -> 정지 상태에서 표지판 재탐색 (확인되면 trigger 로 진입)
-  cap(p, m.v_branch_search, "branch_no_sign");
+  cap_s("branch_no_sign");
   StopTarget st{true, apex_odo_ - m.front_x - m.branch_stop_gap, m.v_branch_search, false, "branch_no_sign"};
   if (st.stop_odo - c.odo <= m.stop_coast_m) { st.hold = true; p.hold_brake = c.speed <= m.stopped_speed; }
   stop_at(p, st); p.info = "branch: fork confirmed, waiting A/B sign";

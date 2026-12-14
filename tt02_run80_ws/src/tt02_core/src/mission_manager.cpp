@@ -62,7 +62,9 @@ void MissionManager::reset() {
 
 bool lane_corridor_hit(const PlanContext& c, const Polyline& pts, const DriveConfig& cfg) {
   if (pts.empty() || !c.road || !c.road->ok || c.road->frame.center.size() < 2) return false;
-  // Observe the forward corridor even while following an inner arc.
+  // (R4.0b) 코너 원호 추종 중에는 차로 통로 판정 생략 (R3.1j 방식). 원호 중 도로 모델 방위가 커서 통로 판정이 코너 밖 물체를
+  //   조기에 잡아 정책 감속(blocked_no_plan)이 지속됨 (실차 030443). 실제 경로(기본 경로 rollout) 충돌 검사·안전 감속은 그대로
+  if (c.active && c.active->source == PathSource::Arc) return false;
   return LatticeSearch::lane_blocked(c.road->frame, pts, c.road->lane_d, cfg.corridor_ahead, cfg.blocked_half);
 }
 void MissionManager::sense_obstacles(const PlanContext& c) {

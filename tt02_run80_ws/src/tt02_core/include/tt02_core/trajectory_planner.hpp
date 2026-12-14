@@ -45,6 +45,7 @@ class TrajectoryPlanner {
   bool preview(const PlanContext&, const RoadFrame&, const Polyline& lines, std::string& reason);
   int goal_state() const { return cache_.goal_state; }
   TrajectoryResult plan(const PlanContext&, MissionPlan&, PlanTelemetry&, PathMission*);
+  void limit_execution(const PlanContext&, const ActivePath&, MissionPlan&) const;
   bool preview_branch(const PlanContext&, const Polyline& reference, const Polyline& island, double* blocked);
   static std::optional<Polyline> connect(const DriveConfig& config, const Polyline& island, const PlanContext& c,
                                          Polyline ref, const Polyline* pts, double* s_first);

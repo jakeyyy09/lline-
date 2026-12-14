@@ -94,6 +94,75 @@ int main() {
   p.v_cap = .50;
   obstacle.advise_idle(ctx, board, p);
   check(p.v_cap <= cfg.mission.v_block, "missing_reference_cannot_release_pending_hazard");
+  Polyline axis{{0,0},{0,0},{1,0},{1,0}};
+  check(project(axis,{1.6,0}).station == 1 && project_road(axis,{1.6,0}).station == 1.6 &&
+        project_road(axis,{-.3,0}).station == -.3, "finite_vs_tangent_with_duplicate_endpoints");
+  LaneFrame jump = lane;
+  for (auto& q : jump.center) q.y += .35;
+  jump.stamp = 1.20;
+  auto held = history.update(&jump,nullptr,{.10,.05,0},.10,1.20,cfg);
+  check(held.held && !held.stable && std::abs(project_road(held.frame.center,{}).lateral-.05)<1e-6,
+        "reject_lateral_jump_reproject_last_good");
+  jump.stamp = 1.25;
+  history.update(&jump,nullptr,{},0,1.25,cfg);
+  auto repeated = history.update(&jump,nullptr,{},0,1.26,cfg);
+  check(repeated.held, "same_observation_cannot_confirm_switch");
+  jump.stamp = 1.30;
+  auto changed = history.update(&jump,nullptr,{},0,1.30,cfg);
+  check(changed.stable && !changed.held, "accept_three_consistent_new_frames");
+  auto expired = history.update(&jump,nullptr,{},0,1.71,cfg);
+  check(expired.expired && !expired.ok && expired.frame.center.empty(), "bounded_road_hold");
+
+  SceneHistory memory;
+  ScanFrame lidar;
+  lidar.pose_ok = true;
+  lidar.stamp = 2.;
+  LidarConfig lc;
+  std::vector<float> rays(720,4.f);
+  rays[0] = 1.;
+  auto sense = [&]() {
+    convert_scan(lc,cfg.fp,rays.data(),720,-kPi,kPi/360,lidar);
+    return memory.update(nullptr,&lidar,{},0,lidar.stamp,cfg);
+  };
+  sense();
+  rays[0] = 0;
+  for (int i=1; i<=4; ++i) { lidar.stamp = 2+i*.1; sense(); }
+  check(sense().occupied.size()==1,"remember_behind_dropout_four_scans");
+  rays[0] = 4;
+  lidar.stamp = 2.5;
+  check(sense().occupied.empty(),"clear_only_after_positive_free_observation");
+  rays[0] = 1;
+  lidar.stamp = 2.6;
+  sense();
+  rays[0] = 0;
+  lidar.stamp = 3.3;
+  auto free_scene = sense();
+  check(free_scene.occupied.empty(),"bounded_obstacle_memory");
+  ActivePath forward;
+  forward.world = road.center;
+  ctx.scan = &lidar;
+  ctx.road = &free_scene;
+  ctx.speed = .3;
+  auto limit = [&]() {
+    MissionPlan request;
+    request.v_cap = .5;
+    planner.limit_execution(ctx, forward, request);
+    return request;
+  };
+  check(limit().v_cap == .5, "isolated_dropout_does_not_slow_clear_lane");
+  for (int i=0;i<720;++i) if (i<=14 || i>=706) lidar.rays[i]=0;
+  auto slow_view = limit();
+  check(slow_view.v_cap > 0 && slow_view.v_cap < .5, "partial_visibility_limited_not_blocked");
+  for (int i=0;i<720;++i) if (i<=30 || i>=690) lidar.rays[i]=0;
+  auto blind = limit();
+  check(blind.hold_brake && blind.v_cap==0,"unobserved_inside_stopping_distance");
+  lidar.rays.assign(720,4);
+  lidar.angle_step = .0087;
+  lidar.first_angle = .01749;
+  check(limit().v_cap==.5, "rounded_full_scan_seam_is_not_blind");
+  lidar.first_angle = 0;
+  lidar.rays[0]=.25;
+  check(limit().hold_brake,"cannot_interpolate_across_occluder");
   std::printf("fails=%d\n", failures);
   return failures != 0;
 }

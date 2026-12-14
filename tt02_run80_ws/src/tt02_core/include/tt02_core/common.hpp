@@ -81,12 +81,16 @@ inline Polyline resample(const Polyline& p, double step) {
 }
 // 점-선분 최근접 (station, signed lateral(+좌), distance)
 struct Projection { double station = 0, lateral = 0, distance = kInf; size_t seg = 0; double heading = 0; };
-inline Projection project(const Polyline& p, Vec2 q) {
+inline Projection project_impl(const Polyline& p, Vec2 q, bool road) {
+  size_t last = p.size();
+  if (road) while (last > 1 && norm(p[last-1]-p[last-2]) < 1e-9) --last;
   Projection best; double s0 = 0, best_sq=kInf;
   for (size_t i = 0; i + 1 < p.size(); ++i) {
     Vec2 v = p[i + 1] - p[i]; double L = norm(v);
     if (L < 1e-9) continue;
-    double f = clip(dot(q - p[i], v) / (L * L), 0., 1.);
+    double f = dot(q - p[i], v) / (L * L);
+    if (!road || s0 > 0) f = std::max(0., f);
+    if (!road || i + 2 != last) f = std::min(1., f);
     Vec2 e=q-(p[i]+v*f); double d=dot(e,e);
     if (d < best_sq) {
       best_sq = d; best.station = s0 + f * L; best.seg = i;
@@ -101,4 +105,7 @@ inline Projection project(const Polyline& p, Vec2 q) {
   }
   return best;
 }
+// Finite paths stop at their endpoints. Road station continues along end tangents.
+inline Projection project(const Polyline& p, Vec2 q) { return project_impl(p, q, false); }
+inline Projection project_road(const Polyline& p, Vec2 q) { return project_impl(p, q, true); }
 }  // namespace tt02

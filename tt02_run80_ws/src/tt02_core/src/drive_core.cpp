@@ -143,12 +143,12 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   const ScanFrame* scan = in.scan && in.scan->pose_ok ? &*in.scan : nullptr;
   LocalScene road=scene_.update(last_lane_ ? &*last_lane_ : nullptr,scan,P,m.odo,now,c_);
   tel.lane_blocked = road.blocked;
-  PlanContext ctx; ctx.t = now; ctx.odo = m.odo; ctx.speed = m.speed; ctx.k = m.k_applied; ctx.pose = P;
+  PlanContext ctx; ctx.t = now; ctx.odo = m.odo; ctx.speed = m.speed; ctx.k = m.k_applied; ctx.previous_cmd = last_k_cmd_.load(); ctx.pose = P;
   ctx.new_lane = new_lane ? &*last_lane_ : nullptr; ctx.last_lane = last_lane_ ? &*last_lane_ : nullptr; ctx.new_signs = new_signs ? &*in.signs : nullptr;
   ActivePath cur; { std::lock_guard<std::mutex> l(out_mu_); cur = active_; }
   tel.block_s = road.block_s;   // (R3.1h) path_blocked / path_block_s 는 미션의 기본 경로 차체 영역 검사 결과로 기록
   if (road.frame.center.size() > 1) {
-    Projection pv = project(road.frame.center, {0, 0});
+    Projection pv = project_road(road.frame.center, {0, 0});
     tel.road_dl = road.frame.d_left; tel.road_dr = road.frame.d_right; tel.veh_d = pv.lateral; tel.veh_h = wrap(-pv.heading);
   }
   ctx.scan = scan; ctx.pts = &road.occupied; ctx.road = &road; ctx.hist = &hist_; ctx.last_path = last_path_; ctx.active = &cur;
@@ -165,6 +165,7 @@ PlanTelemetry DriveCore::plan_tick(double now) {
   if (!armed) { next = ActivePath{}; path_ok = false; }
   else if (!path_ok) { next = ActivePath{}; plan.v_cap = 0; plan.cap_source = road.ok ? "path_lost" : "road_stale"; }
   if (prov) prov->finalize(ctx, next, plan);
+  if (path_ok) missions_.planner.limit_execution(ctx, next, plan);
   {   // 게시: 계산 중 stop/start 로 세대가 바뀌었으면 버림 (이전 세대 계획이 주행을 다시 허가하지 않음)
     std::lock_guard<std::mutex> l(out_mu_);
     if (gen_ == gen) { active_ = next; plan_ = plan; plan_stamp_ = now; plan_gen_ = gen; }

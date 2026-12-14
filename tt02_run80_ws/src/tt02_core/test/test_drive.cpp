@@ -17,6 +17,25 @@ int main(int argc, char** argv) {
   const char* only = argc > 1 ? argv[1] : nullptr;
   auto want = [&](const char* n) { return !only || !std::strcmp(only, n); };
   Options vo; vo.verbose = only != nullptr;
+  for (int half : {4,6,15}) {
+    const char* name = half==4 ? "small_ray_gap" : half==6 ? "limited_visibility" : "blind_sector";
+    if (!want(name)) continue;
+    Road r;
+    r.build({{15,0}});
+    Options o=vo;
+    o.s_end=8;
+    o.t_max=18;
+    o.missing_half_deg=half;
+    bool slowed=false, blocked=false, restarted=false;
+    auto m=run(r,base(),o,[&](double, const PlanTelemetry& p, const ControlTelemetry& c, const Pose2&) {
+      if (p.cap_source=="visibility" && p.v_cap>0 && p.v_cap<.48) slowed=true;
+      if (p.cap_source=="visibility_stop") blocked=true;
+      if (blocked && c.v_target>0) restarted=true;
+    });
+    bool ok = half==15 ? blocked && !restarted && !m.reached && m.stopped_t>2 :
+              m.reached && !blocked && !m.brakes && slowed==(half==6);
+    report(name,ok && !m.offroad && !m.collided,m);
+  }
   // --- A. 직선 차로 추종
   if (want("lane_straight")) { Road r; r.build({{15, 0}}); Options o = vo; o.s_end = 12; auto m = run(r, base(), o);
     char e[64]; std::snprintf(e, sizeof e, "path_pub=%d path_bad=%d", m.path_pub, m.path_bad);

@@ -1,6 +1,6 @@
 # TT-02 Run80 PROJECT_STATUS
 
-새 채팅은 이 문서 → R4 코드(브랜치 `r4.0`) → 최신 로그 순으로 보면 바로 이어서 작업할 수 있다.
+새 채팅은 이 문서 → R4 코드(브랜치 `r4.0a`) → 최신 로그 순으로 보면 바로 이어서 작업할 수 있다.
 코드 수정이나 주행 분석이 끝날 때마다 이 문서를 갱신한다.
 
 표기: **[확인]** 로그·재생으로 확인 / **[재생]** 기록 재생(개루프)에서만 확인 / **[폐루프]** 가정 형상 합성 시험에서만 확인 / **[미검증]** 실차 미확인 / **[가정]** 실측 안 한 설정값
@@ -11,9 +11,11 @@
 
 | 항목 | 값 |
 |---|---|
-| 버전 | R4.0 (`tt02_run80_ws/VERSION`) |
+| 버전 | R4.0a (`tt02_run80_ws/VERSION`) |
+| R4.0 기준 | `r4.0` · `5f0dd37c2788c1f394534d927df42b41b317d9d1` |
 | 보존본 | `claude/beautiful-ride-l9b7rs` · R3.1j · `ae30c26b2be8de8907bb6bdeb13ab85479c28e54` |
 | 최신 실차 기록 | run80_20261215_003922, 설치본 R3.1j와 위 커밋 일치 |
+| R4.0a 검증 | [시험 결과 및 제한](docs/results/R4_0a_scene.md) · Jetson 및 실차 미검증 |
 | R4.0 검증 | [검증 보고서](docs/results/R4_0_trajectory.md) · Jetson 및 실차 미검증 |
 
 R4.0은 별도 브랜치에서 개발한다. 아래 §4, §6, §7의 실차 결과와 과거 설계는 해당 R3 버전에만 적용한다.
@@ -112,7 +114,9 @@ R4.0은 별도 브랜치에서 개발한다. 아래 §4, §6, §7의 실차 결�
 | TrajectoryPlanner·LatticeSearch·SafetySupervisor·DriveCore (공통·안전) | 관련 시험 후 커밋 직전 전체 ctest + 4종 재생 |
 | 문서·설정 설명만 | 시험 없음 (MANIFEST 대상이면 재생성) |
 
-## 6. 최신 주행 결과와 R4.0
+## 6. 최신 주행 결과와 R4.0a
+
+[재생] 234411의 487.974초에 반전된 도로 모델을 기각했다. 기존 위험 경로는 승인되지 않았으나 경계 검증을 통과한 경로도 확보하지 못했다. [R4.0a 검증과 한계](docs/results/R4_0a_scene.md)
 
 [확인] 003922에서 R3.1j가 코너 후 장애물 앞에 멈췄다. [재생] 동일 입력에서 R4.0은 코너 중 감속하고 회피 궤적을 승인한다. 실제 통과 여부는 새 실차 주행이 필요하다. [결과와 재현 방법](docs/results/R4_0_trajectory.md)
 
@@ -218,8 +222,8 @@ bash tools/install/make_manifest.sh
 기존 설치본은 유지한다. R4 소스 비교용 작업 트리는 기존 저장소에서 별도로 만든다.
 
 ```bash
-git fetch origin r4.0
-git worktree add --detach ../lline-R4 origin/r4.0
+git fetch origin r4.0a
+git worktree add --detach ../lline-R4a origin/r4.0a
 ```
 
 기존 실행·출발·정지·상태·업로드 명령은 `run80`, `start`, `stop`, `status80`, `log80`이다. 기존 설치본에 대한 업데이트는 별도 작업이다.
@@ -239,3 +243,4 @@ git worktree add --detach ../lline-R4 origin/r4.0
 | 2026-12-14 | 234411(R3.1i) 실차 분석: 첫 장애물 좁은 통로 계획 불가 정지, LiDAR 위치 원인 아님 (plan_probe LX·rollout 최소 이격 출력 추가) |
 | 2026-12-14 | R3.1j 장애물 회피 계획: DP 제한 완화·대체 후보·차로 통로 진입 확인·계획 불가 접근 중단 (docs/results/R3_1j_obstacle_planning.txt) |
 | 2026-12-15 | R4.0 별도 브랜치. 공통 계획기, XY 충돌 검사, 2 m 선행 관측 거리 일치. [시험 및 장착 전 확인](docs/results/R4_0_trajectory.md) |
+| 2026-12-15 | R4.0a 도로 관측 일관성, 단기 점유 기억과 가시거리 속도 제한, 도로 투영 분리, 조향 연속성 및 서보 시험. [결과](docs/results/R4_0a_scene.md) |

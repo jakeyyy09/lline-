@@ -76,6 +76,12 @@ int main(int argc, char** argv) {
     //      횡단보도 정지(정지 출발) 후 3.45 m 앞 중앙 상자 앞면. 오른쪽 차로 상자(앞면 -.59), 왼쪽·오른쪽 차로 상자(앞면 +.61).
     //      통과 통로 = 중앙 상자 왼쪽(d .19) ~ 왼쪽 상자 오른쪽(d .54) 약 .35 m. 통과 확인 = 중앙 상자 옆(앞면 +.125)에서 d .27~.45 (왼쪽 통과).
 //      초기 횡위치·방위(곡선 탈출 상태 모사) 변형. 정지 출발 -> 실제 주행 속도·조향 상태로 폐루프
+    {"servo_delay_60ms", layout234411(3.45), true, 8.5, 0, 1, [](Options& o){ o.servo_delay_ticks=3; }, {}, {}, {6.575,.27,.45}},
+    {"servo_play", layout234411(3.45), true, 8.5, 0, 1, [](Options& o){ o.backlash=.03; }, {}, {}, {6.575,.27,.45}},
+    {"servo_gain_left", layout234411(3.45), true, 8.5, 0, 1, [](Options& o){ o.asymmetry=.05; }, {}, {}, {6.575,.27,.45}},
+    {"servo_gain_right", layout234411(3.45), true, 8.5, 0, 1, [](Options& o){ o.asymmetry=-.05; }, {}, {}, {6.575,.27,.45}},
+    {"servo_combined", layout234411(3.45), true, 8.5, 0, 1, [](Options& o){
+        o.servo_delay_ticks=3; o.backlash=.03; o.asymmetry=.05; }, {}, {}, {6.575,.27,.45}},
     {"run234411_like", layout234411(3.45), true, 8.5, 0, 1, nullptr, {}, {}, {3 + 3.45 + .125, .27, .45}},
     {"run234411_yaw_left", layout234411(3.45), true, 8.5, -.30, 1, [](Options& o) { o.yaw0 = .30; }, {}, {}, {3 + 3.45 + .125, .27, .45}},
     {"run234411_yaw_right", layout234411(3.45), true, 8.5, .10, 1, [](Options& o) { o.yaw0 = -.20; }, {}, {}, {3 + 3.45 + .125, .27, .45}},

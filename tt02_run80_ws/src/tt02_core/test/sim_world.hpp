@@ -73,8 +73,12 @@ struct Road {
 };
 
 struct Options {
+  // Plant only. Odometry and planner still use nominal PWM calibration.
+  int servo_delay_ticks = 0;  // 20 ms/tick
+  double backlash = 0, asymmetry = 0;  // curvature deadband, signed gain error
   double lane_latency = .08, lane_hz = 15, sign_latency = .10, scan_latency = .03;
   bool scan_drop = false; double scan_drop_t = 1e9;      // 이 시각 이후 스캔 중단
+  int missing_half_deg = -1;  // front sector dropout after 2 s, other beams still valid
   double scan_blind_t = 1e9;                             // 이 시각 이후 스캔은 오지만 반사 없음 (센서 차폐·이상)
   bool motion_drop = false; double motion_drop_t = 1e9;
   double lane_drop_t0 = 1e9, lane_drop_t1 = -1;          // 차선 인식 공백 구간
@@ -132,6 +136,8 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
   struct Pend { double avail; LaneFrame f; }; std::vector<Pend> lanes; struct PS { double avail; ScanFrame f; }; std::vector<PS> scans;
   struct Hist { double t; Pose2 p; double odo; }; std::vector<Hist> hist;
   double next_lane = 0, next_scan = 0, next_sign = 0, next_plan = 0, next_steer = 0; uint32_t seq = 0, sseq = 0;
+  std::vector<double> delayed(o.servo_delay_ticks+1,0.);
+  double physical_k = 0;
   PlanTelemetry pt; ControlTelemetry ct; bool prev_brake = false; int steer_us = 1730; uint32_t last_seq = 0; double last_kc = kNaN;
   Pose2 est = pose; std::mt19937 nrng(11); std::normal_distribution<double> N01(0, 1);   // est: 코어가 받는 추정 자세 (오차 없으면 pose 와 동일)
   double dbg_t = -1;   // SIM_DBG: 계획 주기별 진단 출력 (verbose 시험 전용)
@@ -233,10 +239,17 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     if (t >= next_scan && !(o.scan_drop && t >= o.scan_drop_t)) {
       next_scan += .1; ScanFrame s; s.stamp = t + o.scan_stamp_err; s.odo = car.odo * o.odo_scale;   // 자세는 DriveCore 가 PoseHistory 로 결합
       const bool blind = t >= o.scan_blind_t; s.n_beams = 360; s.n_valid = blind ? 0 : 360;   // [합성] 장애물 없는 광선은 rmax 밖 벽 반사
+      s.first_angle = -pose.yaw; s.angle_step = kPi/180; s.origin = {lc.lx,0};
+      s.rays.resize(360);
       Vec2 org{pose.x + lc.lx * std::cos(pose.yaw), pose.y + lc.lx * std::sin(pose.yaw)};
       for (int a = 0; a < 360; ++a) {
         double ang = a * kPi / 180; Vec2 d{std::cos(ang), std::sin(ang)}; double best = lc.rmax, tt;
         for (auto& b : boxes) if (ray_box(org, d, b, tt) && tt < best) best = tt;
+        if (!blind && t >= 2 && std::abs(wrap(ang-pose.yaw))*180/kPi <= o.missing_half_deg+.01) {
+          --s.n_valid;
+          continue;
+        }
+        s.rays[a] = blind ? 0 : best;
         if (best >= lc.rmax || blind) continue;
         Vec2 q = pose.to_local({org.x + d.x * best, org.y + d.y * best});
         if (q.x < lc.roi_x0 || q.x > lc.roi_x1 || q.y < lc.roi_y0 || q.y > lc.roi_y1 || in_self(lc, fp, q)) continue;
@@ -279,7 +292,11 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     if (ct.brake && !prev_brake) ++M.brakes;
     prev_brake = ct.brake;
     double o0 = car.odo; car.step(us, .02); double v = (car.odo - o0) / .02; M.dist += std::abs(car.odo - o0);
-    kinematic_step(pose, k, v, .02);
+    delayed[it % delayed.size()] = k;
+    double requested = delayed[(it+1) % delayed.size()];
+    requested *= 1 + (requested > 0 ? o.asymmetry : -o.asymmetry);
+    physical_k = clip(physical_k, requested-o.backlash, requested+o.backlash);
+    kinematic_step(pose, physical_k, v, .02);
     kinematic_step(est, k * (1 + o.k_scale_err), v * o.odo_scale, .02); est.yaw += o.yaw_drift * std::abs(v * .02);   // 추정 자세: 곡률 적분 (IMU 없음)
     for (auto& b : boxes) { double c = body_clear(pose, b); M.min_clear = std::min(M.min_clear, c); if (c <= 0) M.collided = true; }
     Projection pr = road.proj({pose.x, pose.y});

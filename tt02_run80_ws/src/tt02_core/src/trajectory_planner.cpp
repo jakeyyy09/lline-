@@ -29,11 +29,11 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
     bool end_bad = false;
     if (std::isfinite(rf.goal)) {  // (R3.1h) 목표 적합성: 경로 끝이 목표 영역 밖이면 재계획 (직전 계획이 도달 불가면
                                    // .20 m 주행마다만 재평가)
-      Projection pe = project(rf.center, lp.back());
+      Projection pe = project_road(rf.center, lp.back());
       end_bad = std::abs(pe.lateral - rf.goal) > std::max(.03, rf.lane_width / 2 - planner.fp.half - k.edge_margin) &&
                 !(goal_state == 3 && c.odo - goal_odo_ < .20);
     } else if (!rf.lanes.empty()) {  // 경로 끝 = 차로 중심 정렬
-      Projection pe = project(rf.center, lp.back());
+      Projection pe = project_road(rf.center, lp.back());
       double b = kInf;
       for (double l : rf.lanes) b = std::min(b, std::abs(pe.lateral - l));
       end_bad = b > k.keep_end_tol;
@@ -64,13 +64,13 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
   }
   std::vector<Vec2> prev_sd;  // 확정 경로를 현재 도로좌표 (s,d) 로 -> 경로 연속성 비용
   if (prev) {
-    Projection pv = project(rf.center, {0, 0});
+    Projection pv = project_road(rf.center, {0, 0});
     for (auto& q : lp) {
-      Projection pr = project(rf.center, q);
+      Projection pr = project_road(rf.center, q);
       prev_sd.push_back({pr.station - pv.station, pr.lateral});
     }
   }
-  AvoidPlan ap = prepared ? *prepared : planner.plan(rf, *c.pts, c.k, c.speed, prev_sd, limit, &extra);
+  AvoidPlan ap = prepared ? *prepared : planner.plan(rf, *c.pts, c.k, c.speed, prev_sd, limit, &extra, c.previous_cmd);
   if (reason) *reason = ap.reason;
   goal_state = ap.goal_state;
   if (goal_state == 3) goal_odo_ = c.odo;
@@ -306,13 +306,14 @@ bool TrajectoryPlanner::preview_branch(const PlanContext& c, const Polyline& ref
 }
 bool TrajectoryPlanner::preview(const PlanContext& c, const RoadFrame& road, const Polyline& lines,
                                 std::string& reason) {
-  prepared_t_ = c.t;
-  prepared_ = cache_.planner.plan(road, *c.pts, c.k, c.speed, {}, config_.mission.v_obstacle, &lines);
-  reason = prepared_->reason;
+  prepared_.reset();
   if (c.road && (!c.road->stable || (c.active && c.active->arc && std::abs(c.road->heading) > .60))) {
     reason = "unstable_road";
     return false;
   }
+  prepared_t_ = c.t;
+  prepared_ = cache_.planner.plan(road, *c.pts, c.k, c.speed, {}, config_.mission.v_obstacle, &lines, c.previous_cmd);
+  reason = prepared_->reason;
   return prepared_->ok;
 }
 TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& mission, PlanTelemetry& tel,
@@ -325,13 +326,21 @@ TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& miss
     source_ = g.source;
   }
   const auto& k = config_;
+  if (g.search && c.road && c.road->expired) {
+    tel.avoid_reason = "road_expired";
+    mission.hold_brake = true;
+    return {};
+  }
   if (g.search && c.road && !c.road->scan_fresh) {
     tel.avoid_reason = "scan_unavailable";
     return {};
   }
   // Return to the observed route only if the same motion can safely continue.
   // A different forward target is connected from the current state instead.
-  if (g.resume && g.reference && c.scan && c.road && c.road->ok && c.road->scan_fresh) {
+  // A held road may support continued search, but cannot validate a return
+  // to the rejected camera frame.
+  if (g.resume && g.reference && c.scan && c.road && c.road->ok && c.road->scan_fresh &&
+      (!g.search || c.road->stable)) {
     auto local = to_local(c.pose, *g.reference);
     bool aligned = std::abs(project(local, {}).lateral) < cfg.corridor_tol;
     if (g.source == PathSource::Branch) {
@@ -391,5 +400,38 @@ TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& miss
       nominal = make_path(*g.reference, g.source, c, g.arc);
   }
   return decide(c, mission, cur, nominal, provider);
+}
+// Keep the long candidate for replanning. Authorize motion only over the
+// observed prefix, including the next 20 Hz planning interval in the delay.
+void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& path, MissionPlan& p) const {
+  if (p.v_cap <= 0 || !c.road || p.steer_override_us) return;
+  if (c.road->held && path.lattice) cap(p, config_.mission.v_block, "road_hold");
+  if (!c.scan || !c.road->scan_fresh || c.scan->rays.empty()) return;
+  const auto& s = config_.safety;
+  const double brake_delay = s.latency + .05;
+  // Reserve another scan interval for target speed. A speed at the exact
+  // emergency threshold would trigger repeated brake pulses between scans.
+  const double delay = brake_delay + .10;
+  auto stop = [&](double v, double lag) { return v*lag + v*v/(2*s.decel) + s.buffer; };
+  const double need = stop(std::max(c.speed,p.v_cap), delay);
+  Reference ref;
+  ref.lattice = path.lattice;
+  std::optional<ArcModel> arc;
+  if (path.arc) arc = path.arc->moved(c.pose);
+  bool built = ref.build(to_local(c.pose,path.world));
+  std::vector<Pose2> poses;
+  double room = 0;
+  if ((built || arc) && rollout(ref,arc ? &*arc : nullptr,{},c.k,std::max(.05,c.speed),
+                                std::min(s.horizon,need+.04),cache_.planner.sm,poses,1./kSteerRate,p.v_cap)) {
+    room = LocalScene::visible(*c.scan,c.pose,poses,config_.fp,s.margin);
+    room = std::min(room,SafetySupervisor::free_distance(poses,c.road->occupied,config_.fp,s.margin,nullptr));
+  }
+  if (room <= stop(std::max(0.,c.speed), brake_delay)) {
+    cap(p,0,"visibility_stop");
+    p.hold_brake = true;
+  } else if (room < need) {
+    const double a = s.decel;
+    cap(p,std::sqrt(a*a*delay*delay + 2*a*(room-s.buffer))-a*delay,"visibility");
+  }
 }
 }  // namespace tt02

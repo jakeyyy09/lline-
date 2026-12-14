@@ -43,11 +43,11 @@ Polyline extended(const Polyline& center, double horizon) {
 bool LatticeSearch::lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead,
                                  double half_w, double* s_first) {
   if (road.center.size() < 2) return false;
-  auto axis = extended(road.center, s_ahead);
-  Projection v = project(axis, {0, 0});
+  const auto& axis = road.center;
+  Projection v = project_road(axis, {0, 0});
   double sf = kInf;
   for (auto& p : pts) {
-    Projection q = project(axis, p);
+    Projection q = project_road(axis, p);
     double s = q.station - v.station;
     if (s > .05 && s < s_ahead && std::abs(q.lateral - lane_d) <= half_w) sf = std::min(sf, s);
   }
@@ -178,7 +178,7 @@ void thin(std::vector<State>& pool, std::vector<State>& beam, int width) {
 }  // namespace
 
 AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double k0, double speed,
-                              const std::vector<Vec2>& prev, double limit, const Polyline* lines) const {
+                              const std::vector<Vec2>& prev, double limit, const Polyline* lines, double previous_cmd) const {
   AvoidPlan out;
   const bool goal = std::isfinite(road.goal);
   out.goal_state = goal ? 3 : 0;
@@ -268,6 +268,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
   out.reason = "goal_unreachable";
   for (size_t n = 0; n < ends.size() && out.checked < cfg.finalists; ++n) {
     const auto& a = ends[n];
+    if (out.ok && a.rank >= out.cost) break;  // sorted lower bound, nonnegative switch cost
     if (road.goal_hard && !reached(a)) continue;
     Polyline path(depth * samples + 1);
     int parent = int(n);
@@ -281,24 +282,33 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
     // Keep reference data past the last verified station for the tracker.
     Vec2 t{std::cos(a.pose.yaw), std::sin(a.pose.yaw)};
     for (int j = 0; j < 5; ++j) path.push_back(path.back() + t * .04);
+    double cost = a.rank;
+    if (std::isfinite(previous_cmd)) {
+      Reference ref;
+      ref.lattice = true;
+      TrackCmd first;
+      if (!ref.build(path) || !geometric_track(ref, std::max(.05, speed), {}, nullptr, first)) continue;
+      cost += .08 * sq(first.k - previous_cmd);
+      if (out.ok && cost >= out.cost) continue;
+    }
     std::string why;
     double mc;
     ++out.checked;
     if (!verify(road, path, pts, k0, speed, cfg.horizon, &mc, &why, lines, true, a.target)) {
-      out.reason = "verify_" + why;
+      if (!out.ok) out.reason = "verify_" + why;
       continue;
     }
     out.ok = true;
     out.path = std::move(path);
-    out.cost = a.rank;
+    out.cost = cost;
     out.min_clear = mc;
     out.speed = a.target;
     out.lane = a.lane;
     out.reason = "lattice";
     out.goal_state = !goal ? 0 : reached(a) ? 1 : possible ? 2 : 3;
     out.d = std::move(offsets);
+    out.s.clear();
     for (int i = 1; i <= depth; ++i) out.s.push_back(step * i);
-    break;
   }
   return out;
 }

@@ -96,6 +96,9 @@ struct LocalScene {
   RoadFrame frame; bool ok = false;
   Polyline observed, occupied;  // latest scan vs short-lived, pose-compensated union
   bool stable=true, scan_fresh=false;
+  bool held = false, expired = false;
+  // Distance on this rollout before the swept front enters unobserved space.
+  static double visible(const ScanFrame&, const Pose2&, const std::vector<Pose2>&, const Footprint&, double margin);
   double heading=0;
   double lane_d = 0;                  // 자차가 속한 차로 중심 횡위치 (frame.center 기준)
   bool blocked = false;               // 자차 차로 전방 점유 (LiDAR, 차선 모델 차로 중심 기준) - (R3.1h) 기록용 진단값 (판단은 기본 경로 차체 영역 검사)
@@ -108,9 +111,11 @@ class SceneHistory {
  public:
   LocalScene update(const LaneFrame*, const ScanFrame*, const Pose2&, double odo, double now, const DriveConfig&);
  private:
-  std::optional<ScanFrame> last_, previous_;
-  double lane_stamp_=kNaN, heading_=0, width_=0;
-  int consistent_=0;
+  struct Return { Vec2 world; double stamp; };
+  std::vector<Return> memory_;
+  double scan_stamp_ = -kInf;
+  std::optional<LaneFrame> accepted_, pending_;
+  int consistent_ = 0;
 };
 
 struct PlanContext {
@@ -123,6 +128,7 @@ struct PlanContext {
   const LocalScene* road = nullptr;
   const PoseHistory* hist = nullptr;
   const ActivePath* active = nullptr;     // 현재 확정 경로 (TrajectoryPlanner 결정 전)
+  double previous_cmd = kNaN;
   PathRequest last_path = PathRequest::None;   // 직전 주기 경로 요청
 };
 

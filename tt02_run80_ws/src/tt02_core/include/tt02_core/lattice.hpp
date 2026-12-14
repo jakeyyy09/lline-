@@ -48,7 +48,7 @@ class LatticeSearch {
   SteerModel sm;
   // pts: 장애물 점(계획 시점 차량좌표). prev_d: 이전 계획을 현재 도로좌표로 옮긴 (s,d) (없으면 빈 벡터)
   AvoidPlan plan(const RoadFrame& road, const Polyline& pts, double k0, double speed, const std::vector<Vec2>& prev_sd,
-                 double limit = .30, const Polyline* lines = nullptr) const;
+                 double limit = .30, const Polyline* lines = nullptr, double previous_cmd = kNaN) const;
   // 현재 차로 전방 점유 여부 (회피 필요 판단)
   static bool lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead, double half_w,
                            double* s_first = nullptr);

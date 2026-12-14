@@ -25,6 +25,10 @@ struct ScanFrame {
   int n_beams = 0, n_valid = 0;   // 전체 광선 수, 유효 측정 광선 수 (센서 측정범위 [range_min, range_max] 안; ROI·처리 rmax 무관)
   int n_out = 0;                  // 측정범위 밖 거리값 (무반사 inf 포함, 1000 m 등 비정상값)
   int n_band = 0;                 // 차체 외곽 밖 3 cm 이내 점 수 (진단: 정지 상태에서 계속 나오면 차체 돌출부 반사 의심 -> self_boxes 실측 대상)
+  // Valid range before ROI cropping. Zero means unknown, never a free ray.
+  Vec2 origin{};
+  double first_angle = 0, angle_step = 0;
+  std::vector<float> rays;
   double rx = kNaN;               // 노드 수신 시각 (자세 대기시간 상한 판정용, 없으면 stamp)
 };
 
@@ -44,10 +48,15 @@ inline void convert_scan(const LidarConfig& c, const Footprint& f, const float* 
                          double angle_inc, ScanFrame& out, double range_min = kNaN, double range_max = kNaN) {
   const double lo = std::max(c.rmin, std::isfinite(range_min) && range_min >= 0 ? range_min : 0.);
   const double hi = std::isfinite(range_max) && range_max > lo ? range_max : c.sensor_range_max;
+  out.origin = {c.lx,c.ly};
+  out.first_angle = c.angle_offset + (c.inverted ? -angle_min : angle_min);
+  out.angle_step = c.inverted ? -angle_inc : angle_inc;
+  out.rays.assign(n, 0);
   out.pts.clear(); out.pts.reserve(n); out.n_raw = 0; out.n_self = 0; out.n_beams = n; out.n_valid = 0; out.n_out = 0;
   for (int i = 0; i < n; ++i) {
     double r = ranges[i];
     if (!std::isfinite(r) || r < lo || r > hi) { ++out.n_out; continue; }
+    out.rays[i] = r;
     ++out.n_valid;                       // 측정범위 안 반사: 정상 빈 공간(먼 벽)과 센서 이상(무반사·비정상값) 구분용
     if (r > c.rmax) continue;
     double a = angle_min + angle_inc * i; if (c.inverted) a = -a; a += c.angle_offset;

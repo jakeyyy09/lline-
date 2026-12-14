@@ -26,7 +26,7 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
     std::vector<double> v;
     for (auto& p : ln)
       if (p.x > .45 && p.x < 1.3) {
-        Projection q = project(f.center.size() > 1 ? ctr : f.center, p);
+        Projection q = project_road(ctr, p);
         v.push_back(q.lateral);
       }
     if (v.size() < 3) return kNaN;
@@ -70,7 +70,7 @@ LocalScene LocalScene::build(const LaneFrame* last, const Pose2& P, double odo, 
   if (r.ok) r.frame = road_from_lane(*last, P, c.lane_width);
   r.ok = r.ok && r.frame.center.size() > 1;
   if (r.ok) {
-    Projection pv = project(r.frame.center, {0, 0});
+    Projection pv = project_road(r.frame.center, {0, 0});
     r.heading = pv.heading;
     double bd = kInf;
     for (double l : r.frame.lanes)
@@ -87,43 +87,122 @@ LocalScene LocalScene::build(const LaneFrame* last, const Pose2& P, double odo, 
   return r;
 }
 
-// ---------------- CueFilter (Mission._filter_dets) ----------------
+namespace {
+// Measure in the scan frame. No-return holes may be bridged only with clear
+// support on BOTH sides. Never interpolate behind an actual return.
+enum class RayTest { ReplaceMemory, CheckFront };
+bool ray_support(const ScanFrame& s, Vec2 world, RayTest test, double gap = 0) {
+  const int n = int(s.rays.size());
+  const double step = std::abs(s.angle_step);
+  if (!n || !(step > 1e-6) || !std::isfinite(s.first_angle)) return false;
+  Vec2 q = s.pose.to_local(world) - s.origin;
+  double angle = wrap(std::atan2(q.y,q.x) - s.first_angle);
+  if (s.angle_step < 0) angle = -angle;
+  if (angle < 0) angle += 2*kPi;
+  // Logged angle increments are rounded to 4 decimals. Preserve the gap
+  // between the last and first beam, rather than wrapping onto a later ray.
+  const double seam = 2*kPi-(n-1)*step;
+  const bool full = std::abs(seam-step) <= std::max(2*step,n*.00005);
+  int i = int(std::round(angle/step));
+  if (full && i >= n) i = 2*kPi-angle < angle-(n-1)*step ? 0 : n-1;
+  auto range = [&](int j) {
+    if (full) j = (j % n + n) % n;
+    return j >= 0 && j < n ? double(s.rays[j]) : 0.;
+  };
+  const double r = norm(q);
+  if (test == RayTest::ReplaceMemory) {
+    // A matching new sample replaces the remembered one. Otherwise require
+    // three positive rays beyond the old point before erasing it.
+    if (std::abs(range(i)-r) < .01 && std::abs(wrap(angle-i*step))*r < .01) return true;
+    return range(i) > r+.03 && range(i-1) > r+.03 && range(i+1) > r+.03;
+  }
+  if (range(i) > 0) return range(i) > r;
+  // In the five recordings even open approaches lose up to 24 half-degree
+  // beams at p95. Limit interpolation by physical width AND angular extent.
+  const int span = int(std::min(.30, gap/std::max(.01,r))/step);
+  int used = 0;
+  double support = kInf;
+  for (int dir : {-1,1}) {
+    int j = 1;
+    while (j <= span && !range(i+dir*j)) ++j;
+    if (j > span || range(i+dir*j) <= r+.03) return false;
+    support = std::min(support, range(i+dir*j)-r);
+    used += j;
+  }
+  // Near a depth discontinuity only interpolate sub-margin dropouts.
+  return used <= span && (support > .50 || used*step*r <= .03);
+}
+
+// Compare the same physical cross sections, independent of the selected lane.
+bool coherent(const RoadFrame& old, const RoadFrame& cur) {
+  if (old.center.size()<2 || cur.center.size()<2) return false;
+  for (double x : {.30,.60,.90}) {
+    Projection a = project_road(old.center,{x,0}), b = project_road(cur.center,{x,0});
+    if (std::abs(wrap(a.heading-b.heading)) > .20 ||
+        std::abs((old.d_left-a.lateral)-(cur.d_left-b.lateral)) > .12 ||
+        std::abs((old.d_right-a.lateral)-(cur.d_right-b.lateral)) > .12) return false;
+  }
+  return true;
+}
+}  // namespace
+
+double LocalScene::visible(const ScanFrame& scan, const Pose2& pose, const std::vector<Pose2>& poses,
+                           const Footprint& fp, double margin) {
+  double dist = 0;
+  for (size_t i=0; i<poses.size(); ++i) {
+    const Pose2 p = pose.compose(poses[i]);
+    for (int j=-4; j<=4; ++j) {
+      Vec2 edge = p.to_world({fp.front+margin,(fp.half+margin)*j/4.});
+      if (!ray_support(scan,edge,RayTest::CheckFront,fp.half+margin)) return dist;
+    }
+    if (i) dist += std::hypot(poses[i].x-poses[i-1].x, poses[i].y-poses[i-1].y);
+  }
+  return dist;
+}
 
 LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, const Pose2& pose, double odo, double now,
                                 const DriveConfig& cfg) {
-  auto fresh = [&](const ScanFrame& s) {
-    return s.pose_ok && s.stamp <= now && now - s.stamp <= cfg.safety.max_scan_age &&
-           s.n_beams >= cfg.safety.min_beams && s.n_valid >= cfg.safety.min_valid;
-  };
-  const bool valid = scan && fresh(*scan);
+  const bool valid = scan && scan->pose_ok && scan->stamp <= now && now-scan->stamp <= cfg.safety.max_scan_age &&
+                     scan->n_beams >= cfg.safety.min_beams && scan->n_valid >= cfg.safety.min_valid;
   Polyline current;
   if (valid) {
-    if (!last_ || scan->stamp > last_->stamp) {
-      previous_ = std::move(last_);
-      last_ = *scan;
+    current = to_local(pose,to_world(scan->pose,scan->pts));
+    if (scan->stamp > scan_stamp_) {
+      scan_stamp_ = scan->stamp;
+      memory_.erase(std::remove_if(memory_.begin(),memory_.end(),[&](const Return& p) {
+        return now-p.stamp > .60 || ray_support(*scan,p.world,RayTest::ReplaceMemory);
+      }),memory_.end());
+      for (auto q : scan->pts) memory_.push_back({scan->pose.to_world(q),scan_stamp_});
     }
-    current = to_local(pose, to_world(scan->pose, scan->pts));
   }
-  auto scene = LocalScene::build(lane, pose, odo, now, current, cfg);
+  auto build = [&](const LaneFrame* f) { return LocalScene::build(f,pose,odo,now,current,cfg); };
+  auto scene = build(lane);
+  // Commit a new geometry only after three different, coherent observations.
+  // A jump never updates the baseline against which the next frame is judged.
+  if (scene.ok && (!pending_ || lane->stamp > pending_->stamp)) {
+    bool follows = pending_ && lane->stamp-pending_->stamp < cfg.lane_max_age &&
+                   coherent(road_from_lane(*pending_,pose,cfg.lane_width),scene.frame);
+    consistent_ = follows ? std::min(3, consistent_+1) : 1;
+    pending_ = *lane;
+    if (consistent_ >= 3 || (accepted_ && now-accepted_->stamp <= .40 &&
+        coherent(road_from_lane(*accepted_,pose,cfg.lane_width),scene.frame))) accepted_ = *lane;
+  }
+  if (accepted_) {
+    const bool mismatch = !scene.ok || lane->stamp != accepted_->stamp;
+    if (mismatch) scene = build(&*accepted_);
+    scene.expired = !scene.ok || now-accepted_->stamp > .40;
+    scene.held = !scene.expired && (mismatch || now-accepted_->stamp > .30);
+    if (scene.expired) {
+      scene.ok = false;
+      scene.frame = {};
+      scene.blocked = false;
+      scene.block_s = kNaN;
+    }
+  }
+  scene.stable = accepted_.has_value() && scene.ok && !scene.held;
   scene.scan_fresh = valid;
-  // Occlusion is not evidence of free space. Retain one earlier scan, never
-  // use its returns to confirm a new detection or to authorize stale motion.
-  if (valid && previous_ && fresh(*previous_) && previous_->stamp < scan->stamp) {
-    for (auto q : previous_->pts) scene.occupied.push_back(pose.to_local(previous_->pose.to_world(q)));
-  }
-  if (!scene.ok)
-    consistent_ = 0;
-  else if (lane->stamp != lane_stamp_) {
-    double heading = wrap(pose.yaw + scene.heading);
-    double width = scene.frame.d_left - scene.frame.d_right;
-    bool coherent = lane->stamp > lane_stamp_ && lane->stamp - lane_stamp_ < cfg.lane_max_age &&
-                    std::abs(wrap(heading - heading_)) < .20 && std::abs(width - width_) < cfg.lane_width * .6;
-    consistent_ = coherent ? std::min(3, consistent_ + 1) : 1;
-    heading_ = heading;
-    width_ = width;
-    lane_stamp_ = lane->stamp;
-  }
-  scene.stable = consistent_ >= 3;
+  if (valid) for (const auto& m : memory_)
+    if (m.stamp < scan->stamp && now-m.stamp <= .60) scene.occupied.push_back(pose.to_local(m.world));
   return scene;
 }
 }  // namespace tt02

@@ -8,8 +8,15 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
   r.lane_width = lane_width;
   Polyline ctr = smooth_path(f.center);  // 인식 점 잡음 제거 (곡률 보존 국부 2차 회귀): 계획 기준선
   if (ctr.size() < 2) return r;
-  // 중심선을 차량 뒤 0.4 m 까지 접선 연장
-  Vec2 a = ctr[0], b = ctr[std::min<size_t>(3, ctr.size() - 1)];
+  // 중심선을 차량 뒤 0.4 m 까지 접선 연장. (R4.0d) 방향은 시작점에서 .5 m 이상 떨어진 첫 점 기준 [가정]
+  //   (첫 4점 기준은 근거리 평활 굴곡을 따라 차량 방위·횡위치를 크게 왜곡: 044452 -0.55 rad vs 전방 +0.13 rad)
+  size_t jb = ctr.size() - 1;
+  for (size_t j = 1; j < ctr.size(); ++j)
+    if (norm(ctr[j] - ctr[0]) >= .50) {
+      jb = j;
+      break;
+    }
+  Vec2 a = ctr[0], b = ctr[jb];
   Vec2 t = b - a;
   double L = norm(t);
   if (L > 1e-6) {
@@ -33,7 +40,31 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
     std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
     return v[v.size() / 2];
   };
-  for (auto& o : f.observed) {
+  // (R4.0d) 같은 흰 점선이 인식에서 한 선/여러 조각으로 달리 나뉘어도 같은 횡위치가 되도록, 점선 조각을 이어 붙인 뒤
+  //   기존 중앙값 계산. 연결: 앞 조각 끝 -> 다음 조각 시작 간격 .5 m 이내, 두 조각 방향과 간격 방향이 모두 .35 rad 이내
+  //   [가정] (횡 이격 .5·sin .35 = .17 m < 차로 반폭: 이웃 평행 점선은 연결되지 않음)
+  std::vector<ObservedLine> obs = f.observed;
+  auto dir = [](const Polyline& l, bool head) {
+    const size_t n = l.size();
+    Vec2 d = head ? l[std::min<size_t>(n - 1, 3)] - l[0] : l[n - 1] - l[n > 4 ? n - 4 : 0];
+    return std::atan2(d.y, d.x);
+  };
+  for (bool joined = true; joined;) {
+    joined = false;
+    for (size_t i = 0; i < obs.size() && !joined; ++i)
+      for (size_t j = 0; j < obs.size() && !joined; ++j) {
+        if (i == j || obs[i].kind != 'D' || obs[j].kind != 'D' || obs[i].xy.size() < 2 || obs[j].xy.size() < 2) continue;
+        const Vec2 g = obs[j].xy.front() - obs[i].xy.back();
+        const double gap = norm(g), ai = dir(obs[i].xy, false), aj = dir(obs[j].xy, true);
+        const double ag = gap > 1e-3 ? std::atan2(g.y, g.x) : ai;
+        if (gap > .50 || std::abs(wrap(ai - aj)) > .35 || std::abs(wrap(ag - ai)) > .35 || std::abs(wrap(ag - aj)) > .35)
+          continue;
+        obs[i].xy.insert(obs[i].xy.end(), obs[j].xy.begin(), obs[j].xy.end());
+        obs.erase(obs.begin() + j);
+        joined = true;
+      }
+  }
+  for (auto& o : obs) {
     double d = line_off(o.xy);
     if (std::isfinite(d)) offs.push_back({d, o.kind == 'Y' ? 1 : 0});
   }

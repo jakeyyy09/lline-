@@ -8,6 +8,10 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
   const Pose2& P = c.pose;
   rf = road;
   const ActivePath* prev = c.active && c.active->source == src && c.active->world.size() > 3 ? c.active : nullptr;
+  // (R4.0d) 유지 중인 경로가 없으면(경로 상실 후 등) 위반 연속 수를 새 경로로 넘기지 않음: 남은 값 때문에 새 경로가 첫 경계
+  //   위반 프레임에서 바로 폐기되어 keep_noise_n 잡음 억제가 꺼지던 결함(044452). 경로 교체 시에는 기존 동작 유지
+  //   (교체마다 초기화하면 test_obstacle servo_combined 통과 횡위치 .45 초과).
+  if (!prev) edge_n_ = end_n_ = 0;
   if (rf.center.size() < 2) {
     ok = false;
     return std::nullopt;

@@ -11,11 +11,11 @@
 
 | 항목 | 값 |
 |---|---|
-| 버전 | R4.0a (`tt02_run80_ws/VERSION`) |
+| 버전 | R4.0c (`tt02_run80_ws/VERSION`, 브랜치 `r4.0c`) |
 | R4.0 기준 | `r4.0` · `5f0dd37c2788c1f394534d927df42b41b317d9d1` |
 | 보존본 | `claude/beautiful-ride-l9b7rs` · R3.1j · `ae30c26b2be8de8907bb6bdeb13ab85479c28e54` |
 | 최신 실차 기록 | run80_20261215_003922, 설치본 R3.1j와 위 커밋 일치 |
-| R4.0c (결정 대기) | 브랜치 `r4.0c`: v_branch_search 0.15→0.25만 적용(CTest 11/11). R3.1j 장애물 감속 복원·격자 저속 0.25·SpeedPI FF 기준 변경은 검증 불통과로 미적용. VERSION·MANIFEST 미갱신(설치 차단). [기록](docs/results/R4_0c_speed_policy.md) |
+| R4.0c 검증 | R4.0a + v_branch_search 0.25 + SpeedPI 정지 보호 후 제한 재출발(휴지 1 s, 3회, 적분 유지). CTest 12/12. 실차 정지 고착 해소는 미검증. [기록](docs/results/R4_0c_speed_policy.md) |
 | R4.0a 검증 | [시험 결과 및 제한](docs/results/R4_0a_scene.md) · Jetson 및 실차 미검증 |
 | R4.0 검증 | [검증 보고서](docs/results/R4_0_trajectory.md) · Jetson 및 실차 미검증 |
 
@@ -200,6 +200,8 @@ R4.0은 별도 브랜치에서 개발한다. 아래 §4, §6, §7의 실차 결�
 
 ## 8. 다음 작업
 
+0. (R4.0c 실차) 사용자가 직접 출발 명령: 코너·횡단보도·갈림길에서 정지 보호 후 재출발 여부, 재출발 시 출력(control.csv throttle_us),
+   횡단보도 재출발 후 정지 위치, 구속 시 3회 후 래치 확인. 알고리즘 추가 변경 없이 로그로 판단 (stall_rest_s·stall_retries 는 yaml 조정 가능)
 1. 모터를 구동하지 않은 상태로 별도 설치본에서 ROS 빌드와 Jetson 주기별 지연, 센서 타임스탬프를 확인한다.
 2. 차체 외곽·정지거리·조향 응답·추종 오차를 측정하고 3 cm 여유를 검증한다.
 3. 합류 직후 코너와 가림이 있는 다중 장애물을 저속 폐쇄 코스에서 확인한다. 로그의 정지 성공과 통과 성공을 분리한다.
@@ -246,3 +248,4 @@ git worktree add --detach ../lline-R4a origin/r4.0a
 | 2026-12-15 | R4.0 별도 브랜치. 공통 계획기, XY 충돌 검사, 2 m 선행 관측 거리 일치. [시험 및 장착 전 확인](docs/results/R4_0_trajectory.md) |
 | 2026-12-15 | R4.0a 도로 관측 일관성, 단기 점유 기억과 가시거리 속도 제한, 도로 투영 분리, 조향 연속성 및 서보 시험. [결과](docs/results/R4_0a_scene.md) |
 | 2026-12-15 | R4.0c R3.1j 속도 정책 복원 검토: v_branch_search 0.25만 적용, 나머지 3항목 검증 불통과. [기록](docs/results/R4_0c_speed_policy.md) |
+| 2026-12-15 | R4.0c 완성: SpeedPI 정지 보호 후 제한 재출발 추가, VERSION·MANIFEST 갱신 (실차 미검증) |

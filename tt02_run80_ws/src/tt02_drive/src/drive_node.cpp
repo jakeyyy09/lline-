@@ -105,6 +105,7 @@ class DriveNode : public rclcpp::Node {
     v.reverse_us = declare_parameter<int>("reverse_us", v.reverse_us); v.double_tap = declare_parameter<bool>("reverse_double_tap", v.double_tap);
     v.ff_gain = d("ff_gain_us_per_mps", v.ff_gain); v.kp = d("kp", v.kp); v.ki = d("ki", v.ki); v.i_limit = d("i_limit_us", v.i_limit);
     v.brake_time = d("brake_time_s", v.brake_time); v.stall_timeout = d("stall_timeout_s", v.stall_timeout); v.accel = d("accel_mps2", v.accel);
+    v.stall_rest = d("stall_rest_s", v.stall_rest); v.stall_retries = declare_parameter<int>("stall_retries", v.stall_retries);   // (R4.0c)
     m.obstacle_mem_s = d("obstacle_mem_s", m.obstacle_mem_s); m.obstacle_mem_m = d("obstacle_mem_m", m.obstacle_mem_m); m.obstacle_retry_s = d("obstacle_retry_s", m.obstacle_retry_s);
     m.cone_trigger_x = d("cone_trigger_x", m.cone_trigger_x); m.cone_trigger_y = d("cone_trigger_y", m.cone_trigger_y); m.cone_search_max_m = d("cone_search_max_m", m.cone_search_max_m);
     m.cone_retry_m = d("cone_retry_m", m.cone_retry_m); m.cone_stuck_s = d("cone_stuck_s", m.cone_stuck_s); m.branch_cooldown_m = d("branch_cooldown_m", m.branch_cooldown_m);

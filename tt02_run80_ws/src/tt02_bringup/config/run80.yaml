@@ -76,6 +76,8 @@ tt02_drive:
     reverse_us: 1380
     reverse_double_tap: true
     stall_timeout_s: 1.0
+    stall_rest_s: 1.0            # (R4.0c) [가정] 정지 보호 후 휴지 [s]. 주행 허가(목표>0, 제동 없음) 유지 시에만 재시도
+    stall_retries: 3             # (R4.0c) [가정] 자동 재시도 횟수 (재시도당 출력 약 +8~15 us). 초과 시 기존 래치(목표 0 1 s 로 해제)
     accel_mps2: 0.8
     # 경로
     lane_width_m: 0.52

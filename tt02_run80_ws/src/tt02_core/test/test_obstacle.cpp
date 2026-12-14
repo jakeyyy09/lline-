@@ -51,6 +51,11 @@ int main(int argc, char** argv) {
     {"cam_lost_after_entry_noisy", {{3.0, 0., .15, .15}}, true, 6.0, 0, 1, [](Options& o) { noise_all(o); o.obstacle_cam_x1 = 1.5; }},
     // ---- R3.1g 추가: 카메라 미검출 장애물(LiDAR 만) -> 회피 미션 미진입, 기존 감속·안전 정지로 무충돌 정지 ----
     {"lidar_only_unconfirmed", {{3.0, 0., .15, .15, false, true}}, false, 6.0, 0, 0},
+    // ---- R3.1h 추가: 대상 기억 = 진입 전용(종료 조건 아님). 회피 중 센서 공백에서 복귀(인계)가 안전한지 ----
+    //      scan_blind: 대상 옆(t 8.0 s, x≈2.5)부터 스캔은 오지만 반사 없음 + 카메라 미검출 / scan_drop: 같은 시점부터 스캔 중단
+    //      기대: 빈 스캔으로 복귀하지 않음(진입 1회 유지), SafetySupervisor scan_invalid 정지, 무충돌
+    {"blind_beside_target", {{3.0, 0., .15, .15}}, false, 6.0, 0, 1, [](Options& o) { o.obstacle_cam_x1 = 1.5; o.scan_blind_t = 8.0; }},
+    {"scan_drop_beside_target", {{3.0, 0., .15, .15}}, false, 6.0, 0, 1, [](Options& o) { o.obstacle_cam_x1 = 1.5; o.scan_drop = true; o.scan_drop_t = 8.0; }},
     {"popup_on_kept_path", {{3.0, 0., .15, .15}}, true, 6.0, 0, 99, [](Options& o) { o.popup_t = 6.0; o.popup = {4.0, -.52, .15, .15}; }},
   };
   const char* only = argc > 1 ? argv[1] : nullptr;

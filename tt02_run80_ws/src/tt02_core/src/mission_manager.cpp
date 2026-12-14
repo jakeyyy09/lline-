@@ -22,20 +22,25 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
   if (L > 1e-6) { t = t * (1 / L); Polyline ext; for (double u = .40 + a.x; u > .02; u -= .05) ext.push_back(a - t * u); ext.insert(ext.end(), ctr.begin(), ctr.end()); ctr = ext; }
   r.center = to_local(now, to_world(f.pose, ctr));
   // 관측 차선의 횡위치 (촬영 좌표에서 계산: 형상 동일)
-  std::vector<double> offs;
+  std::vector<std::pair<double, int>> offs;   // (횡위치, 경계 근거: 1 노란선 / 0 흰 점선 / -1 미상)
   auto line_off = [&](const Polyline& ln) {
     std::vector<double> v; for (auto& p : ln) if (p.x > .45 && p.x < 1.3) { Projection q = project(f.center.size() > 1 ? ctr : f.center, p); v.push_back(q.lateral); }
     if (v.size() < 3) return kNaN;
     std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
     return v[v.size() / 2];
   };
-  for (auto& o : f.observed) { double d = line_off(o.xy); if (std::isfinite(d)) offs.push_back(d); }
+  for (auto& o : f.observed) { double d = line_off(o.xy); if (std::isfinite(d)) offs.push_back({d, o.kind == 'Y' ? 1 : 0}); }
   // 자차 차로 경계가 흰 점선(yellow == 0)이면 그 너머는 차로 (점선 = 차로 구분선). 노란선·미상(-1)은 경계로만 사용 (보수적)
   const double ol = f.has_left ? line_off(f.left) : kNaN, orr = f.has_right ? line_off(f.right) : kNaN;
-  if (std::isfinite(ol)) offs.push_back(f.left_yellow == 0 ? ol + lane_width : ol);
-  if (std::isfinite(orr)) offs.push_back(f.right_yellow == 0 ? orr - lane_width : orr);
+  if (std::isfinite(ol)) offs.push_back({f.left_yellow == 0 ? ol + lane_width : ol, f.left_yellow});
+  if (std::isfinite(orr)) offs.push_back({f.right_yellow == 0 ? orr - lane_width : orr, f.right_yellow});
   double dl = lane_width / 2, dr = -lane_width / 2;
-  for (double d : offs) { dl = std::max(dl, d); dr = std::min(dr, d); }
+  for (auto& o : offs) { dl = std::max(dl, o.first); dr = std::min(dr, o.first); }
+  // (R3.1h) 바깥 경계 근거: 경계(.08 m 이내)에 노란선 관측이 있으면 1, 관측선만 있으면 0, 관측 없음 -1 (목표 차로 도달의 긍정 근거)
+  for (auto& o : offs) {
+    if (o.first >= dl - .08) r.edge_left = std::max(r.edge_left, o.second == 1 ? 1 : 0);
+    if (o.first <= dr + .08) r.edge_right = std::max(r.edge_right, o.second == 1 ? 1 : 0);
+  }
   r.d_left = dl; r.d_right = dr;   // 관측된 가장 바깥 차선까지만 주행 가능 (보수적)
   for (double l = 0; l <= dl - lane_width / 2 + .05; l += lane_width) r.lanes.push_back(l);
   for (double l = -lane_width; l >= dr + lane_width / 2 - .05; l -= lane_width) r.lanes.push_back(l);
@@ -83,16 +88,20 @@ void CueFilter::update(double t, const std::vector<Detection>* in) {
 std::optional<Polyline> CorridorPath::step(const RoadFrame& road, const PlanContext& c, PathSource src, std::string* reason) {
   const Pose2& P = c.pose; rf = road;
   const ActivePath* prev = c.active && c.active->source == src && c.active->world.size() > 3 ? c.active : nullptr;
-  if (rf.center.size() < 2) { ok = false; return std::nullopt; }   // 도로 모델 무효: 새 경로·기존 경로 재검증 불가 -> 경로 없음(정지)
+  if (rf.center.size() < 2) { ok = false; return std::nullopt; }
+  Polyline pts = *c.pts; pts.insert(pts.end(), extra.begin(), extra.end());   // (R3.1h) 계획 제약: LiDAR + 섬 경계 기억 (계획은 섬 경계도 물체 여유로 보수적)   // 도로 모델 무효: 새 경로·기존 경로 재검증 불가 -> 경로 없음(정지)
   if (prev) {   // 기존 경로 우선 유지 판정
     const AvoidConfig& k = planner.cfg; Polyline lp = to_local(P, prev->world);
     const double ahead = path_ahead(*prev, P);
     std::string why; double mc = kInf;
     // 검증 거리: 남은 경로 - .45 m (추종 법칙 전방주시가 경로 끝을 넘지 않는 범위)
-    const bool fine = lp.size() > 5 && planner.verify(rf, lp, *c.pts, c.k, std::max(c.speed, .2), std::max(.5, ahead - .45), &mc, &why);
+    const bool fine = lp.size() > 5 && planner.verify(rf, lp, *c.pts, c.k, std::max(c.speed, .2), std::max(.5, ahead - .45), &mc, &why, &extra);   // 검증: 섬 경계 = 경계선
     const bool edge_bad = !fine && why == "road_edge";
     bool end_bad = false;
-    if (!rf.lanes.empty()) {   // 경로 끝 = 차로 중심 정렬
+    if (std::isfinite(rf.goal)) {   // (R3.1h) 목표 적합성: 경로 끝이 목표 영역 밖이면 재계획 (직전 계획이 도달 불가면 .20 m 주행마다만 재평가)
+      Projection pe = project(rf.center, lp.back());
+      end_bad = std::abs(pe.lateral - rf.goal) > std::max(.03, rf.lane_width / 2 - planner.fp.half - k.edge_margin) && !(goal_state == 3 && c.odo - goal_odo_ < .20);
+    } else if (!rf.lanes.empty()) {   // 경로 끝 = 차로 중심 정렬
       Projection pe = project(rf.center, lp.back()); double b = kInf;
       for (double l : rf.lanes) b = std::min(b, std::abs(pe.lateral - l));
       end_bad = b > k.keep_end_tol;
@@ -114,8 +123,9 @@ std::optional<Polyline> CorridorPath::step(const RoadFrame& road, const PlanCont
     Projection pv = project(rf.center, {0, 0});
     for (auto& q : to_local(P, prev->world)) { Projection pr = project(rf.center, q); prev_sd.push_back({pr.station - pv.station, pr.lateral}); }
   }
-  AvoidPlan ap = planner.plan(rf, *c.pts, c.k, std::max(c.speed, .2), prev_sd);
+  AvoidPlan ap = planner.plan(rf, pts, c.k, std::max(c.speed, .2), prev_sd);
   if (reason) *reason = ap.reason;
+  goal_state = ap.goal_state; if (goal_state == 3) goal_odo_ = c.odo;
   if (ap.ok) { ok = true; if (!prev) last = "new"; return to_world(P, ap.path); }
   last = "fail";
   ok = prev && verify(c, to_local(P, prev->world));   // 기존 확정 경로를 최신 스캔으로 재검증 -> 유효하면 유지, 아니면 경로 없음 (정지)
@@ -123,7 +133,7 @@ std::optional<Polyline> CorridorPath::step(const RoadFrame& road, const PlanCont
 }
 bool CorridorPath::verify(const PlanContext& c, const Polyline& local) const {
   std::string why; double mc;
-  return rf.center.size() > 1 && local.size() > 5 && planner.verify(rf, local, *c.pts, c.k, std::max(c.speed, .2), 1.0, &mc, &why);
+  return rf.center.size() > 1 && local.size() > 5 && planner.verify(rf, local, *c.pts, c.k, std::max(c.speed, .2), 1.0, &mc, &why, &extra);
 }
 
 // ---------------- DoneMission ----------------
@@ -167,10 +177,23 @@ void MissionManager::sense_obstacles(const PlanContext& c) {
   board_.obstacle_pts = om.points;
   // (R3.1d A안) 장애물 확인 = 막힘을 만든 군집이 카메라 obstacle 과 매칭될 때. 매칭 군집 점만으로 기존 막힘 판정 함수를 같은 기준으로 다시 적용
   //   (다른 위치의 매칭 군집 - 예: 옆을 지나는 상자 - 이 표지판 기둥 등 비매칭 막힘을 장애물로 확정하지 않음. 실차 run80_20261212_003813)
-  if (om.matched > 0 && c.road && c.road->frame.center.size() > 1)
-    board_.obstacle_blocking = CorridorPlanner::lane_blocked(c.road->frame, om.points, c.road->lane_d, c_.blocked_ahead, c_.blocked_half);
-  if (om.matched > 0 && !board_.obstacle_blocking && c.road && c.road->on_arc && c.active && c.active->world.size() > 1)
-    board_.obstacle_blocking = CorridorPlanner::path_blocked(to_local(c.pose, c.active->world), om.points, c_.blocked_ahead, c_.blocked_half);
+  // (R3.1h) 막힘 = 기본 경로(현재 확정 경로) 실제 추종 자세의 차체 영역 검사 (차로 중심 ±blocked_half·원호 경로 별도 판정 통합)
+  if (om.matched > 0 && board_.base_poses.size() > 1)
+    board_.obstacle_blocking = SafetySupervisor::free_distance(board_.base_poses, om.points, c_.fp, c_.avoid.margin, nullptr) < board_.base_len - 1e-6;
+}
+double path_poses(const Polyline& local, double k, double speed, double horizon, std::vector<Pose2>& out) {
+  // (R3.1h) 경로의 실제 추종 법칙 rollout 자세 (CorridorPlanner::verify 와 같은 rollout, horizon 까지). 실패 시 빈 자세, 0
+  out.clear(); Reference ref;
+  if (local.size() < 2 || !ref.build(local)) return 0;
+  const double dist = std::min(horizon, ref.end() - .05);
+  if (dist < .10 || !rollout(ref, nullptr, Pose2{}, k, std::max(speed, .2), dist, SteerModel{}, out)) { out.clear(); return 0; }
+  double len = 0; for (size_t i = 1; i < out.size(); ++i) len += std::hypot(out[i].x - out[i - 1].x, out[i].y - out[i - 1].y);
+  return len;
+}
+void MissionManager::base_path(const PlanContext& c) {
+  // (R3.1h) 기본 경로 = 현재 확정 경로 (blocked_ahead 까지)
+  board_.base_poses.clear(); board_.base_len = 0;
+  if (c.active && c.active->world.size() > 1) board_.base_len = path_poses(to_local(c.pose, c.active->world), c.k, c.speed, c_.blocked_ahead, board_.base_poses);
 }
 void MissionManager::switch_to(PathMission* m, const PlanContext& c, const std::string& why, bool call_enter) {
   board_.reason = why; active_ = m; board_.active = m->name();
@@ -194,6 +217,7 @@ MissionPlan MissionManager::update(const PlanContext& c, PlanTelemetry& tel) {
   p.v_cap = c_.mission.v_cruise; p.cap_source = "cruise";
   // 1) 단서 기억 (비활성 미션 포함)
   board_.active = active_->name();
+  base_path(c);
   sense_obstacles(c);
   branch_.observe(c, board_); obstacle_.observe(c, board_); parking_.observe(c, board_);
   // 2) 진입: 우선순위가 활성 미션 잠금 수준보다 높고 진입 조건 충족 (주차 > 라바콘 > 갈림길 > 장애물)
@@ -202,11 +226,12 @@ MissionPlan MissionManager::update(const PlanContext& c, PlanTelemetry& tel) {
       if (m != active_ && m->priority() > active_->lock() && m->trigger(c, board_)) { switch_to(m, c, m->entry_reason()); break; }
   // 3) 계획 주석 + 활성 미션 갱신 (종료 시 기본 주행/완료로 전환)
   for (PathMission* m : std::initializer_list<PathMission*>{&lane_, &obstacle_, &cones_, &branch_, &parking_}) m->annotate(c, board_, p);
-  const bool lane_tick = active_ == &lane_;
+  const bool lane_tick = active_ == &lane_, plan_tick = active_ == &obstacle_;
   MissionResult r = active_->update(c, board_, p);
   if (r.next == MissionNext::Lane) switch_to(&lane_, c, r.why);
   else if (r.next == MissionNext::Done) { switch_to(&done_, c, r.why); done_.update(c, board_, p); }
-  if (lane_tick) for (PathMission* m : std::initializer_list<PathMission*>{&obstacle_, &branch_}) m->advise_idle(c, board_, p);
+  if (lane_tick) obstacle_.advise_idle(c, board_, p);
+  if (lane_tick || plan_tick) branch_.advise_idle(c, board_, p);   // (R3.1h) 갈림길 접근 감속·정지는 공통 계획 중에도 (장애물·A/B·섬 동시 판단)
   // 4) 속도 미션 (서행 -> 정지선; 주차·완료 중 정지선 미션 정지)
   slow_.update(c, board_, p);
   if (active_ != &parking_ && active_ != &done_) stop_.update(c, board_, p);

@@ -26,22 +26,16 @@ bool CorridorPlanner::lane_blocked(const RoadFrame& road, const Polyline& pts, d
   return std::isfinite(sf);
 }
 
-bool CorridorPlanner::path_blocked(const Polyline& path, const Polyline& pts, double s_ahead, double half_w, double* s_first) {
-  double sf = kInf;
-  if (path.size() >= 2) {
-    const double s0 = project(path, {0, 0}).station;
-    for (auto& p : pts) {
-      Projection q = project(path, p);   // distance: 경로선(양 끝 포함)까지 최단거리 -> 경로 끝 밖 연장 판정 없음
-      double s = q.station - s0;
-      if (s > .05 && s < s_ahead && q.distance <= half_w) sf = std::min(sf, s);
-    }
+double CorridorPlanner::cons_free(const std::vector<Pose2>& poses, const Polyline& obs, const Polyline* lines, const Footprint& fp, double margin, double line_in) {
+  double f = SafetySupervisor::free_distance(poses, obs, fp, margin, nullptr);
+  if (lines && !lines->empty()) {
+    Footprint fl = fp; fl.half = std::max(.01, fp.half - line_in); fl.front = std::max(.01, fp.front - line_in); fl.rear = std::max(.0, fp.rear - line_in);
+    f = std::min(f, SafetySupervisor::free_distance(poses, *lines, fl, 0., nullptr));
   }
-  if (s_first) *s_first = sf;
-  return std::isfinite(sf);
+  return f;
 }
-
 bool CorridorPlanner::verify(const RoadFrame& road, const Polyline& path, const Polyline& pts, double k0, double speed, double dist,
-                             double* min_clear, std::string* why) const {
+                             double* min_clear, std::string* why, const Polyline* lines) const {
   Reference ref;
   if (!ref.build(path)) { if (why) *why = "ref"; return false; }
   std::vector<Pose2> poses;
@@ -50,8 +44,9 @@ bool CorridorPlanner::verify(const RoadFrame& road, const Polyline& path, const 
   double L = 0; for (size_t i = 1; i < poses.size(); ++i) L += std::hypot(poses[i].x - poses[i - 1].x, poses[i].y - poses[i - 1].y);
   if (min_clear) *min_clear = clear;
   if (sfree < L - 1e-6) { if (why) *why = "collision"; return false; }
-  // 도로 경계: 차체 4모서리
-  for (auto& p : poses) for (double x : {-fp.rear, fp.front}) for (double y : {-fp.half, fp.half}) {
+  if (lines && !lines->empty() && cons_free(poses, {}, lines, fp, 0., line_in()) < L - 1e-6) { if (why) *why = "line"; return false; }
+  // 도로 경계: 차체 4모서리 (도로 모델 없음 = 갈림길 경로: 생략)
+  if (road.center.size() > 1) for (auto& p : poses) for (double x : {-fp.rear, fp.front}) for (double y : {-fp.half, fp.half}) {
     double c = std::cos(p.yaw), s = std::sin(p.yaw); Vec2 q{p.x + c * x - s * y, p.y + s * x + c * y};
     Projection pr = project(road.center, q);
     if (pr.lateral > road.d_left + cfg.edge_margin + .01 || pr.lateral < road.d_right - cfg.edge_margin - .01) { if (why) *why = "road_edge"; return false; }
@@ -101,7 +96,12 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
   };
   (void)prev_at_end;
   auto lane_cost = [&](double d) { double b = kInf; for (double l : road.lanes) b = std::min(b, std::abs(d - l)); return std::isfinite(b) ? b * b : 0.; };
-  const double cur_lane = [&] { double b = 0, bd = kInf; for (double l : road.lanes) if (std::abs(l - d0) < bd) { bd = std::abs(l - d0); b = l; } return b; }();
+  // (R3.1h) 목표: w_stay 기준 = 목표 차로 (일찍 이동이 유리), 종단 = 목표 영역(차로 안 차체 통과 범위) 이탈 비용 또는 필수
+  const bool has_goal = std::isfinite(road.goal);
+  const double gtol = std::max(.03, road.lane_width / 2 - fp.half - c.edge_margin);
+  auto goal_out = [&](double d) { double e = std::max(0., std::abs(d - road.goal) - gtol); return e * e; };
+  const double cur_lane = has_goal ? road.goal : [&] { double b = 0, bd = kInf; for (double l : road.lanes) if (std::abs(l - d0) < bd) { bd = std::abs(l - d0); b = l; } return b; }();
+  bool any_end = false;   // 목표 무시 시 종단 도달 가능 상태 존재 (goal_hard 실패 사유 구분)
   // DP
   const double INF = 1e18; std::vector<double> cost(size_t(ND) * NSL, INF), next(size_t(ND) * NSL, INF);
   std::vector<int> back(size_t(NS) * ND * NSL, -1);
@@ -123,10 +123,12 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
         double d = dval(j2), slope = m2 * c.dd / c.ds;
         double cl = std::min(clearance(s, d, slope), clearance(s - c.ds * .5, .5 * (d + dval(j)), slope));
         if (cl < c.margin) continue;
+        if (i == NS - 1 && has_goal && road.goal_hard && goal_out(d) > 0) { any_end = true; continue; }
         double st = cur + c.w_lane * lane_cost(d) + c.w_stay * (d - cur_lane) * (d - cur_lane) + c.w_slope * slope * slope + c.w_curv * dm * dm * .05;
         if (cl < c.margin + c.soft) st += c.w_soft * (c.margin + c.soft - cl) * (c.margin + c.soft - cl);
         double pd = prev_d(s); if (std::isfinite(pd)) st += c.w_prev * (d - pd) * (d - pd);
         if (i == NS - 1) st += c.w_end * lane_cost(d);
+        if (terminal && has_goal) st += c.w_goal * goal_out(d);
         if (st < next[idx(j2, m2)]) { next[idx(j2, m2)] = st; back[(size_t(i) * ND + j2) * NSL + (m2 + MS)] = int(idx(j, m)); }
       }
     }
@@ -134,7 +136,9 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
   }
   double best = INF; size_t bi = 0;
   for (size_t k = 0; k < cost.size(); ++k) if (cost[k] < best) { best = cost[k]; bi = k; }
-  if (best >= INF) { out.reason = "no_corridor"; return out; }
+  bool goal_in = false;   // 최종 행에 목표 영역 종단 상태 존재
+  if (has_goal) for (size_t q = 0; q < cost.size(); ++q) if (cost[q] < INF && goal_out(dval(int(q / NSL))) <= 0) goal_in = true;
+  if (best >= INF) { out.goal_state = has_goal ? 3 : 0; out.reason = any_end ? "goal_unreachable" : "no_corridor"; return out; }
   // 역추적
   std::vector<double> D(NS); size_t k = bi;
   for (int i = NS - 1; i >= 1; --i) { D[i] = dval(int(k / NSL)); k = size_t(back[(size_t(i) * ND + k / NSL) * NSL + k % NSL]); }
@@ -157,6 +161,7 @@ AvoidPlan CorridorPlanner::plan(const RoadFrame& road, const Polyline& pts, doub
   for (double u = 0; u <= c.tail + 1e-9; u += .025) { path.push_back(sd_to_xy(road.center, cs, s0 + S.back() + u, D.back())); out.s.push_back(S.back() + u); out.d.push_back(D.back()); }
   path.front() = {0, 0};   // 후륜축 원점에서 시작 (D[0]=d0 이므로 동일점, 수치오차 제거)
   out.path = path; out.cost = best;
+  if (has_goal) out.goal_state = goal_out(D.back()) <= 0 ? 1 : goal_in ? 2 : 3;
   { double b = kInf; for (size_t l = 0; l < road.lanes.size(); ++l) if (std::abs(road.lanes[l] - D.back()) < b) { b = std::abs(road.lanes[l] - D.back()); out.lane = int(l); } }
   std::string why;
   if (!verify(road, path, pts, k0, speed, length(path) - c.tail * .5, &out.min_clear, &why)) { out.reason = "verify_" + why; return out; }

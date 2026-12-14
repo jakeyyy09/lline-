@@ -1,0 +1,56 @@
+R3.1h 작업 기록 (중단 후 재개용)
+================================
+기준: R3.1g (07e64d6). 설계 = 사용자 승인안 (2026-12-14):
+- 판단: 기본 경로 R(차선 추종 / 갈림길 외곽선)이 공통 제약 C(LiDAR+섬 경계 기억+노란 외곽 경계)에서 안전하고 목표 T에 적합하면 R, 아니면 공통 계획기(CorridorPath DP + 목표)
+- 장애물 진입 = A안: R 이 카메라 확인 대상과 충돌(차체 영역 검증). 모든 물체는 충돌 검증 포함. 목표 차선 변경 진입 = 카메라 무관(목표 쪽에 차로가 더 있다는 긍정 근거)
+- 복귀 = 차선 후보가 공통 검증 통과 + 차량 위치 횡오차 < .12 + 목표 적합(미확정 또는 목표 쪽 경계 노란선 관측) + PathArbiter 실제 선택(finalize)
+- 대상 기억은 진입 확인에만 사용 (종료 필수조건 아님)
+- A/B = 거리 창 판정, 섬 경계 = 관측 V 다리·갈림길 중 안쪽 노란 다리 world 기억 (점별 차량 뒤 1 m 밖 삭제만), DP 종단 목표: 섬 있으면 하드, 없으면 큰 비용 + 도달 가능 여부(DP 표) 출력
+- 갈림길 경로: 차체 영역 검증(LiDAR+섬), 막힌 경로 반환 삭제, keep 도 검증
+단계 기록은 아래에 추가.
+
+== 단계 기록 (2026-12-14) ==
+[S1] 구현 1차 빌드 후 ctest 7/10 (test_branch, test_obstacle 11건, test_path_block 실패)
+  - test_path_block: 시험 재작성(B/M/G/H/I) 후 통과.
+  - test_obstacle 원인 1: 복귀 후보 검증이 arbiter verify 1.0 m 뿐 -> 진입 판단(기본 경로 rollout, blocked_ahead 1.6 m)보다 짧아 진입 직후 복귀 -> 재진입(entries=2).
+    수정: 복귀 후보 = 복귀 후 기본 경로. path_poses(공용 rollout, MissionManager::base_path 와 동일 함수)로 blocked_ahead 까지 차체 영역 검사.
+  - 원인 2: 곡선·가림으로 짧아진 차선 후보(0.44 m)가 대상 앞에서 끝나 통과 -> 복귀 후 막힘·정지.
+    수정: 검사 길이 하한 = arbiter.track_check_m(1.0 m, 기존 신규 경로 승인 rollout 거리 재사용, 신규 인자 없음).
+  - 원인 3: 인계 직후 새 차선 프레임 없는 주기에 LaneFollow::keep 실패(good_t_ 미갱신) -> path_lost 1주기 정지.
+    수정: LaneFollowMission::enter - 인계로 승인된 차선 경로를 마지막 승인 차선 경로로 (기존 lane_hold_s/m 유지 조건 그대로).
+  - 원인 4(single_offset_right): rollout 은 조향 지연으로 대상 옆을 수렴 전에 지나 통과, 차선 자체는 대상과 겹침 -> 복귀 후 SafetySupervisor 정지.
+    수정: 복귀 후보 경로 자체의 기하 자세 차체 영역 검사(shape_block, 기존 갈림길 경로 검사 함수) 추가. 제약에 카메라 확인 대상 기억(target_w_) 포함
+          (기억은 종료 조건이 아니라 충돌 제약 - 사각지대·스캔별 가장자리 변동 대응).
+  - test_branch branch_then_obstacle: 단일 차로 = 계획 불가 -> 미진입 + blocked_no_plan 감속 + SafetySupervisor 정지 (승인된 진입 규칙에 맞게 기대값 변경, 무충돌·정지 조건 유지).
+  - 시험 진단: sim_world.hpp SIM_DBG 환경변수(verbose 시 계획 주기별 arbiter/info/avoid_reason 출력).
+[S1 결과] ctest 10/10 통과 (합성 시뮬레이션, 실차 아님).
+[S2] 신규 폐루프 시나리오 (합성, 실차 아님) - sim_world.hpp 옵션 추가: sign_x0/x1, sign_flip_s0/s1(표지판 반대 오검출 구간), isl_hide_s0/s1(섬 경계 미관측 구간)
+  test_branch 7b (3차로 섬, 꼭짓점 7.0):
+    isl_lane2_A/B (2차로 이동, 표지판 꼭짓점 3.4 m 전부터)  PASS  lat_mid ±.532, 침범·충돌·횡단 없음, OBSTACLE:goal -> BRANCH
+    isl_lane2_late_A (표지판 1.2~1.8 m 전만)               PASS  꼭짓점 1.33 m 전 정지(BRANCH:committed path_lost), 섬 구간 진입 없음 = 거리 부족 시 정지
+    isl_ab_wrong_first_A / _lane2_A (B 오검출 .7 m 먼저)    PASS  A 측 통과
+    isl_hide_A / _lane2_A (꼭짓점 -.2~+1.2 섬 경계 미관측)  PASS  A 측 통과, 섬 침범 없음
+    isl_flip_after_apex_A (꼭짓점 .6 m 전~이후 B 오검출)    PASS  횡단 없음, A 측 통과
+  test_obstacle:
+    blind_beside_target (대상 옆에서 빈 스캔 + 카메라 미검출)  PASS(기대=정지)  복귀 없음, SafetySupervisor scan_invalid 정지, 무충돌
+    scan_drop_beside_target (스캔 중단)                        PASS(기대=정지)  동일
+  ctest 10/10 통과.
+[S3] 실제 기록 개루프 재생 (replay80, 기록된 자세·센서 재입력: 판정이 달라진 이후 차량 위치는 실제 R3.1h 주행과 다름)
+  1차 재생에서 회귀 발견: BRANCH:committed 경로 공통 검증 거부 -> 경로 없음 (051441 441주기, 035611 122, 003813 253, 023723 304; R3.1g 0/0/0/136)
+    - 035611 은 실차가 갈림길을 정상 통과한 구간(기록 BRANCH:committed)에서 6 s 경로 없음 = 실차라면 정지.
+    원인 1: 섬 경계(노란선)를 물체와 같은 여유(.05 m)로 검사. 섬 경계 = 도로 경계선이므로 기존 도로 경계 검사와 같은 허용(차체 외곽 edge_margin+.01 = .03 m)으로 변경
+            (CorridorPlanner::verify lines 인자, cons_free; 계획(DP)은 섬 경계도 물체 여유 유지 = 보수적 계획). 물체(LiDAR·대상 기억) 여유 .05 m 는 변경 없음.
+    원인 2: 섬 경계 기억이 모든 프레임 관측의 합집합 -> 같은 다리 관측이 프레임마다 .04~.10 m 흩어져 선이 두꺼워짐(035611 x .95 에서 y .18~.30).
+            수정: 같은 선의 이전 관측(이번 관측 다리 x 구간 안, .10 m [가정] 이내)은 이번 관측으로 교체. 미관측 구간 기억은 유지.
+    원인 3: OBSTACLE:goal -> BRANCH 진입 주기에 직전 확정 경로(승인 시각 오래됨) 유지 실패 1주기 -> BranchMission::keep 을 진입 시각 기준 유지 시간 적용.
+  최종 재생 (경로 없음 주기, BRANCH 검증 거부):
+    051441  R3.1g: BRANCH 0 / R3.1h: 0  (거부 0)
+    035611  R3.1g: 0 / R3.1h: 0  (track 거부 3 = R3.1g 동일)
+    003813  R3.1g: 0 / R3.1h: 0
+    023723  R3.1g: 136 (700.05~끝) / R3.1h: 146 (699.55~끝) - 두 버전 모두 실차가 이미 LANE 전환(697.35) 이후 개루프 발산 구간
+  모드 전이: 장애물 진입 odo +.05~.09 m 늦음(기본 경로 차체 영역 검사), 회피 종료(인계) .35~.69 m 빠름(복귀 후보 검증),
+    인계 직후 OBSTACLE:goal(목표 B 쪽 차로 존재) 진입, BRANCH 진입 odo 는 R3.1g 와 같음(7.50~7.67). 051441 A/B = B (A0.00/B2.40).
+  test_obstacle 비교 (R3.1g -> R3.1h): 전 시나리오 PASS. run78a_like_noisy 진입 1->2 (경계 근접 장애물 + 차선 잡음: 기본 경로 막힘/후보 통과 반복, 무충돌 완주),
+    all_lanes_blocked·narrow_gaps_only 진입 1->0 (계획 불가 = 미진입 + 감속 + 안전 정지; 승인된 진입 규칙).
+[S4] tools/plan_cmp 보존 (plan_cmp.cpp + run_plan_cmp.sh), DPg = 실제 RoadFrame.goal/goal_hard, 검증 = 실제 verify(섬 lines). 재실행 결과 R3_1h_behavior_planning.txt 5절.
+[S5] 문서: PROJECT_STATUS.md, PROGRESS_R3.md, ARCHITECTURE_Run80.md, VERSION R3.1h, MANIFEST 재생성. probe_ok_(미사용) 삭제. 최종 ctest 10/10.

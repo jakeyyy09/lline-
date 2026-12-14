@@ -2,6 +2,7 @@
 // 도로: 중심선(직선+원호) + 차로 3개(폭 0.52) + 경계선. 인식 모사: BEV 창(x 0.45~1.80, |y|<=1.03) 안의 자차 차로 경계선/중앙.
 // LiDAR: 10 Hz, 1° 광선추적(사각 장애물). 카메라 표지판: 10 Hz. 모든 수치는 합성값이며 실차 검증이 아님.
 #pragma once
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -81,6 +82,9 @@ struct Options {
   double crosswalk_s = -1;                               // 정지선 위치 (중심선 station)
   double fork_s = -1;                                    // V(갈림) 꼭짓점 station (표지판 동반). 분기 도로는 road.apex_s()
   char fork_sign = 'A'; double sign_t0 = 0, sign_ds = -.6;   // 갈림길 표지판 'A'/'B'/0(없음), 이 시각 이후에만 검출, 위치 = fork_s + sign_ds
+  double sign_x0 = .3, sign_x1 = .9;                     // (R3.1h) 표지판 검출 차량좌표 x 범위 [m]
+  double sign_flip_s0 = 1e9, sign_flip_s1 = -1;          // (R3.1h) 차량 station 이 이 구간이면 표지판을 반대 방향으로 오검출
+  double isl_hide_s0 = 1e9, isl_hide_s1 = -1;            // (R3.1h) 차량 station 이 이 구간이면 섬 경계(V 다리) 미관측 (부분 유실)
   double obstacle_det_dy = 0;                            // 카메라 obstacle 지면점 횡오차 [m] (투영 오차·오검출 모사)
   double obstacle_cam_x1 = 1e9;                         // (R3.1g) 차량 x 가 이 값 이상이면 카메라 obstacle 미검출 (검출 중단·지연 모사)
   // 측정 오차 (R2-E): 오도메트리 추정 자세 = 곡률 적분(곡률 배율 오차 + 주행거리당 방향 편류) / 차선 프레임 강체 잡음 / 스캔 시각 오차
@@ -128,6 +132,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
   double next_lane = 0, next_scan = 0, next_sign = 0, next_plan = 0, next_steer = 0; uint32_t seq = 0, sseq = 0;
   PlanTelemetry pt; ControlTelemetry ct; bool prev_brake = false; int steer_us = 1730; uint32_t last_seq = 0; double last_kc = kNaN;
   Pose2 est = pose; std::mt19937 nrng(11); std::normal_distribution<double> N01(0, 1);   // est: 코어가 받는 추정 자세 (오차 없으면 pose 와 동일)
+  double dbg_t = -1;   // SIM_DBG: 계획 주기별 진단 출력 (verbose 시험 전용)
   for (int it = 0; it * .02 < o.t_max; ++it) {
     double t = it * .02;
     if (o.popup_t >= 0 && t >= o.popup_t && !popped) { boxes.push_back(o.popup); popped = true; }
@@ -150,7 +155,8 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         bool hide = pv.station >= o.inner_hide_s0 && pv.station <= o.inner_hide_s1;
         if (road.island()) {   // (R3.1d) 3차로 중앙 차로 갈림: 경계선 = 차량 기준 가장 가까운 좌우 선 (인식기 pick 모사)
           struct L { std::function<double(double)> d; std::function<bool(double)> ok; bool yellow; };
-          auto isl_on = [&](double st) { return road.isl(st) > 0; };
+          const bool isl_hidden = pv.station >= o.isl_hide_s0 && pv.station <= o.isl_hide_s1;
+          auto isl_on = [&](double st) { return road.isl(st) > 0 && !isl_hidden; };
           auto dash_ok = [&](double st) { return road.isl(st) <= 0 && !(road.fun_L > 0 && st > road.isl_s0); };   // 깔때기: 섬 이후 흰 점선 없음
           std::vector<L> ls{{[&](double st) { return road.edge_at(st); }, all, true}, {[&](double st) { return -road.edge_at(st); }, all, true},
                             {[](double) { return .26; }, dash_ok, false}, {[](double) { return -.26; }, dash_ok, false},
@@ -241,7 +247,9 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         if (b.cone) { if (!o.cone_cam) continue; Vec2 q = pose.to_local({b.cx, b.cy}); if (q.x > .30 && q.x < 2.5 && std::abs(q.y) < 1.0) sf.dets.push_back({"cone", .8, q.x, q.y, t}); continue; }
         if (pose.x >= o.obstacle_cam_x1) continue;
         Vec2 q = pose.to_local({b.cx - b.lx / 2, b.cy + o.obstacle_det_dy}); if (q.x > .45 && q.x < 1.8 && std::abs(q.y) < .9) sf.dets.push_back({"obstacle", .8, q.x, q.y, t}); }
-      if (o.fork_s > 0 && o.fork_sign && t >= o.sign_t0) { Vec2 q = pose.to_local(road.at(o.fork_s + o.sign_ds, 0)); if (q.x > .3 && q.x <= .9 && std::abs(q.y) < .7) sf.dets.push_back({o.fork_sign == 'A' ? "A_way" : "B_way", .9, q.x, q.y, t}); }
+      if (o.fork_s > 0 && o.fork_sign && t >= o.sign_t0) { Vec2 q = pose.to_local(road.at(o.fork_s + o.sign_ds, 0));
+        const double sv = road.proj({pose.x, pose.y}).station; const bool flip = sv >= o.sign_flip_s0 && sv <= o.sign_flip_s1;
+        if (q.x > o.sign_x0 && q.x <= o.sign_x1 && std::abs(q.y) < .7) sf.dets.push_back({(o.fork_sign == 'A') != flip ? "A_way" : "B_way", .9, q.x, q.y, t}); }
       if (o.crosswalk_s > 0) { Vec2 q = pose.to_local(road.at(o.crosswalk_s + .25, 0)); if (q.x > 0 && q.x <= 1.25 && std::abs(q.y) < .35) sf.dets.push_back({"crosswalk", .9, q.x, q.y, t}); }
       core.on_signs(sf);
     }
@@ -279,6 +287,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     M.lat_err.push_back(bd);
     if (hook) hook(t, pt, ct, pose);
     if (o.verbose && it % 10 == 0) std::printf("t=%.2f s=%.2f d=%.3f v=%.2f k=%.2f %s/%s/%s src=%s cap=%.2f(%s) vt=%.2f(%s) safe=%s %.2f\n", t, pr.station, pr.lateral, car.v, k, pt.path_mode.c_str(), pt.speed_mode.c_str(), pt.stop_mode.c_str(), pt.source, pt.v_cap, pt.cap_source.c_str(), ct.v_target, ct.speed_source, ct.safety_reason.c_str(), ct.v_allow);
+    if (o.verbose && std::getenv("SIM_DBG") && pt.t != dbg_t) { dbg_t = pt.t; std::printf("  [%.2f] %s arb=%s rej=%s info=%s av=%s pb=%d/%.2f\n", t, pt.path_mode.c_str(), pt.arbiter, pt.arb_reject, pt.info.c_str(), pt.avoid_reason.c_str(), (int)pt.path_blocked, pt.path_block_s); }
     M.last_safety = ct.safety_reason;
     if (car.v < .005 && M.stopped_t < 0 && t > 1) M.stopped_t = t;
     if (car.v > .02) M.stopped_t = -1;

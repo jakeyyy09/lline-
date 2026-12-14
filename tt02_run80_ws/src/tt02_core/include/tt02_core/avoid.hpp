@@ -16,6 +16,9 @@ struct RoadFrame {                 // 계획 시점 차량좌표
   std::vector<double> lanes;       // 차로 중심 횡위치 (center 기준, +좌)
   double d_left = .26, d_right = -.26;   // 주행 가능 경계 (차선 도색 위치)
   double lane_width = .52;
+  int edge_left = -1, edge_right = -1;   // (R3.1h) 경계 근거: 1 노란선 관측, 0 흰 점선 관측(너머 차로), -1 미관측
+  double goal = kNaN;              // (R3.1h) 목표 차로 중심 횡위치 (NaN: 목표 없음). w_stay 기준 + 종단 목표 영역(차로 안 차체 통과 범위)
+  bool goal_hard = false;          // (R3.1h) 종단이 목표 영역 안인 경로만 허용 (확인된 섬이 있을 때: 반대 방향 진입 금지)
 };
 
 struct AvoidConfig {
@@ -26,6 +29,7 @@ struct AvoidConfig {
   double edge_margin = .02;        // 차체 측면 ~ 도로 경계선 여유
   double soft = .12;               // 추가 여유(비용)
   double w_lane = 4, w_stay = .6, w_soft = 60, w_prev = 3, w_slope = .4, w_curv = .8, w_end = 10;
+  double w_goal = 200;             // (R3.1h) [가정] 종단 2구간 목표 영역 이탈 비용 (목표 있을 때만)
   double tail = .40;               // 종단 직선 연장
   // CorridorPath 기존 경로 우선 유지 판정 [가정]
   double keep_ahead = 1.4;         // 남은 경로가 이 이상이면 유지 후보 [m] (미만이면 재계획)
@@ -40,6 +44,9 @@ struct AvoidPlan {
   std::vector<double> s, d;        // 도로좌표 결정점
   double cost = 0, min_clear = 0;
   int lane = 0;                    // 종단 차로 index (lanes 기준)
+  // (R3.1h) 목표 상태: 0 목표 없음, 1 선택 경로 종단이 목표 영역, 2 목표 영역 종단 경로가 있으나 비용상 미선택,
+  //   3 계획 거리 안에서 목표 영역 종단 경로 없음 (DP 표의 실제 주행 가능 경로 유무로 판정, 고정 거리 가정 없음)
+  int goal_state = 0;
 };
 
 class CorridorPlanner {
@@ -51,10 +58,12 @@ class CorridorPlanner {
   // 현재 차로 전방 점유 여부 (회피 필요 판단)
   static bool lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead, double half_w,
                            double* s_first = nullptr);
-  // 실제 추종 중인 경로(현재 차량좌표) 전방 점유: 경로 위 거리 .05~s_ahead, 경로선까지 최단거리 <= half_w (R3.1)
-  static bool path_blocked(const Polyline& path, const Polyline& pts, double s_ahead, double half_w, double* s_first = nullptr);
-  // 경로 검증: 실제 추종 rollout + 점유 + 도로 경계
+  // 경로 검증: 실제 추종 rollout + 점유(차체 영역) + 도로 경계 (road.center 가 없으면 도로 경계 검사 생략: 갈림길 경로)
+  //   lines: (R3.1h) 섬 경계 노란선 기억 = 도로 경계선 -> 아래 도로 경계 검사와 같은 허용(차체 외곽 edge_margin+.01 까지). pts(물체)는 기존 여유(cfg.margin) 그대로
   bool verify(const RoadFrame& road, const Polyline& path, const Polyline& pts, double k0, double speed, double dist,
-              double* min_clear, std::string* why) const;
+              double* min_clear, std::string* why, const Polyline* lines = nullptr) const;
+  // (R3.1h) 공통 제약 차체 영역 자유 거리: 물체 점 = margin, 경계선 점(lines) = 차체 외곽을 line_in 만큼 줄인 영역 접촉 금지 (도로 경계 검사와 같은 허용)
+  static double cons_free(const std::vector<Pose2>& poses, const Polyline& obs, const Polyline* lines, const Footprint& fp, double margin, double line_in);
+  double line_in() const { return cfg.edge_margin + .01; }
 };
 }  // namespace tt02

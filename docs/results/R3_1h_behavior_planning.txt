@@ -1,0 +1,83 @@
+R3.1h 주행 판단 단순화 (장애물·A/B·섬 동시 판단 + 공통 계획기 DP+목표) 결과
+================================================================
+기준: R3.1g (07e64d6). 단계 기록: docs/results/R3_1h_work.txt
+표기: [단위] 단위시험 / [폐루프] 합성 시뮬레이션 / [재생] 실차 기록 개루프 재생 / [미검증] 실차·Jetson 미확인 / [가정] 실측 안 한 값
+
+1. 판단 구조 (매 주기 1회)
+  기본 경로 R = 현재 확정 경로(차선 추종·코너 원호 / 갈림길 안 외곽선 경로).
+  공통 제약 C = LiDAR 전체(여유 .05 m) + 섬 경계 기억(도로 경계 허용 = 차체 외곽 edge_margin+.01) + 도로 경계.
+  R 이 C 에서 안전하고 목표(A/B)에 적합 -> R 유지. 아니면 공통 계획기(CorridorPath DP + 목표 영역).
+  - 장애물 진입(A안): 카메라 확인 대상(매칭 기억)이 R 의 실제 추종 rollout 차체 영역과 충돌.
+  - 목표 차로 변경 진입: 카메라 장애물과 무관, 목표 방향에 관측 근거 있는 차로가 더 있음.
+  - 진입은 지금 계획 가능할 때만. 불가 = 감속(blocked_no_plan) + R 유지, 근접 정지는 SafetySupervisor.
+  - 복귀(LANE 인계): 차선 후보가 (a) 차량 위치 횡오차 < corridor_tol (b) 목표 적합 (c) blocked_ahead 구간 rollout 차체 영역
+    + 후보 경로 자체 기하 차체 영역이 LiDAR + 대상 기억 + 섬 경계와 비충돌 (d) 길이 >= track_check_m (e) PathArbiter 실제 선택.
+    대상 기억은 종료 조건이 아니라 충돌 제약(복귀 경로가 대상과 겹칠 때만 보류).
+  - 일반 코너 안쪽선·원호 유지, 라바콘, 신호등, 갈림길 내부·합류 알고리즘은 변경 없음.
+
+2. R3.1g 대비 삭제 / 통합
+  삭제
+  - CorridorPlanner::path_blocked (경로 띠 점유 검사)                     -> 기본 경로 rollout 차체 영역 검사로 대체
+  - LocalRoad.path_blocked / on_arc / path_block_s, DriveCore 원호 막힘 계산 -> 같은 대체 (텔레메트리 path_blocked 는 기본 경로 결과)
+  - ObstacleMission::target_blocked, exit_odo_, 정렬 종료 조건, arc_block_t_ (원호 막힘 깜빡임 유지)
+  - BranchMission connect_path 의 막힌 경로 반환 대체(first fallback)
+  - A/B 감쇠 누적 선택 -> 거리 창 판정
+  - V 관측 LANE 전용 제한 (OBSTACLE 중에도 관측)
+  - probe_ok_ (미사용)
+  통합
+  - 장애물 확인·진입·확인 전 감속: 같은 기본 경로 rollout 자세(MissionBoard.base_poses, path_poses 공용 함수)
+  - 회피·복귀·갈림길 신규/유지/G2 연결 경로: 같은 검증 함수(CorridorPlanner::verify + lines, cons_free)
+  - R3.1b 원호 진입 사전계획 규칙 -> 모든 기본 경로의 진입 사전계획 규칙
+  - 목표 차로 변경 -> ObstacleMission(OBSTACLE:goal) 의 같은 계획기
+  추가 (새 판단 요소)
+  - RoadFrame.goal/goal_hard/edge_left/right, AvoidConfig.w_goal(200 [가정]), AvoidPlan.goal_state(0 없음/1 도달/2 가능·미선택/3 도달 불가)
+  - 섬 경계 기억(world, 같은 선 이전 관측 교체 .10 m [가정], 차량 뒤 1 m 삭제), A/B 창(.5 m / 비 2.0 / 최소 2.0 [가정], 12 프레임)
+  - LaneFollowMission::enter (인계 경로 유지), BranchMission::keep 진입 시각 기준
+  코드량 (tt02_core src/include + drive_node + yaml): +314 / -140 줄. 삭제·통합 후에도 목표·섬 기억·A/B 창·인계 검증 추가로 순증 174 줄.
+
+3. 합성 시험 [폐루프/단위] (실차 아님)
+  ctest 10/10 통과.
+  test_path_block (재작성): B1~B3 기본 경로 차체 영역, M1/M2/M4/M5 진입, G1/G1b/G2/G3 목표 진입, H1~H7 인계, I1~I5 섬 하드 목표·goal_state
+  test_obstacle 23 시나리오 PASS (R3.1g 대비)
+    - 진입 1->0: all_lanes_blocked, narrow_gaps_only, run78a_fail_state(_noisy) (계획 불가 = 미진입 + 감속 + 안전 정지, 무충돌)
+    - 진입 1->2: run78a_like_noisy (경계 근접 장애물 + 차선 잡음: 복귀 후 재진입, 무충돌 완주)
+    - 추가: blind_beside_target(빈 스캔), scan_drop_beside_target(스캔 중단): 복귀 없음, scan_invalid 정지, 무충돌
+  test_branch: 기존 34 항목 + 3차로 섬 8 시나리오 PASS
+    - isl_lane2_A/B: 2차로 이동 후 목표 쪽 통과 (고정 금지 아님 = DP 경로 존재로 판단)
+    - isl_lane2_late_A: 표지판 꼭짓점 1.2~1.8 m 전만 검출 -> 꼭짓점 1.33 m 전 정지, 섬 구간 진입 없음
+    - isl_ab_wrong_first_A / _lane2_A: 반대 표지 .7 m 먼저 -> 목표 쪽 통과
+    - isl_hide_A / _lane2_A: 꼭짓점 -.2 ~ +1.2 m 섬 경계 미관측 -> 침범 없음
+    - isl_flip_after_apex_A: 꼭짓점 .6 m 전부터 반대 표지 -> 횡단 없음
+    - branch_then_obstacle: 기대값 변경 (단일 차로 = 미진입 + blocked_no_plan + 안전 정지; R3.1g 는 진입 후 경로 없음 정지)
+
+4. 실제 기록 재생 [재생] (개루프: 판정이 달라진 이후 차량 위치는 기록 그대로)
+  1차 재생에서 발견·수정한 회귀 (R3_1h_work.txt S3)
+    - 섬 경계를 물체 여유로 검사 + 관측 합집합 확산 -> 035611 실차 정상 통과 구간에서 BRANCH 경로 6 s 거부
+      => 섬 경계 = 도로 경계 허용으로 변경, 같은 선 이전 관측 교체
+  최종 (경로 없음 = path_ok 0 주기, BRANCH 구간)
+    로그      R3.1g      R3.1h      비고
+    051441    0          0
+    035611    0          0          track 거부 3 = R3.1g 동일
+    003813    0          0
+    023723    136        146        두 버전 모두 실차 LANE 전환(697.35) 이후 개루프 발산 구간에서 BRANCH 유지 -> 경로 없음 (R3.1h 0.5 s 먼저)
+  모드 전이: 장애물 진입 odo +.05~.09 m 늦음, 인계 .35~.69 m 빠름, 인계 직후 OBSTACLE:goal(B 쪽 차로), BRANCH 진입 odo R3.1g 와 같음(7.50~7.67).
+  051441 A/B = B (A0.00/B2.40, R3.1g 와 같은 방향).
+
+5. 경로계획 비교 시험 보존: tools/plan_cmp/ (plan_cmp.cpp, run_plan_cmp.sh)
+  DPg 를 실제 주행 코드(RoadFrame.goal/goal_hard)로 변경, 검증은 실제 verify(섬 = lines). [폐루프 합성, x86 4후보 병렬 실행 시간 = Jetson 시간 아님]
+  유지 정책 적용(keep) 결과 (목표 도달 거리 reach_s [m] / 계획 횟수):
+    시나리오                    DPg(R3.1h)      F5            CL
+    S3 목표 1차로               1.95 / 4       2.25 / 4      정체(실패)
+    S4 목표 2차로               3.15 / 19      2.70 / 4      1.53 / 4
+    S6 장애물+목표              1.85 / 4       1.82 / 4      1.66 / 4
+    S7 섬 목표(꼭짓점 2.2 m)    1.95 / 4       2.22 / 4      1.73 / 4
+    S8 섬 목표(꼭짓점 1.0 m)    정체(계획 없음) 섬 침범 .012  1.21 / 9      <- DPg 는 도달 불가 = 경로 없음(정지), 침범 없음
+    계획 시간 평균 DPg 4.7~8.6 ms, F5 3.6~7.4 ms, CL 166~2194 ms
+  매 주기 재계획(nokeep): DPg S3 2.07 / S4 3.03, F5 S3 3.08 / S4 3.26 (재계획 시 F5 차로 변경 지연, 이전 비교와 같은 경향)
+  섬 침범: DPg·CL 0, F5 S8(keep) .012 m. 결론 변화 없음 (R3.1h 공통 계획기 = DP + 목표)
+
+6. 미검증·가정
+  [미검증] 실차 주행, Jetson 계획 주기 시간, ROS2·CUDA·TensorRT·하드웨어 (이 환경에서 검증 불가)
+  [가정] w_goal 200, A/B 창 .5 m·비 2.0·최소 2.0·12 프레임, 섬 같은 선 판정 .10 m, 복귀 횡오차 corridor_tol .12 (기존 값 재사용)
+  [미확인] 섬 경계 BEV 관측 편차(.04~.10 m) 는 재생 4 기록에서 본 범위. 다른 조명·위치에서의 분포는 모름
+  [한계] 재생은 개루프: R3.1h 가 실제로 만들 궤적에서의 갈림길·섬 판단은 폐루프 합성 시험으로만 확인

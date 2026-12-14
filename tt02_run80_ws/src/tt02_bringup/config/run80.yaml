@@ -138,6 +138,9 @@ tt02_drive:
     branch_cooldown_m: 3.0
     v_branch_search: 0.15        # [가정] V 확인·방향 미확인 시 접근 속도 [m/s] (꼭짓점 앞 정지 후 표지판 재탐색)
     branch_stop_gap: 0.60        # [가정] 방향 미확인 시 앞범퍼 ~ V 꼭짓점 정지 여유 [m] (정지 후 양쪽 차로 진입 가능 거리, 합성 시험 기준)
+    branch_ab_window_m: 0.5      # (R3.1h) [가정] A/B 판정 거리 창 [m]: 창 안 신뢰도 합으로 판정 (오래된 오검출 자동 배제)
+    branch_ab_ratio: 2.0         # (R3.1h) [가정] 확정·변경: 한 방향 합 >= 다른 방향 합 x 비율
+    branch_ab_min: 2.0           # (R3.1h) [가정] 확정·변경: 한 방향 신뢰도 합 최소
     branch_veto_s: 0.65          # V 거부(카메라 장애물 장면·카메라-LiDAR 매칭) 유지 시간 [s] (Run78A guard74)
     branch_veto_m: 0.35          # V 거부 유지 거리 [m] (Run78A)
     obstacle_match_conf: 0.30    # 카메라-LiDAR 장애물 매칭 최소 신뢰도 (Run78A fusion40 기본)

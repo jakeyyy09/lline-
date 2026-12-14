@@ -112,3 +112,15 @@
 - 결과: docs/results/R3_1g_obstacle_target.txt. ctest 10/10, 단위 E1~E3·폐루프 3종 추가 PASS, 기존 폐루프 출력 R3.1f 와 동일.
   051441 재생 avoid_done 7.25 -> B 진입 7.55, 035611·003813·023723 행 단위 동일. 실차·Jetson 미검증
 
+
+## R3.1h 주행 판단 단순화 (R3.1g 기반)
+
+- 사용자 지시: 장애물·A/B·섬 동시 판단, 기본 경로 안전성·목표 적합성으로 공통 계획기 사용 결정, 장애물 진입 A안(카메라 확인) + 모든 물체 충돌 검증,
+  A/B 목표 차선 변경은 카메라 장애물과 무관, 대상 기억은 종료 필수조건에서 제거(사각지대 안전 확인), 섬 부분 유실·미관측·꼭짓점 이후 횡단 검증,
+  목표 고비용과 도달 불가 구분, 두 차선 이동은 실제 경로 존재로 판단, 신규·유지·연결 경로 공통 검증, 코너·라바콘·신호등·갈림길 내부/합류 유지,
+  대체된 판단 조건·중복 함수 삭제, 비교 시험 코드 tools/ 보존, 합성·재생·전체 회귀
+- 변경: 기본 경로 rollout 차체 영역 판단(진입·감속), CorridorPlanner 목표(goal/goal_hard/goal_state), ObstacleMission 공통 계획 모드(OBSTACLE / OBSTACLE:goal)
+  + 검증된 차선 후보 인계, BranchMission A/B 거리 창·섬 경계 기억·공통 검증, path_blocked·target_blocked·exit_odo_·arc_block_t_ 삭제
+- 결과: docs/results/R3_1h_behavior_planning.txt. ctest 10/10, test_obstacle 23·test_branch 42 PASS.
+  재생 1차에서 섬 경계 검사 회귀(035611 BRANCH 6 s 거부) 발견 -> 섬 경계 = 도로 경계 허용 + 같은 선 관측 교체로 수정, 최종 BRANCH 경로 없음 R3.1g 와 같은 수준.
+  실차·Jetson 미검증

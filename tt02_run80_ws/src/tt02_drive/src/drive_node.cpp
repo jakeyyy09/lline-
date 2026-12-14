@@ -110,6 +110,7 @@ class DriveNode : public rclcpp::Node {
     m.cone_retry_m = d("cone_retry_m", m.cone_retry_m); m.cone_stuck_s = d("cone_stuck_s", m.cone_stuck_s); m.branch_cooldown_m = d("branch_cooldown_m", m.branch_cooldown_m);
     m.v_branch_search = d("v_branch_search", m.v_branch_search); m.branch_stop_gap = d("branch_stop_gap", m.branch_stop_gap);
     m.branch_veto_s = d("branch_veto_s", m.branch_veto_s); m.branch_veto_m = d("branch_veto_m", m.branch_veto_m);
+    m.branch_ab_window_m = d("branch_ab_window_m", m.branch_ab_window_m); m.branch_ab_ratio = d("branch_ab_ratio", m.branch_ab_ratio); m.branch_ab_min = d("branch_ab_min", m.branch_ab_min);
     m.obstacle_match_conf = d("obstacle_match_conf", m.obstacle_match_conf); m.obstacle_link = d("obstacle_link", m.obstacle_link);
     c.obstacle_stop_gap = d("obstacle_stop_gap", c.obstacle_stop_gap);
     ConeConfig& k = c.cone;   // Run78A obstacle_gap cone_* 값

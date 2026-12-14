@@ -16,7 +16,7 @@ static DriveConfig base() { DriveConfig c; c.mission.start_state = "WAIT_START";
 static Road branch_road() { Road r; r.build({{24, 0}}); r.lanes = {0.}; r.edge = .26; r.br_s0 = 6.0; return r; }
 
 struct BranchTrace {
-  bool committed = false, exited = false, obstacle = false, cam_rejected = false; double commit_t = -1, stop_gap = kNaN, lat_mid = kNaN, t_stopped_before_apex = -1;
+  bool committed = false, exited = false, obstacle = false, cam_rejected = false, no_plan = false; double commit_t = -1, stop_gap = kNaN, lat_mid = kNaN, t_stopped_before_apex = -1;
   std::string last_reason, modes;
 };
 static BranchTrace trace(const Road& r, const Options& o, Metrics& m, DriveConfig cfg = base()) {
@@ -25,6 +25,7 @@ static BranchTrace trace(const Road& r, const Options& o, Metrics& m, DriveConfi
     if (p.path_mode == "BRANCH:committed" && !b.committed) { b.committed = true; b.commit_t = t; }
     if (b.committed && p.path_mode == "LANE") b.exited = true;
     if (p.path_mode == "OBSTACLE") b.obstacle = true;
+    if (p.cap_source == "blocked_no_plan") b.no_plan = true;   // (R3.1h) 진입 시도 = 공통 계획기 경로 없음 -> 감속 + 기본 경로 유지
     if (p.reason.rfind("fork_rejected:obstacle", 0) == 0) b.cam_rejected = true;
     if (b.modes.find(p.path_mode) == std::string::npos) b.modes += p.path_mode + " ";
     Projection pr = r.proj({pose.x, pose.y});
@@ -93,8 +94,9 @@ int main(int argc, char** argv) {
     Road r = branch_road(); Options o = vo; o.fork_s = r.apex_s(); o.fork_sign = 'A'; o.s_end = r.merge_s() + 6; o.t_max = 60;
     o.boxes = {{r.merge_s() + 2.5 - 3, 0., .15, .15}};
     Metrics m; BranchTrace b = trace(r, o, m);
-    check("branch_then_obstacle", b.committed && b.exited && b.obstacle && !m.collided && !m.offroad && m.stopped_t > 0,
-          fmt("committed=%d exited=%d obstacle_mission=%d collided=%d min_clear=%.3f stopped=%d", b.committed, b.exited, b.obstacle, m.collided, m.min_clear, m.stopped_t > 0));
+    // (R3.1h) 진입은 계획 가능할 때만: 단일 차로 = 회피 경로 없음 -> 미진입·감속(blocked_no_plan) + SafetySupervisor 정지가 정답 (R3.1g 까지는 진입 후 경로 없음 정지)
+    check("branch_then_obstacle", b.committed && b.exited && !b.obstacle && b.no_plan && !m.collided && !m.offroad && m.stopped_t > 0,
+          fmt("committed=%d exited=%d obstacle_mission=%d no_plan=%d collided=%d min_clear=%.3f stopped=%d", b.committed, b.exited, b.obstacle, b.no_plan, m.collided, m.min_clear, m.stopped_t > 0));
   }
   // R3-7: 통과 가능한 배치 (합류 1.0 m 후 좌측 차로가 추가되는 2차로) -> 갈림길 진입·종료 + 후속 장애물 회피 완주
   //   (branch_then_obstacle 은 단일 차로라 회피 공간이 없어 안전 정지가 정답인 시험)
@@ -157,6 +159,49 @@ int main(int argc, char** argv) {
     check(n, b.committed && b.exited && exit_s >= r.isl_end() - .70 && side && !b.obstacle && m.reached && !m.offroad && !m.collided && arc_after == 0 && max_lat_after <= .10,
           fmt("committed=%d exited=%d exit_s=%.2f(merge %.2f tip %.2f) lat_mid=%.3f obstacle=%d reached=%d offroad=%d collided=%d min_clear=%.3f arc_after_merge=%d lat_err_after=%.3f modes=%s rej=%s",
               b.committed, b.exited, exit_s, merge0, r.isl_end(), lat_mid, b.obstacle, m.reached, m.offroad, m.collided, m.min_clear, arc_after, max_lat_after, b.modes.c_str(), b.last_reason.c_str()));
+  }
+  // ---------- 7b. (R3.1h) 3차로 섬: 장애물·A/B·섬 동시 판단 (목표 차로 변경 / 오검출 순서 / 섬 경계 유실 / 꼭짓점 이후 반대 표지 / 거리 부족) ----------
+  //   공통 판정: 외곽·섬 침범 없음(offroad), 무충돌, 섬 구간에서 반대편 횡단 없음. 통과 기대 시험은 목표 쪽(lat_mid) 통과 + 완주.
+  //   [가정] 표지판 검출 거리·오검출 구간은 시험 조건 (실차 검출 분포 아님)
+  {
+    struct IslCase { const char* name; char sg; double y0, sign_ds, sign_x1, flip0, flip1, hide0, hide1; bool expect_pass; };
+    const double S0 = 7.0;   // 꼭짓점 station
+    std::vector<IslCase> cs = {
+      {"isl_lane2_A", 'A', -.52, -2.5, 2.0, 1e9, -1, 1e9, -1, true},                       // 2차로 이동 (우측 차로 -> 섬 좌측)
+      {"isl_lane2_B", 'B', .52, -2.5, 2.0, 1e9, -1, 1e9, -1, true},
+      {"isl_lane2_late_A", 'A', -.52, -.9, .9, 1e9, -1, 1e9, -1, false},                   // 거리 부족 가능: 통과 또는 꼭짓점 전 정지 (반대편 진입 금지)
+      {"isl_ab_wrong_first_A", 'A', 0., -2.5, 2.0, S0 - 4.5 - .2, S0 - 4.5 + .5, 1e9, -1, true},   // 오검출(B) 먼저 .5 m -> 이후 A
+      {"isl_ab_wrong_first_lane2_A", 'A', -.52, -2.5, 2.0, S0 - 4.5 - .2, S0 - 4.5 + .5, 1e9, -1, true},
+      {"isl_hide_A", 'A', 0., -.9, .9, 1e9, -1, S0 - .2, S0 + 1.2, true},                   // 섬 경계 부분 유실 (꼭짓점 직후 1.4 m 미관측)
+      {"isl_hide_lane2_A", 'A', -.52, -2.5, 2.0, 1e9, -1, S0 - .2, S0 + 1.2, true},
+      {"isl_flip_after_apex_A", 'A', 0., .3, 2.0, S0 - .6, S0 + 2.0, 1e9, -1, true},       // 꼭짓점 직전·이후 반대 표지(B) -> 횡단 금지
+    };
+    for (auto& k : cs) {
+      if (!want(k.name)) continue;
+      Road r; r.build({{24, 0}}); r.isl_s0 = S0;
+      Options o = vo; o.fork_s = r.isl_s0; o.fork_sign = k.sg; o.sign_ds = k.sign_ds; o.sign_x1 = k.sign_x1; o.y0 = k.y0;
+      o.sign_flip_s0 = k.flip0; o.sign_flip_s1 = k.flip1; o.isl_hide_s0 = k.hide0; o.isl_hide_s1 = k.hide1;
+      o.s_end = r.isl_end() + 3; o.t_max = 60; o.lane_colors = true;
+      o.boxes = {{r.isl_s0 - 3, 0., .035, .035, false, true}};
+      Metrics m; BranchTrace b{}; double lat_mid = kNaN, lo = kInf, hi = -kInf, stop_s = kNaN, s_start = kNaN;
+      auto pose_moved = [&](double st) { if (!std::isfinite(s_start)) s_start = st; return st - s_start > .3; };
+      m = run(r, base(), o, [&](double, const PlanTelemetry& p, const ControlTelemetry& c, const Pose2& pose) {
+        Projection pr = r.proj({pose.x, pose.y});
+        if (p.path_mode == "BRANCH:committed") b.committed = true;
+        if (p.path_mode.rfind("OBSTACLE", 0) == 0) b.obstacle = true;
+        if (b.modes.find(p.path_mode) == std::string::npos) b.modes += p.path_mode + " ";
+        if (std::abs(pr.station - (r.isl_s0 + 1.0)) < .05) lat_mid = pr.lateral;
+        if (r.isl(pr.station) > 0) { lo = std::min(lo, pr.lateral); hi = std::max(hi, pr.lateral); }
+        if (pose_moved(pr.station) && c.v_target <= 0 && !std::isfinite(stop_s)) stop_s = pr.station;
+      });
+      const bool crossed = lo < 0 && hi > 0;   // 섬 구간 안에서 섬 양쪽을 모두 지남
+      const bool side = k.sg == 'A' ? lat_mid > .30 : lat_mid < -.30;
+      const bool wrong = k.sg == 'A' ? lat_mid < -.30 : lat_mid > .30;
+      const bool safe = !m.offroad && !m.collided && !crossed && !wrong;
+      const bool ok = k.expect_pass ? safe && side && m.reached : safe && ((side && m.reached) || (!m.reached && m.stopped_t > 0 && !(hi > -kInf)));
+      check(k.name, ok, fmt("lat_mid=%.3f reached=%d offroad=%d collided=%d crossed=%d stopped=%d stop_s=%.2f min_clear=%.3f modes=%s",
+                            lat_mid, m.reached, m.offroad, m.collided, crossed, m.stopped_t > 0, stop_s, m.min_clear, b.modes.c_str()));
+    }
   }
 #ifdef HAVE_FORK
   // ---------- 8. 단위: 점선쌍 / 장애물 장면 / 카메라-LiDAR 매칭 ----------

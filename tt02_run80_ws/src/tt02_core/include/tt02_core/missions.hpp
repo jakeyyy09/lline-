@@ -12,7 +12,9 @@ namespace tt02 {
 class CorridorPath {
  public:
   CorridorPlanner planner; bool ok = true; RoadFrame rf;   // rf: 이번 주기 계획 기준 도로 (verify 공용)
-  void reset() { ok = true; rf = RoadFrame{}; edge_n_ = end_n_ = 0; }
+  Polyline extra;                   // (R3.1h) LiDAR 외 공통 제약 점 (현재 차량좌표: 섬 경계 기억). 계획·유지·검증 모두 적용
+  int goal_state = 0;               // (R3.1h) 직전 새 계획의 목표 상태 (AvoidPlan::goal_state)
+  void reset() { ok = true; rf = RoadFrame{}; edge_n_ = end_n_ = 0; extra.clear(); goal_state = 0; goal_odo_ = -1e18; }
   // 기존 확정 경로 우선: 남은 전체 구간을 최신 스캔으로 검증(충돌·추종 실패·근접 이격은 즉시 재계획, 도로 경계·끝 정렬은 연속 프레임 확인)해
   // 유지 가능하면 DP 재계획 없이 유지(ok, nullopt). 아니면 기존 CorridorPlanner DP 로 새 경로 생성 -> world 경로 반환.
   // 새 경로 실패 시 기존 확정 경로를 최신 스캔으로 재검증(ok)
@@ -21,6 +23,7 @@ class CorridorPath {
   const char* last = "";            // 직전 판정 (기록용): kept / replan_* / new / fail
  private:
   int edge_n_ = 0, end_n_ = 0;       // 도로 경계·끝 정렬 위반 연속 차선 프레임 수
+  double goal_odo_ = -1e18;         // (R3.1h) 직전 목표 도달 불가 계획 주행거리
 };
 
 class LaneFollowMission : public PathMission {   // 기본 주행: 차선 기준경로 / 코너 원호 / 일시 유지(Hold)
@@ -30,6 +33,7 @@ class LaneFollowMission : public PathMission {   // 기본 주행: 차선 기준
   void reset() override;
   int lock() const override { return 0; }
   void perceive(const PlanContext&, MissionBoard&) override;
+  void enter(const PlanContext&, MissionBoard&) override;   // (R3.1h) 공통 계획 모드 인계로 승인된 차선 경로 = 마지막 승인 차선 경로
   MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
   std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override;
@@ -42,14 +46,18 @@ class LaneFollowMission : public PathMission {   // 기본 주행: 차선 기준
   double good_t_ = -1e18, good_odo_ = 0;                             // 마지막 승인 차선 경로
 };
 
-class ObstacleMission : public PathMission {   // 차로 점유물 회피 (LiDAR 막힘 + YOLO obstacle)
+// (R3.1h) 경로 실제 추종 rollout 자세 (horizon 까지) -> 길이 [m]. 기본 경로 판단·복귀 후보 판단 공용 (같은 검사 구간)
+double path_poses(const Polyline& local, double k, double speed, double horizon, std::vector<Pose2>& out);
+class ObstacleMission : public PathMission {   // (R3.1h) 공통 계획 모드: 기본 경로 불안전(카메라 확인 장애물) 또는 목표 차로 부적합 -> CorridorPlanner(목표 + 공통 제약)
  public:
   explicit ObstacleMission(const DriveConfig& c);
   const char* name() const override { return "OBSTACLE"; }
+  std::string mode() const override;
   void reset() override;
+  int lock() const override { return 0; }   // 갈림길 경로가 공통 검증을 통과하면 갈림길이 인수 (장애물 포함 검증)
   void observe(const PlanContext&, MissionBoard&) override;
   bool trigger(const PlanContext&, const MissionBoard&) const override;
-  const char* entry_reason() const override { return "lidar_block+yolo"; }
+  const char* entry_reason() const override { return entry_ == 2 ? "lane_change" : "lidar_block+yolo"; }
   void enter(const PlanContext&, MissionBoard&) override;
   MissionResult update(const PlanContext&, MissionBoard&, MissionPlan&) override;
   void advise_idle(const PlanContext&, const MissionBoard&, MissionPlan&) const override;
@@ -57,17 +65,22 @@ class ObstacleMission : public PathMission {   // 차로 점유물 회피 (LiDAR
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override { return gen_.ok && cur.world.size() > 1; }
   bool verify(const PlanContext& c, const MissionPlan&, const Polyline& l) const override { return gen_.verify(c, l); }
   bool blend_ok(const PlanContext&, const MissionPlan&, const ActivePath&) const override { return true; }
+  void finalize(const PlanContext&, const ActivePath& next, MissionPlan&) const override;
  private:
   bool confirmed(const PlanContext& c) const;
-  // (R3.1g) 회피 대상 = 카메라 obstacle 과 매칭된 LiDAR 군집 점 기억(world). 진입·종료의 막힘 판정을 같은 대상으로 적용
-  //   lane: 자차 차로 전방(lane_blocked), arc: 원호 추종 중이면 추종 경로 전방(path_blocked)도 포함
-  bool target_blocked(const PlanContext& c, bool arc) const;
-  const DriveConfig& c_; CorridorPath gen_; bool done_ = false;
-  Polyline target_w_;   // (R3.1g) 매칭 장애물 점 기억 (새 카메라 프레임이 없어도 유지, 미션 종료·확인 만료 시 삭제)
+  Polyline cons(const PlanContext& c) const;                 // 계획 제약 점: LiDAR 전체 + 섬 경계 기억 (현재 차량좌표, 계획은 섬 경계도 물체 여유)
+  RoadFrame goal_road(const PlanContext& c) const;           // 도로 모델 + A/B 목표 차로 (섬 확인 시 목표 영역 필수)
+  // 기본 경로 차체 영역 충돌: pts = 물체(여유 margin), lines = 섬 경계선(도로 경계 허용)
+  bool base_hit(const MissionBoard& b, const Polyline& pts, const Polyline* lines = nullptr, double* free = nullptr) const;
+  const DriveConfig& c_; CorridorPath gen_;
+  mutable bool done_ = false;                 // 인계 경로가 이번 주기 실제 승인됨 (finalize)
+  Polyline target_w_;   // (R3.1g) 카메라 확인 대상 점 기억 (world): 진입 판단 전용
   double obs_odo_ = kNaN, obs_t_ = -1e18, block_t_ = -1e18;
-  double exit_odo_ = -1e18;   // (R3.1) 추종 경로 막힘으로만 진입한 경우: 진입 시 막힘 위치에 도달하기 전에는 회피 종료 금지
-  mutable double arc_block_t_ = -1e18;   // (R3.1b) 원호 추종 중 막힘(확인됨) 마지막 관측 시각: 막힘 판정 깜빡임에도 감속 유지 (obstacle_mem_s)
-  mutable double probe_t_ = kNaN; mutable bool probe_ok_ = false; mutable std::string probe_reason_;   // (R3.1) 추종 경로 막힘 시 회피 경로 사전 계획 결과 (같은 주기 기록용)
+  int side_ = 0; Polyline isl_; std::optional<Polyline> lane_cand_;   // 이번 주기 MissionBoard 값 (목표 방향 / 섬 기억 / 차선 후보)
+  bool goal_ = false;                         // 목표 차로 변경으로 진입 (기록용 모드·사유)
+  mutable int entry_ = 0;                     // 진입 근거: 1 카메라 확인 장애물, 2 목표 차로
+  std::string hand_;                          // 인계 판단 기록
+  mutable double probe_t_ = kNaN; mutable std::string probe_reason_;
 };
 
 class ConeMission : public PathMission {   // 라바콘 통로 (카메라 승인 + LiDAR 추적, 두 콘 줄 = 주행 경계)
@@ -95,6 +108,7 @@ class ConeMission : public PathMission {   // 라바콘 통로 (카메라 승인
 class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A/B 방향 판단 분리 -> 둘 다 확정되면 선택 방향 외곽선 안쪽 offset 추종 (R3.1e)
  public:
   explicit BranchMission(const DriveConfig& c);
+  static constexpr size_t kAbFrames = 12;   // (R3.1h) [가정] A/B 창 최대 프레임 (정지 중 창 무한 누적 방지)
   const char* name() const override { return "BRANCH"; }
   std::string mode() const override { return "BRANCH:" + phase_; }
   void reset() override;
@@ -108,16 +122,19 @@ class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A
   void advise_idle(const PlanContext&, const MissionBoard&, MissionPlan&) const override;   // V 접근 감속 / 방향 미확인 정지·재탐색
   std::optional<ActivePath> propose(const PlanContext&, const MissionPlan&, PlanTelemetry&) override;
   bool keep(const PlanContext&, const MissionPlan&, ActivePath& cur) const override;
+  bool verify(const PlanContext&, const MissionPlan&, const Polyline& local) const override;   // (R3.1h) 공통 검증 (LiDAR + 섬 경계)
  private:
+  Polyline island(const PlanContext& c) const;               // (R3.1h) 섬 경계 기억 (현재 차량좌표) = 경계선 제약 (도로 경계와 같은 허용)
+  void add_island(const PlanContext& c, const std::vector<Polyline>& legs_local);   // 이번 프레임 관측 다리 (같은 선의 이전 관측은 교체)
   void forget_fork() { fork_n_ = 0; apex_odo_ = kNaN; }
   int side() const { return choice_ ? (((choice_ == 'A') == c_.mission.branch_a_left) ? 1 : -1) : 0; }
   // (R3.1e) 외곽선 (현재 차량좌표): 진입 후 = 추적 중인 외곽선(outer_w_), 진입 전 = 선택 방향 가장 바깥 노란선(근거리 끝점 기준)
   std::optional<Polyline> outer_now(const PlanContext& c) const;
-  // 기준선(현재 차량좌표)에 기존 경로를 hermite_bridge 로 연결. pts 가 있으면 충돌 검사(path_blocked) 통과 경로 우선, 막힌 지점 s_first
+  // 기준선(현재 차량좌표)에 기존 경로를 hermite_bridge 로 연결. pts(LiDAR) 가 있으면 공통 제약(pts 여유 + 섬 경계선 = 도로 경계 허용) 차체 영역 검사 통과 연결만 반환 (막힌 첫 지점 s_first)
   std::optional<Polyline> connect_path(const PlanContext& c, Polyline ref, const Polyline* pts, double* s_first) const;
   // (R3.1e) 분기 경로 = 외곽선 안쪽 차로폭/2 offset + 연결. propose 와 진입 전 검사가 같은 생성을 사용. 섬(V) 경계선은 사용 안 함
   std::optional<Polyline> branch_path(const PlanContext& c, const Polyline* pts, double* s_first = nullptr) const;
-  // (R3.1d B안) 진입 전 생성한 분기 경로를 기준으로 기존 충돌 검사(path_blocked, blocked_ahead/blocked_half) - 매 주기 재계산
+  // (R3.1h) 진입 전 생성한 분기 경로 기준 차체 영역 검사 (LiDAR + 섬 경계, blocked_ahead) - 매 주기 재계산
   bool branch_clear(const PlanContext& c, double* s_first = nullptr) const;
   const DriveConfig& c_; std::string phase_ = "committed";
   // 방향 판단 (A/B 표지판만, 기본 방향 없음)
@@ -129,8 +146,11 @@ class BranchMission : public PathMission {   // 갈림길: V(갈림) 판단과 A
   double cool_ = -1e18, exit_odo_ = 0; bool exit_ = false;
   // (R3.1e) 외곽선 추적(world) / 역 V 연속 관측 수·관측 이력 / 종료 조건 동시 만족 시작 시각
   Polyline outer_w_; bool outer_new_ = false; int rv_n_ = 0; bool rv_seen_ = false; double ok_t0_ = kNaN;
+  double enter_t_ = -1e18;   // (R3.1h) 진입 시각 (진입 직후 직전 확정 경로 유지 기준)
   // (R3.1f) 종료 연결 경로(world, 외곽선 offset 경로 -> 전방 차선쌍 중앙) / 이번 프레임 갱신 / 기본 주행 인계 가능(차량 근처 정상 차선쌍)
   Polyline exit_w_; bool exit_new_ = false, handover_ = false;
+  // (R3.1h) A/B 거리 창 (주행거리, A 신뢰도, B 신뢰도) / 마지막 A/B 검출 주행거리 / 확인된 섬 경계 기억(world) / 공통 검증기
+  std::vector<std::array<double, 3>> ab_; double ab_odo_ = -1e18; Polyline island_w_; CorridorPlanner chk_;
   bool fork_confirmed() const { return fork_n_ >= c_.mission.fork_confirm && std::isfinite(apex_odo_); }
 };
 
@@ -190,6 +210,7 @@ class MissionManager {
   PathMission* provider(PathRequest r);                 // 이 경로 요청을 담당하는 미션 (Parking/None: nullptr)
  private:
   void apply_start_state();
+  void base_path(const PlanContext& c);         // (R3.1h) 기본 경로 rollout 자세 -> MissionBoard (매 주기 1회)
   void sense_obstacles(const PlanContext& c);   // 새 표지판 프레임: 카메라 장애물 장면 + 카메라-LiDAR 매칭 -> MissionBoard
   void switch_to(PathMission* m, const PlanContext& c, const std::string& why, bool call_enter = true);
   const DriveConfig& c_; MissionBoard board_;

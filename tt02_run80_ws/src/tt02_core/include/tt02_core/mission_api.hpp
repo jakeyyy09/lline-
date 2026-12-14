@@ -93,10 +93,8 @@ struct PlanTelemetry {
 struct LocalRoad {
   RoadFrame frame; bool ok = false;
   double lane_d = 0;                  // 자차가 속한 차로 중심 횡위치 (frame.center 기준)
-  bool blocked = false;               // 자차 차로 전방 점유 (LiDAR, 차선 모델 차로 중심 기준)
-  bool path_blocked = false;          // 실제 추종 중인 코너 원호 경로 전방 점유 (LiDAR) (R3.1: 원호 위 장애물 조기 판정)
-  bool on_arc = false;                // (R3.1b) 코너 원호(Arc) 추종 중: 막힘 시 회피 경로 확보 후에만 장애물 진입
-  double block_s = kNaN, path_block_s = kNaN;   // 첫 점유 위치 [m] (차로 기준 / 추종 경로 기준)
+  bool blocked = false;               // 자차 차로 전방 점유 (LiDAR, 차선 모델 차로 중심 기준) - (R3.1h) 기록용 진단값 (판단은 기본 경로 차체 영역 검사)
+  double block_s = kNaN;              // 첫 점유 위치 [m] (차로 기준)
   static LocalRoad build(const LaneFrame* last, const Pose2& P, double odo, double now, const Polyline& pts, const DriveConfig& c);
 };
 
@@ -139,6 +137,12 @@ struct MissionBoard {
   bool obstacle_scene = false; int obstacle_matched = 0;
   bool obstacle_blocking = false;   // (R3.1d) 카메라 매칭 군집 자체가 기존 막힘 판정(lane_blocked / 원호 path_blocked)에 걸림
   Polyline obstacle_pts;            // (R3.1g) 이번 새 프레임에서 카메라 obstacle 과 유일 매칭된 LiDAR 군집 점 (현재 차량좌표)
+  // (R3.1h) 기본 경로(현재 확정 경로) 실제 추종 rollout 자세 (blocked_ahead 까지, 매 주기 1회): 장애물 확인·진입·감속 판단 공용 (차체 영역 검사)
+  std::vector<Pose2> base_poses; double base_len = 0;
+  int target_side = 0;              // (R3.1h) A/B 목표 방향 (+1 왼쪽 / -1 오른쪽 / 0 미확정) - BranchMission
+  Polyline island_w;                // (R3.1h) 확인된 섬 경계 관측 기억 (world) - BranchMission. 충돌 검증 공통 제약 (SafetySupervisor 미사용)
+  std::optional<Polyline> lane_cand;   // (R3.1h) 이번 차선 프레임의 차선 추종 후보 (world, 원호는 표본) - LaneFollow
+  int goal_state = 0;               // (R3.1h) 공통 계획기 직전 목표 상태 (AvoidPlan::goal_state) - ObstacleMission
   PlanTelemetry* tel = nullptr;
 };
 

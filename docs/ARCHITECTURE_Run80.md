@@ -396,6 +396,12 @@ struct MissionInput { ... }     // 플랫폼 → 미션: 검출(촬영 시각 �
   - `brake_us` 1350, `ff_offset_us` 1590, `obstacle_stop_gap` 0.15
   - (R3.1f) 파라미터 추가 없음. 갈림길 종료 차선쌍의 시작점(.85 m)·차량 위치(.23 m) 조건은 코너 출구에만 적용
   - (R3.1g) 장애물 미션 진입·종료·확인 전 감속 = 카메라 obstacle 매칭 LiDAR 군집 기억(world) 기준 lane_blocked/path_blocked. 기억 관리 상수(중복 .02 m, 차량 뒤 1.0 m 삭제)는 판정 범위 밖
+  - (R3.1h) 주행 판단 = 기본 경로(현재 확정 경로) 실제 추종 rollout 차체 영역 검사 1회/주기 (MissionBoard.base_poses). R3.1g 의 lane_blocked(진입)·path_blocked(원호)·target_blocked·정렬 종료 대체.
+    ObstacleMission = 공통 계획 모드: 진입 = 카메라 확인 대상이 기본 경로와 충돌(A안) 또는 A/B 목표 쪽 차로 존재(카메라 무관), 진입 시점 계획 가능할 때만.
+    복귀 = 차선 후보 blocked_ahead rollout + 후보 기하 차체 영역 비충돌(LiDAR + 대상 기억 + 섬) + 길이 >= track_check_m + 목표 적합 + PathArbiter 선택.
+    CorridorPlanner 목표: RoadFrame.goal(목표 방향 가장 바깥 관측 차로) 종단 비용 w_goal, 섬 기억 있으면 goal_hard(목표 영역 밖 종단 금지), goal_state 로 도달 불가 구분.
+    섬 경계 기억(BranchMission, world): V 확정 시 V 쌍 다리 + BRANCH 중 안쪽 노란 다리, 같은 선 이전 관측 교체(.10 m [가정]). 검증에서는 도로 경계와 같은 허용(차체 외곽 edge_margin+.01), 계획(DP)에서는 물체 여유. SafetySupervisor 미사용.
+    A/B = 표지판 검출 거리 창(.5 m, 비 2.0, 최소 2.0 [가정]), BRANCH 중 고정.
   - (R3.1e) 갈림길 종료 동시 유지 0.5 s, 역 V 확정 3프레임, 외곽선 추적 게이트(.10 m / 20도), 섬 경계선 간격 상한 1.25 차로폭 (코드 상수 [가정]); branch_min_m/branch_max_m 삭제
   - (R2) `road_max_age` 1.2 s / `road_max_m` 1.0 m, `v_branch_search` 0.15, `branch_stop_gap` 0.60, `branch_veto_s/m` 0.65 s/0.35 m,
     `obstacle_match_conf` 0.30, `obstacle_link` 0.06, `arbiter_equiv_tol/age/m` 0.015/0.55/0.18, `arbiter_blend_dk/gain` 0.10/0.05, 스캔 유효 최소 광선 360·반사 100

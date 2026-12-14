@@ -11,10 +11,10 @@
 
 | 항목 | 값 |
 |---|---|
-| 버전 | R3.1g (`tt02_run80_ws/VERSION`) |
-| 커밋 | R3.1g: 장애물 미션 판단 기준 통일 (`git log -1` 로 확인. 직전 R3.1f = 2e09e14) |
+| 버전 | R3.1h (`tt02_run80_ws/VERSION`) |
+| 커밋 | R3.1h: 주행 판단 단순화 (`git log -1` 로 확인. 직전 R3.1g = 07e64d6, Jetson 미적용) |
 | 최신 실차 기록 | run80_20261212_051441 (R3.1f, 설치본 2e09e14 일치) |
-| 다음 작업 | R3.1g 실차 주행 후 log80 기록 분석 (§8) |
+| 다음 작업 | R3.1h 실차 주행 후 log80 기록 분석 (§8) |
 
 ## 2. 코드 구조
 
@@ -34,6 +34,7 @@
 - `tools/logs/`: `upload_log80.sh`(Jetson → 비공개 Releases), `fetch_log80.sh`
 - `tools/replay/`: `replay80.cpp`(기록 개루프 재생), `build_replay.sh`
 - `tools/analysis/`, `tools/regression/`: 분석·회귀 스크립트
+- `tools/plan_cmp/`: 경로계획 후보 비교 시험 (DP0 / DP+목표 / Frenet 5차 / 폐루프 rollout, 같은 조건, `run_plan_cmp.sh`)
 - `docs/`: `ARCHITECTURE_Run80.md`(설계), `PROGRESS_R3.md`(작업 이력), `results/`(단계별 검증 기록)
 - Run78A 및 이전 버전: 변경 금지(백업 보존). 원본은 공개 저장소에 올리지 않음.
 
@@ -53,7 +54,8 @@
 | 안전 | scan age ≤ .30 s, pose age ≤ .15 s, margin .05 m, decel .60, latency .15 s [가정], min_beams 360, min_valid 100 |
 | 도로 모델 | road_max_age 1.2 s, road_max_m 1.0 m |
 | 속도 | cruise .5, obstacle .30, cone .25, branch .25, creep .12, block .25 m/s |
-| 갈림길 | A=왼쪽, cooldown 3.0 m, v_branch_search .15 [가정], stop_gap .60 [가정] |
+| 갈림길 | A=왼쪽, cooldown 3.0 m, v_branch_search .15 [가정], stop_gap .60 [가정], A/B 창 .5 m·비 2.0·최소 2.0 [가정] (R3.1h) |
+| 공통 계획 목표 | w_goal 200 [가정], 섬 같은 선 판정 .10 m [가정] (코드 상수, R3.1h) |
 
 ## 4. 확정 알고리즘 (실차 확인분, 변경 금지)
 
@@ -61,7 +63,7 @@
 |---|---|---|
 | 출발·감속구간·정지선·신호 대기 | [확인] | 051441, 035611 |
 | 코너 원호 추종 | [확인] | 051441 |
-| 장애물 진입(LiDAR 차단 + 카메라 매칭, R3.1d A안) | [확인] | 051441, 035611 (R3.1g 에서 진입·종료·감속 기준을 매칭 대상으로 통일: 실차 미검증) |
+| 장애물 진입(LiDAR 차단 + 카메라 매칭, R3.1d A안) | [확인] | 051441, 035611 (R3.1g·R3.1h 에서 판단 방식 변경: 실차 미검증) |
 | 장애물 회피 경로·충돌 검사 | [확인] (38.55 s 순간 재계획 1회) | 051441 |
 | 갈림길 인식·분기(pair_center / 외곽선 26 cm offset, Hermite 연결) | [확인] | 035611 |
 | SafetySupervisor 정지 기준 | [확인] | 전 기록 |
@@ -102,12 +104,13 @@
 ### 7-2. 원인 확인·미수정
 | 문제 | 근거 | 상태 |
 |---|---|---|
-| 회피 경로가 비매칭 물체(꼭짓점 기둥)까지 피하며 차로 중심 정렬이 안 되면 OBSTACLE 유지 → path_lost 정지 | [폐루프] 3차로 섬 가정 형상, R3.1f·R3.1g 동일. 실차 051441 은 정렬 성립 | 정렬 조건 유지 지시로 미수정. 재발 시 기록으로 판단 |
+| (R3.1h 에서 정렬 종료 조건 삭제: 복귀 = 검증된 차선 후보) 회피 경로가 비매칭 물체까지 피하며 OBSTACLE 유지 | R3.1f·R3.1g 문제 | R3.1h 재생에서 인계 .35~.69 m 빨라짐, 실차 미검증 |
 | 갈림길 V 거부(obstacle_scene/obstacle_matched)가 위치 무관 → 지나친 옆 상자가 진입 지연 | [재생] 051441 약 1 s / .3 m 지연 후 진입 | 실패 근거 없음, 미수정 |
 
 ### 7-3. 수정했으나 실차 미검증
 | 항목 | 버전 | 검증 수준 |
 |---|---|---|
+| 주행 판단 단순화: 기본 경로 rollout 차체 영역 판단, 공통 계획 모드(장애물·목표 차로 변경), 검증된 차선 후보 인계, DP 목표(goal_hard/goal_state), 섬 경계 기억, A/B 거리 창 | R3.1h | [폐루프] 섬 8 시나리오·센서 공백 2 시나리오, [단위] test_path_block 재작성, [재생] 4 기록 BRANCH 경로 없음 R3.1g 수준 (docs/results/R3_1h_behavior_planning.txt) |
 | 장애물 진입·종료·확인 전 감속 = 카메라-LiDAR 매칭 대상 기억 기준 (051441 갈림길 앞 정지 해결) | R3.1g | [재생] 051441 avoid_done 7.25 → B 진입 7.55, 035611·003813·023723 동일, [단위] E1~E3, [폐루프] 카메라 중단·LiDAR 전용 |
 | 갈림길 종료: 전방 차선쌍 중앙 경로로 일반 주행 복귀 | R3.1f | [재생] 035611, [폐루프] |
 | 외곽선 겹침 기반 추적(.10 m / 20° / .20 m, 연결성) | R3.1f | [재생] 035611·023723, [폐루프] |
@@ -118,12 +121,14 @@
 |---|---|
 | 짧은 깔때기(fun_L ≤ .65 m) 폐루프 FAIL (035611 실제 꺾임에 해당) | 미해결 [폐루프] |
 | 38.69 s 급조향 k −0.14 → +0.90 (회피 재계획 직후) | 원인 상세 미분석 [추정: 새 회피 경로 승인] |
-| A_way/B_way 동시 검출 시 방향 혼선 | 가능성만 [추정] |
+| A_way/B_way 동시 검출 시 방향 혼선 | R3.1h 거리 창 판정, [폐루프] 오검출 선행·꼭짓점 이후 반대 표지만 확인 |
+| 섬 경계 BEV 관측 편차 | 재생 4 기록에서 같은 다리 .04~.10 m [확인]. 다른 조건 분포 모름 |
+| 023723 개루프 재생에서 실차 LANE 전환 후 BRANCH 유지 → 경로 없음 | R3.1g(700.05)·R3.1h(699.55) 공통. 개루프 발산 구간 [재생] |
 | Jetson 업데이트 단계별 실측 시간 | 미확보 (업데이트 끝의 `소요 시간` 줄 필요) |
 | CUDA·TensorRT·ROS2·하드웨어 동작 | 이 환경에서 검증 불가 |
 
 ## 8. 다음 작업
-1. R3.1g 실차 주행 → log80 → 장애물 종료(avoid_done)·갈림길 진입·합류 후 복귀(R3.1f) 확인
+1. R3.1h 실차 주행 → log80 → 장애물 진입·인계(avoid_done)·OBSTACLE:goal·갈림길 진입(섬 경계 검증 거부 여부)·합류 후 복귀 확인
 2. 업데이트 끝의 `소요 시간`·`ccache` 줄로 Jetson 업데이트 병목 판단
 
 ## 9. 작업 재개 방법
@@ -136,6 +141,8 @@ cmake -S tt02_run80_ws/src/tt02_core -B <build_core> -DCMAKE_BUILD_TYPE=Release 
 cmake --build <build_core> -j8 && (cd <build_core> && ctest -j8)
 # 기록 재생 도구
 bash tools/replay/build_replay.sh <build_core> <outdir>
+# 경로계획 후보 비교 (합성, 수 분)
+bash tools/plan_cmp/run_plan_cmp.sh <build_core> <outdir>
 # MANIFEST 재생성 (소스 변경 후 필수)
 bash tools/install/make_manifest.sh
 ```
@@ -154,3 +161,4 @@ log80   # 주행 후 로그 업로드
 |---|---|
 | 2026-12-12 | 최초 작성 (R3.1f, 051441 분석 반영) |
 | 2026-12-12 | R3.1g 장애물 미션 판단 기준 통일 (docs/results/R3_1g_obstacle_target.txt) |
+| 2026-12-14 | R3.1h 주행 판단 단순화 (docs/results/R3_1h_behavior_planning.txt, 단계 기록 R3_1h_work.txt) |

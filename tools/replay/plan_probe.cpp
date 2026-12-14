@@ -1,12 +1,16 @@
 // 사용: g++ -std=c++17 -O2 -I<ws>/src/tt02_core/include -I/usr/include/opencv4 plan_probe.cpp libtt02_core.a -lopencv_core -lopencv_imgproc -lpthread -o plan_probe
 //       ./plan_probe <log80 폴더> <ROS 시각> [가상 횡이동 m] [가상 방향 deg] [가상 종이동 m]  (정지 시점 기록용: 촬영·스캔·현재 자세 동일 가정)
+//       환경변수 LX = lidar_x 대조용 (기본 .17). 출력 MIN = 검증 rollout 차체와 가장 가까운 점·이격(여유 0 기준)
 // 실차 기록 1시점 재현: lane.csv 1행 + scan.csv 1행 -> LocalRoad + CorridorPlanner (정지 상태 가정: 촬영·스캔·현재 자세 동일)
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <map>
 #include "tt02_core/missions.hpp"
 #include "tt02_core/scan.hpp"
+#include "tt02_core/tracking.hpp"
+#include "tt02_core/safety.hpp"
 using namespace tt02;
 static std::vector<std::string> split_csv(const std::string& l) { std::vector<std::string> v; std::string c; bool q = false;
   for (char ch : l) { if (ch == '"') q = !q; else if (ch == ',' && !q) { v.push_back(c); c.clear(); } else c += ch; } v.push_back(c); return v; }
@@ -27,7 +31,7 @@ int main(int argc, char** argv) {
   std::vector<std::string> srow;
   while (std::getline(sf, l)) { auto r = split_csv(l); if (std::stod(r[0]) >= T) { srow = r; break; } }
   auto rs = nums(srow[ri]); std::vector<float> rf(rs.begin(), rs.end());
-  LidarConfig lc; Footprint fp; fp.front = .31; fp.rear = .08; fp.half = .09; ScanFrame sc;
+  LidarConfig lc; lc.lx = getenv("LX") ? atof(getenv("LX")) : .17; Footprint fp; fp.front = .31; fp.rear = .08; fp.half = .09; ScanFrame sc;
   convert_scan(lc, fp, rf.data(), int(rf.size()), std::stod(srow[2]), std::stod(srow[3]), sc);
   DriveConfig c; c.fp = fp; c.lane_width = .52;
   Pose2 P{dx, dpose_y, dpose_h};   // 가상 현재 자세 (촬영 좌표 기준)
@@ -41,5 +45,13 @@ int main(int argc, char** argv) {
   CorridorPlanner pl_; pl_.cfg = c.avoid; pl_.fp = fp;
   AvoidPlan ap = pl_.plan(road.frame, pts, 0, .2, {});
   std::printf("PLAN ok=%d reason=%s cost=%.2f min_clear=%.3f\n", ap.ok, ap.reason.c_str(), ap.cost, ap.min_clear);
+  { // 검증 rollout 재현: 최소 이격 점·자세
+    Reference ref; ref.build(ap.path); std::vector<Pose2> poses;
+    rollout(ref, nullptr, Pose2{}, 0, .2, std::min(length(ap.path) - pl_.cfg.tail * .5, ref.end() - .05), pl_.sm, poses);
+    double best = 1e9; Vec2 bp{0,0}; for (auto& q : pts) { double cl = 1e9; SafetySupervisor::free_distance(poses, Polyline{q}, fp, 0., &cl); if (cl < best) { best = cl; bp = q; } }
+    Projection qb = project(road.frame.center, bp);
+    std::printf("MIN clear(margin0)=%.3f at pt x=%.2f y=%.2f (s=%.2f d=%.2f)\n", best, bp.x, bp.y, qb.station - pv.station, qb.lateral);
+    for (size_t i = 0; i < poses.size(); i += 4) { Projection pp = project(road.frame.center, {poses[i].x, poses[i].y}); std::printf("  pose s=%.2f d=%.3f yaw_rel=%.1f\n", pp.station - pv.station, pp.lateral, (poses[i].yaw + pp.heading) * 180 / kPi); }
+  }
   for (size_t i = 0; i < ap.s.size(); ++i) std::printf("  s=%.2f d=%.3f\n", ap.s[i], ap.d[i]);
 }

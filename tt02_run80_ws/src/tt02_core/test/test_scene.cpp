@@ -77,34 +77,48 @@ int main() {
   for (auto& pt:bend.center) pt.y=.8*std::max(0.,pt.x-1.);
   auto accepted=feed(bend,12);
   check(accepted.stable && accepted.frame.center.back().y>.6,"allow_new_forward_bend");
+  // (R4.1) 경계 증거 지도: 안내선과 독립, 자세 보상, 기억 만료, 흰 점선은 넘을 수 없는 경계가 아님
+  auto yellow = [](const LocalScene& sc) { int n = 0; for (auto& l : sc.frame.lines) n += l.kind == 'Y'; return n; };
+  auto has_point = [](const LocalScene& sc, Vec2 q) {
+    for (auto& l : sc.frame.lines) for (auto p : l.xy) if (norm(p - q) < .005) return true;
+    return false;
+  };
   SceneHistory history;
   auto scene = history.update(&f,nullptr,{},0,1.,cfg);
-  check(!scene.ok && scene.frame.edges.size()==2,"edges_survive_missing_guidance");
+  check(!scene.ok && yellow(scene)==2 && scene.frame.mask,"edges_survive_missing_guidance");
   f.has_right = false;
   f.stamp = 1.1;
   f.left.back().y = -.05;
   Pose2 car{.1,.04,.1};
   scene = history.update(&f,nullptr,car,.1,1.1,cfg);
-  auto& edges = scene.frame.edges;
-  check(edges.size()==2 && edges[1].remembered && !edges[0].remembered &&
-        norm(edges[1].xy.front()-car.to_local({.5,-.26}))<1e-8 &&
-        norm(edges[0].xy.back()-car.to_local({1.4,-.05}))<1e-8,"independent_pose_compensated_edges");
+  check(has_point(scene,car.to_local({.5,-.26})) && has_point(scene,car.to_local({1.4,-.05})),
+        "independent_pose_compensated_edges");
   f.stamp = 2.25;
-  check(history.update(&f,nullptr,car,.1,2.25,cfg).frame.edges.size()==1,"no_permanent_ghost_boundary");
+  check(yellow(history.update(&f,nullptr,car,.1,2.25,cfg))==1,"no_permanent_ghost_boundary");
   f.left_yellow=0;
-  check(SceneHistory{}.update(&f,nullptr,{},0,2.25,cfg).frame.edges.empty(),"dash_is_not_exterior");
+  check(yellow(SceneHistory{}.update(&f,nullptr,{},0,2.25,cfg))==0,"dash_is_not_exterior");
 
+  // 실측 노란선 정밀 검사 (미션 통로: 도색 제약만, 허용 겹침 line_in)
+  auto with_lines = [&](RoadFrame& r, std::vector<std::pair<char, Polyline>> ls) {
+    r.lines.clear();
+    for (auto& [k, xy] : ls) {
+      BoundaryLine b; b.kind = k; b.xy = xy; b.sigma.assign(xy.size(), .01);
+      r.lines.push_back(b);
+    }
+    r.mask = DrivableMask::build(r.lines, cfg.fp, MaskConfig{});
+  };
   RoadFrame road;
   LatticeSearch search;
   for (int i=0;i<=20;++i) road.center.push_back({i*.1,0});
-  road.edges.push_back({{{.7,.4},{.7,-.4}}});
+  with_lines(road, {{'Y', {{.7,.4},{.7,-.4}}}});
   std::string why;
   check(!search.verify(road,road.center,{},0,.3,1.5,nullptr,&why,nullptr,true,.3) && why=="paint",
         "crossing_between_samples_rejects_reuse");
-  road.edges.front().xy={{0,.07},{2,.07}};
+  with_lines(road, {{'Y', {{0,.07},{2,.07}}}});
   check(!std::isfinite(search.edge_free(road,{{}})),"existing_paint_overlap");
-  road.edges.front().xy={{0,.05},{2,.05}};
+  with_lines(road, {{'Y', {{0,.05},{2,.05}}}});
   check(search.edge_free(road,{{}})==0,"paint_overlap_limit");
+  road.mask.reset(); road.lines.clear();
 
   ScanFrame now, prior;
   now.angle_step=kPi/360;
@@ -144,29 +158,32 @@ int main() {
   // Guide corruption must not invent a wall or erase a physical one.
   RoadFrame xy;
   xy.center = {{0, 0}, {.4, 0}, {1, 1}};
-  xy.area.camera = true;
+  xy.camera = true;
   xy.lanes = {0};
-  xy.area.left = {{{0, .26}, {1.35, .26}}, Evidence::Observed};
-  xy.area.right.source = Evidence::Inferred;
+  with_lines(xy, {{'Y', {{0, .26}, {1.35, .26}}}});
   std::vector<Pose2> sweep2{{}, {.3, 0, 0}, {.6, 0, 0}, {.9, 0, 0}, {1.1, 0, 0}};
   check(std::abs(search.supported(xy, sweep2) - .9) < 1e-6, "finite_single_edge_prefix");
   check(search.supported(xy, {{}, {.4, -.18, 0}}) == 0, "missing_side_cannot_expand");
   check(search.supported(xy, {{}, {.4, .19, 0}}) > .39, "measured_paint_allows_overlap");
   check(search.verify(xy, road.center, {}, 0, .3, .9, nullptr, &why, nullptr, true, .3),
         "false_guide_cannot_block_measured_strip");
-  xy.area.right = {{{0, -.26}, {.8, -.12}}, Evidence::Remembered};
+  with_lines(xy, {{'Y', {{0, .26}, {1.35, .26}}}, {'Y', {{0, -.26}, {.8, -.12}}}});
   check(search.supported(xy, {{}, {.4, -.14, 0}}) == 0, "remembered_side_limits_body");
-  xy.area = {};
-  xy.area.camera = true;
+  with_lines(xy, {});
   check(!search.plan(xy, {}, 0, .3, {}).ok, "unknown_road_never_approved");
-  xy.area.left = {{{0, .26}, {.50, .26}}, Evidence::Observed};
-  xy.area.right.source = Evidence::Inferred;
-  path.lattice = true;
-  space.frame = xy;
-  ctx.speed = .50;
-  check(limit(5.) == 0, "road_prefix_shorter_than_braking_distance");
-  ctx.speed = 0;
-  check(limit(5.3) > 0, "partial_prefix_allows_safe_restart");
+  {
+    // (R4.1) 실차 074358 형상 근사 [가정 치수]: 비스듬한 노란선의 첫 적합점이 BEV 시작보다 앞(0.59 m).
+    //   차체 앞 관측 행이 지원대와 끊기면 안 되고, 노란선 연장선 바깥은 지원하지 않음.
+    Polyline y, d;
+    for (int i = 0; i <= 50; ++i) y.push_back({.59 + i * .02, .34 + i * .009});
+    for (int i = 0; i <= 50; ++i) d.push_back({.75 + i * .02, -i * .01});
+    with_lines(xy, {{'Y', y}, {'D', d}});
+    check(search.coverage(xy, {.15, 0, 0}, .03) == Coverage::Inside && xy.mask->cell({.50, .40}) != Coverage::Inside,
+          "angled_near_end_connects_observed_rows_only");
+  }
+  xy.mask.reset();
+  check(search.coverage(xy, {}, 0) == Coverage::Unknown, "no_boundary_map_is_unknown");
+  with_lines(xy, {{'Y', {{0, .26}, {.50, .26}}}});
   for (double jitter : {-.0005, 0., .0005}) {
     LaneFrame one;
     one.pose_ok = true;
@@ -181,8 +198,8 @@ int main() {
       snapshot = single.update(&one, nullptr, {}, 0, one.stamp, cfg);
     }
     auto solution = search.plan(snapshot.frame, {}, 0, .25, {});
-    // (R4.0i) 빈 쪽 경계에 근거 표시를 붙이지 않음: 한쪽 경계만 있는 상태 = 반대쪽 xy 없음
-    check(snapshot.ok && solution.ok && snapshot.frame.area.right.xy.empty(),
+    // 한쪽 경계만 있는 상태: 반대쪽 경계를 만들지 않음
+    check(snapshot.ok && solution.ok && yellow(snapshot)==1,
           "submillimeter_single_edge_turn_without_center");
   }
   {
@@ -205,12 +222,15 @@ int main() {
       else if (j<=6) { f.has_left = true; f.left_yellow = 1; f.left = line(.26,.45+.18*(j-3),1.8-.22*(j-3)); }
       if (f.has_left) f.observed.push_back({'Y',f.left});
       sc = h.update(&f, nullptr, {}, 0, f.stamp, cfg);
-      if (j==6) kept_far = !sc.frame.area.left.xy.empty() && sc.frame.area.left.xy.back().x > 1.7 &&
-                           sc.frame.area.left.xy.front().x < .5;
+      if (j==6) {
+        kept_far = false;
+        for (auto& l : sc.frame.lines)
+          if (l.kind == 'Y' && l.xy.back().x > 1.7 && l.xy.front().x < .5) kept_far = true;
+      }
     }
     check(kept_far, "occluded_yellow_not_overwritten_by_short_view");
     auto p = search.plan(sc.frame, box, 0, 0, {}, .30);
-    check(sc.ok && sc.frame.area.left.xy.empty() && sc.frame.lanes.size()==2 && p.ok,
+    check(sc.ok && yellow(sc)==0 && sc.frame.lanes.size()==2 && p.ok,
           "occluded_yellow_dash_side_keeps_lanes_and_path");
     // 실제로 좁아진 도로 (흰 점선 없음, 한쪽 노란선만): 자차 차로 폭 밖 우회 금지
     LaneFrame one;

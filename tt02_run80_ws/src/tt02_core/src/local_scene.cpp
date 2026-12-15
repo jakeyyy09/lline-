@@ -81,30 +81,8 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
     std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
     return v[v.size() / 2];
   };
-  // (R4.0d) 같은 흰 점선이 인식에서 한 선/여러 조각으로 달리 나뉘어도 같은 횡위치가 되도록, 점선 조각을 이어 붙인 뒤
-  //   기존 중앙값 계산. 연결: 앞 조각 끝 -> 다음 조각 시작 간격 .5 m 이내, 두 조각 방향과 간격 방향이 모두 .35 rad 이내
-  //   [가정] (횡 이격 .5·sin .35 = .17 m < 차로 반폭: 이웃 평행 점선은 연결되지 않음)
-  std::vector<ObservedLine> obs = f.observed;
-  auto dir = [](const Polyline& l, bool head) {
-    const size_t n = l.size();
-    Vec2 d = head ? l[std::min<size_t>(n - 1, 3)] - l[0] : l[n - 1] - l[n > 4 ? n - 4 : 0];
-    return std::atan2(d.y, d.x);
-  };
-  for (bool joined = true; joined;) {
-    joined = false;
-    for (size_t i = 0; i < obs.size() && !joined; ++i)
-      for (size_t j = 0; j < obs.size() && !joined; ++j) {
-        if (i == j || obs[i].kind != 'D' || obs[j].kind != 'D' || obs[i].xy.size() < 2 || obs[j].xy.size() < 2) continue;
-        const Vec2 g = obs[j].xy.front() - obs[i].xy.back();
-        const double gap = norm(g), ai = dir(obs[i].xy, false), aj = dir(obs[j].xy, true);
-        const double ag = gap > 1e-3 ? std::atan2(g.y, g.x) : ai;
-        if (gap > .50 || std::abs(wrap(ai - aj)) > .35 || std::abs(wrap(ag - ai)) > .35 || std::abs(wrap(ag - aj)) > .35)
-          continue;
-        obs[i].xy.insert(obs[i].xy.end(), obs[j].xy.begin(), obs[j].xy.end());
-        obs.erase(obs.begin() + j);
-        joined = true;
-      }
-  }
+  // (R4.0d) 같은 흰 점선 조각 연결 후 기존 중앙값 계산 (R4.1 join_dashes 로 공용화)
+  const std::vector<ObservedLine> obs = join_dashes(f.observed);
   for (auto& o : obs) {
     double d = line_off(o.xy);
     if (std::isfinite(d)) offs.push_back({d, o.kind == 'Y' ? 1 : 0});
@@ -352,161 +330,30 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
     }
   }
   scene.stable = accepted_.has_value() && scene.ok && !scene.held;
-  // Keep finite paint independent of the estimated axis, even when the
-  // latter is held or missing. A dash never becomes an exterior wall.
-  const bool fresh = lane && lane->pose_ok && lane->stamp <= now &&
-                     now-lane->stamp <= cfg.lane_max_age && std::abs(odo-lane->odo) <= cfg.road_max_m;
-  auto add = [&](const Polyline& world, double stamp, bool remembered) {
-    if (world.size() >= 2) scene.frame.edges.push_back({to_local(pose,world),stamp,remembered});
-  };
-  // (R4.0i) 노란 경계 기억 = world 좌표 누적. 새 측정은 겹치는 구간만 교체하고, 측정 범위 밖(장애물 가림·시야 밖)
-  //   기존 점은 관측 후 주행거리 road_max_m 안에서 유지: 가려져 짧아진 관측이 앞서 본 긴 선을 덮어쓰지 않음.
-  //   겹침 구간 횡차 중앙값이 .04 m [가정] 를 넘거나 겹침이 없으면 다른 선으로 보고 전체 교체 (기존 동작)
-  auto merge = [&](EdgeTrack& tr, Polyline nw) {
-    std::vector<double> seen(nw.size(), lane->odo);
-    if (!tr.world.empty() && lane->stamp - tr.stamp <= cfg.road_max_age &&
-        std::abs(lane->odo - tr.odo) <= cfg.road_max_m) {
-      const double L = length(nw);
-      std::vector<std::tuple<double, Vec2, double>> head, tail;
-      std::vector<double> gap;
-      for (size_t i = 0; i < tr.world.size(); ++i) {
-        // 카메라 근거리 사각지대(.45 m [가정], 차선 인식 창 시작) 안의 이전 점은 잇지 않음: 사각지대는 Region 이 첫 경계점의
-        //   중심선 기준 횡위치로 처리 (지나간 분기·합류부 도색이 자차 옆 경계로 남지 않음)
-        if (std::abs(lane->odo - tr.seen[i]) > cfg.road_max_m || pose.to_local(tr.world[i]).x < .45) continue;
-        const auto q = project_road(nw, tr.world[i]);
-        if (q.station < 0) head.emplace_back(q.station, tr.world[i], tr.seen[i]);
-        else if (q.station > L) tail.emplace_back(q.station, tr.world[i], tr.seen[i]);
-        else gap.push_back(std::abs(q.lateral));
-      }
-      bool same = gap.size() >= 3;
-      if (same) {
-        std::nth_element(gap.begin(), gap.begin() + gap.size() / 2, gap.end());
-        same = gap[gap.size() / 2] <= .04;
-      }
-      if (same) {
-        auto by_station = [](const auto& a, const auto& b) { return std::get<0>(a) < std::get<0>(b); };
-        std::sort(head.begin(), head.end(), by_station);
-        std::sort(tail.begin(), tail.end(), by_station);
-        Polyline w;
-        std::vector<double> sn;
-        for (auto& h : head) { w.push_back(std::get<1>(h)); sn.push_back(std::get<2>(h)); }
-        w.insert(w.end(), nw.begin(), nw.end());
-        sn.insert(sn.end(), seen.begin(), seen.end());
-        for (auto& h : tail) { w.push_back(std::get<1>(h)); sn.push_back(std::get<2>(h)); }
-        nw = std::move(w);
-        seen = std::move(sn);
-      }
-    }
-    tr = {std::move(nw), std::move(seen), lane->stamp, lane->odo};
-  };
-  for (int side=0; side<2; ++side) {
-    auto& track = sides_[side];
-    const bool measured = fresh && (side ? lane->has_right && lane->right_yellow==1
-                                         : lane->has_left && lane->left_yellow==1);
-    if (measured && lane->stamp > track.stamp) {
-      const auto& xy = side ? lane->right : lane->left;
-      if (xy.size() >= 2 && all_finite(xy)) merge(track, to_world(lane->pose,xy));
-    }
-    if (now-track.stamp <= cfg.road_max_age && now >= track.stamp &&
-        std::abs(odo-track.odo) <= cfg.road_max_m) {
-      Polyline w;
-      for (size_t i = 0; i < track.world.size(); ++i)
-        if (std::abs(odo - track.seen[i]) <= cfg.road_max_m) w.push_back(track.world[i]);
-      add(w,track.stamp,!measured || lane->stamp!=track.stamp);
+  if (scene.expired && latest.ok) scene.unconfirmed = latest.frame;
+  // (R4.1) 경계 증거 지도: 새 차선 프레임 반영 후 계획 시점 스냅샷과 이번 주기 격자 (확정·미확정 도로 공통)
+  {
+    BoundaryConfig bc;
+    bc.max_age = cfg.road_max_age;
+    if (lane) boundary_.update(*lane, bc);
+    MaskConfig mc;
+    mc.lane_width = cfg.lane_width;
+    auto lines = boundary_.snapshot(pose, odo, now, bc);
+    auto mask = DrivableMask::build(lines, cfg.fp, mc);
+    // 도로 영역 판정 = 격자(경계 지도). 차로 구성(LaneSlots)은 안내·비용용이며 실패해도 판정 모델은 유지
+    for (RoadFrame* fr : {&scene.frame, &scene.unconfirmed}) {
+      fr->camera = true;
+      fr->lines = lines;
+      fr->mask = mask;
+      double dl, dr;
+      auto slots = lane_slots(fr->center, lines, fr->lane_width, &dl, &dr);
+      if (slots.empty()) continue;
+      fr->lanes = std::move(slots);
+      fr->d_left = dl;
+      fr->d_right = dr;
     }
   }
-  if (fresh) for (const auto& line : lane->observed) {
-    if (line.kind != 'Y' || line.xy.size()<2 || !all_finite(line.xy)) continue;
-    auto same = [&](const Polyline& p) {
-      return p.size()==line.xy.size() && std::equal(p.begin(),p.end(),line.xy.begin(),
-          [](Vec2 a,Vec2 b){ return norm(a-b)<.001; });
-    };
-    if ((lane->has_left && lane->left_yellow==1 && same(lane->left)) ||
-        (lane->has_right && lane->right_yellow==1 && same(lane->right))) continue;
-    add(to_world(lane->pose,line.xy),lane->stamp,false);
-  }
-  // Select exterior lines by their physical side, independently of the
-  // offset guide. Interior yellow fragments remain exact collision constraints.
-  // (R4.0i) 확정 도로와 확정 대기 중 최신 도로에 같은 경계 정의 적용
-  auto make_area = [&](RoadFrame& frame, const LaneFrame* f) {
-    auto& area = frame.area;
-    area = {};
-    area.camera = true;
-    double outer[2] = {-kInf, -kInf};
-    for (const auto& edge : frame.edges) {
-      const auto& xy = edge.xy;
-      if (xy.size() < 4 || xy.back().x - xy.front().x < .25) continue;
-      const double y = xy[std::min<size_t>(3, xy.size() - 1)].y;
-      int side = y < 0;
-      // The labelled side survives an oblique camera view across the lane.
-      for (int j = 0; j < 2; ++j)
-        if (edge.stamp == sides_[j].stamp && !sides_[j].world.empty() &&
-            norm(pose.to_world(xy.front()) - sides_[j].world.front()) < .001)
-          side = j;
-      const double offset = side ? -y : y;
-      if (offset <= outer[side]) continue;
-      outer[side] = offset;
-      auto& dst = side ? area.right : area.left;
-      dst = {smooth_path(xy), edge.remembered ? Evidence::Remembered : Evidence::Observed};
-    }
-    // A disappearing exterior does not erase a visible adjacent lane.
-    // Keep the measured divider geometry, offset only a classified ego dash
-    // by one lane as in the existing adjacent-lane policy. Unknown markings
-    // bound the ego lane itself. Never infer the far side from a flare angle.
-    if (f) {
-      auto estimate = [&](RoadSide& dst, const Polyline& xy, int color, int sign) {
-        if (!dst.xy.empty() || xy.size() < 2 || !all_finite(xy)) return;
-        // A more distant actual divider bounds the visible strip even if
-        // the ego marking is unclassified. Never add width past this line.
-        const Polyline* support = &xy;
-        double best = 0.;
-        if (color < 0)
-          for (const auto& line : f->observed) {
-            if (line.kind != 'D' || line.xy.size() < 4 || !all_finite(line.xy)) continue;
-            const auto offset = sign * project(xy, line.xy[line.xy.size() / 2]).lateral;
-            if (offset > best && length(line.xy) > .25) {
-              support = &line.xy;
-              best = offset;
-            }
-          }
-        auto guide = smooth_path(to_local(pose, to_world(f->pose, *support)));
-        auto bound = guide;
-        if (color == 0)
-          for (size_t i = 0; i < guide.size(); ++i) {
-            auto t = guide[std::min(i + 2, guide.size() - 1)] - guide[i > 2 ? i - 2 : 0];
-            if (norm(t) < 1e-6) return;
-            bound[i] = guide[i] + Vec2{-t.y, t.x} * (sign * cfg.lane_width / norm(t));
-          }
-        dst = {std::move(bound), Evidence::Inferred};
-      };
-      if (f->has_left) estimate(area.left, f->left, f->left_yellow, 1);
-      if (f->has_right) estimate(area.right, f->right, f->right_yellow, -1);
-    }
-    // (R4.0i) 경계 정의 통일: 영역 경계의 중심선 기준 횡위치가 곧 주행 가능 범위(d_left/d_right). 한쪽 경계만 있을 때
-    //   Region 의 허용 폭과 좌표 변환, 차로 후보가 모두 이 값을 쓴다 (없는 쪽은 차선 모델의 흰 점선 차로 범위 유지).
-    if (frame.center.size() < 2) return;
-    for (int side = 0; side < 2; ++side) {
-      const auto& xy = (side ? area.right : area.left).xy;
-      if (xy.empty()) continue;
-      std::vector<double> v, all;
-      for (auto q : xy) {
-        const double d = project_road(frame.center, q).lateral;
-        all.push_back(d);
-        if (q.x > .45 && q.x < 1.3) v.push_back(d);
-      }
-      auto& u = v.size() >= 3 ? v : all;
-      std::nth_element(u.begin(), u.begin() + u.size() / 2, u.end());
-      (side ? frame.d_right : frame.d_left) = u[u.size() / 2];
-    }
-    frame.lanes = lanes_between(frame.d_left, frame.d_right, frame.lane_width);
-  };
-  make_area(scene.frame, accepted_ && scene.ok ? &*accepted_ : nullptr);
   if (scene.ok) locate(scene, current, cfg);
-  if (scene.expired && latest.ok) {
-    scene.unconfirmed = latest.frame;
-    scene.unconfirmed.edges = scene.frame.edges;
-    make_area(scene.unconfirmed, lane);
-  }
   scene.scan_fresh = valid;
   if (valid && previous_scan_ && previous_scan_->stamp < scan->stamp &&
       now-previous_scan_->stamp <= cfg.safety.max_scan_age) scene.previous_scan = previous_scan_;

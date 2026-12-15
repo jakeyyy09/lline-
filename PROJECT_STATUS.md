@@ -1,6 +1,6 @@
 # TT-02 Run80 PROJECT_STATUS
 
-새 채팅은 이 문서 → R4 코드(브랜치 `r4.0i`) → 최신 로그 순으로 보면 바로 이어서 작업할 수 있다.
+새 채팅은 이 문서 → R4 코드(브랜치 `r4.1`, 대체 `r4.0i`) → 최신 로그 순으로 보면 바로 이어서 작업할 수 있다.
 코드 수정이나 주행 분석이 끝날 때마다 이 문서를 갱신한다.
 
 표기: **[확인]** 로그·재생으로 확인 / **[재생]** 기록 재생(개루프)에서만 확인 / **[폐루프]** 가정 형상 합성 시험에서만 확인 / **[미검증]** 실차 미확인 / **[가정]** 실측 안 한 설정값
@@ -11,7 +11,8 @@
 
 | 항목 | 값 |
 |---|---|
-| 버전 | R4.0i (`tt02_run80_ws/VERSION`, 브랜치 `r4.0i`) |
+| 버전 | R4.1 (`tt02_run80_ws/VERSION`, 브랜치 `r4.1`) · 대체본 R4.0i (브랜치 `r4.0i`) |
+| R4.1 변경 | 도로 영역 판정 = BoundaryMap(Y/D 개별 world 추적, 점별 σ) + DrivableMask(매 주기, 2 cm, 미관측 = Unknown) + LaneSlots. Region 카메라 분기·area/edges/sides_ 제거. CTest 13/13, 로그 9개(path_lost·road_expired 감소, visibility_stop 증가). 실차·Jetson 미검증. [검증](docs/results/R4_1_road_model.md) |
 | R4.0i 변경 | 가려진 경계 world 누적 유지, 흰 점선 기반 차로 폭, 단일 경계 정의 통일(사각지대 중앙 가정 제거), verify 사유 통합, 도로 전환 중 기존 경로 재검증 유지. CTest 13/13, 로그 9개. 실차·Jetson 미검증. [검증](docs/results/R4_0i_scene.md) |
 | R4.0h 변경 | 유한 XY 경계와 순차 실행, 가변 폭 확장부. CTest 13/13, 로그 8개. [검증과 회귀](docs/results/R4_0h_scene.md) |
 | R4.0g 변경 | 후방 연장 방향 보존과 자세 기반 전환 검사. [검증과 한계](docs/results/R4_0g_scene.md) |
@@ -189,6 +190,11 @@ R4.0은 별도 브랜치에서 개발한다. 아래 §4, §6, §7의 실차 결�
 ### 7-4. 미해결·미분석
 | 문제 | 상태 |
 |---|---|
+| (R4.1) LANE 원호 유지 경로 visibility_stop 증가: 안쪽 노란선 겹침이 허용 한계(.03−σ증가분)를 약 1 mm 초과 | [재생] 044452 23→121·234411 21→83, 안전 기준 쪽이라 미완화, 폐루프·실차 확인 필요 |
+| (R4.1) OBSTACLE 회피 경로 verify_road_edge(노란선 바깥 띠) | [재생] 080314·074358·083931, 형상상 정상 판정으로 분류, 실차 확인 필요 |
+| (R4.1) 인식 노란/흰 종류 뒤바뀜 짧은 조각 | [재생] 083931 1622 s, 인식 결함 미수정 |
+| (R4.1) mask 표본점 기반 Unknown 판정 해상도, 근접 끝단 반원 .20 m·σ 증가 계수 | [가정] |
+| (R4.1) mask 생성·계획 시간 Jetson | 미측정 (x86 mask .8~.9 ms) |
 | (R4.0i) Y 합류 진입 꺾임 단일 경계 간격 일시 초과 0.4 s | [재생] 083931 1622.7, R4.0h 동일, 미수정 |
 | (R4.0i) 닫히는 차로 노이즈 시 LANE 모드 path_lost | [폐루프] 합성 노이즈, R4.0h 동일, 미수정 |
 | (R4.0i) 조기 OBSTACLE 진입 후 프레임 불안정 시 정지 가능 | [재생] 053800·054503 개루프 차이, 폐루프 미재현 |
@@ -257,6 +263,7 @@ git worktree add --detach ../lline-R4h origin/r4.0h
 | 2026-12-14 | R3.1j 장애물 회피 계획: DP 제한 완화·대체 후보·차로 통로 진입 확인·계획 불가 접근 중단 (docs/results/R3_1j_obstacle_planning.txt) |
 | 2026-12-15 | R4.0 별도 브랜치. 공통 계획기, XY 충돌 검사, 2 m 선행 관측 거리 일치. [시험 및 장착 전 확인](docs/results/R4_0_trajectory.md) |
 | 2026-12-15 | R4.0a 도로 관측 일관성, 단기 점유 기억과 가시거리 속도 제한, 도로 투영 분리, 조향 연속성 및 서보 시험. [결과](docs/results/R4_0a_scene.md) |
+| 2026-12-15 | R4.1 BoundaryMap + DrivableMask + LaneSlots 도로 영역 판정 교체. [검증](docs/results/R4_1_road_model.md) |
 | 2026-12-15 | R4.0c R3.1j 속도 정책 복원 검토: v_branch_search 0.25만 적용, 나머지 3항목 검증 불통과. [기록](docs/results/R4_0c_speed_policy.md) |
 | 2026-12-15 | R4.0c 완성: SpeedPI 정지 보호 후 제한 재출발 추가, VERSION·MANIFEST 갱신 (실차 미검증) |
 | 2026-12-15 | R4.0d 완성: 도로 모델 계산 오류 수정(연장 방향·점선 조각·카운터), 0.60 rad 제한 유지, VERSION·MANIFEST 갱신 (Jetson·실차 미검증). [기록](docs/results/R4_0d_result.md) |

@@ -227,7 +227,7 @@ void ObstacleMission::observe(const PlanContext& c, MissionBoard& b) {
   arc_=b.lane_arc;   // 이번 주기 공통 제약 (계획·유지·검증·인계 검증 동일)
 }
 RoadFrame ObstacleMission::goal_road(const PlanContext& c) const {
-  RoadFrame rf = c.road->frame;
+  RoadFrame rf = c.road->expired ? c.road->unconfirmed : c.road->frame;   // (R4.1) 차로 구성 확정 대기 중에는 최신 안내선
   if (side_ && !rf.lanes.empty()) {   // 목표 = 목표 방향 가장 바깥 관측 차로 (노란선 미관측이면 관측 범위까지만: 미관측 영역 진입 없음)
     rf.goal = side_ > 0 ? *std::max_element(rf.lanes.begin(), rf.lanes.end()) : *std::min_element(rf.lanes.begin(), rf.lanes.end());
     rf.goal_hard = !isl_.empty();   // 확인된 섬: 목표 쪽 통과 영역 종단 경로만 (도달 불가 = 경로 없음 -> 정지, 반대 방향 진입 금지)
@@ -356,7 +356,7 @@ MissionResult ConeMission::update(const PlanContext& c, MissionBoard& b, Mission
   return {};
 }
 TrajectoryGoal ConeMission::goal(const PlanContext& c) {
-  const RoadFrame* rf = &c.road->frame; RoadFrame cone_road;
+  const RoadFrame* rf = c.road->expired ? &c.road->unconfirmed : &c.road->frame; RoadFrame cone_road;
   if (prior_) {   // 두 콘 줄 = 주행 경계, 통로 중앙 = 기준선
     const Pose2& w = prior_->first; Vec2 q = c.pose.to_local({w.x, w.y}); Pose2 L{q.x, q.y, wrap(w.yaw - c.pose.yaw)};
     for (double u = -.6; u <= 2.8; u += .05) cone_road.center.push_back(L.to_world({u, 0}));

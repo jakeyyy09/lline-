@@ -20,6 +20,8 @@ struct LaneLine {
 };
 
 struct ObservedLine { char kind = 'D'; Polyline xy; };  // 'Y' 노란 실선 / 'D' 흰 점선
+// 흰 점선 조각 연결 (한 선이 여러 조각으로 인식되어도 같은 선). road_model.cpp
+std::vector<ObservedLine> join_dashes(std::vector<ObservedLine> obs);
 
 struct LaneParams {
   double lane_width = .52; int row_step = 10, min_points = 4; bool inner_follow = true;

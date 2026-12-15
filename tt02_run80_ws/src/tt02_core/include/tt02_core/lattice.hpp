@@ -1,36 +1,26 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <memory>
+#include "tt02_core/road_model.hpp"
 #include "tt02_core/tracking.hpp"
 
 namespace tt02 {
-// Finite painted boundaries, never inferred from the guidance tangent.
-struct RoadEdge {
-  Polyline xy;
-  double stamp = 0;
-  bool remembered = false;
-};
-enum class Evidence { Unknown, Observed, Remembered, Inferred };
-struct RoadSide {
-  Polyline xy;  // finite ordered boundary, not the lane guidance
-  Evidence source = Evidence::Unknown;
-};
-struct RoadArea {
-  RoadSide left, right;
-  bool camera = false;  // distinguish unknown camera area from explicit mission corridors
-};
 struct RoadFrame {                      // 계획 시점 차량좌표
   Polyline center;                      // 기준 차로 중심선 (차량 뒤 ~ 앞 2.5 m 이상)
   std::vector<double> lanes;            // 차로 중심 횡위치 (center 기준, +좌)
-  double d_left = .26, d_right = -.26;  // 보수적 탐색 범위. 실제 도색은 edges에서 별도 검사
+  double d_left = .26, d_right = -.26;  // 차로 구성 범위 (LaneSlots). 실제 경계는 mask 에서 검사
   double lane_width = .52;
   int edge_left = -1, edge_right = -1;  // (R3.1h) 경계 근거: 1 노란선 관측, 0 흰 점선 관측(너머 차로), -1 미관측
   double goal =
       kNaN;  // (R3.1h) 목표 차로 중심 횡위치 (NaN: 목표 없음). w_stay 기준 + 종단 목표 영역(차로 안 차체 통과 범위)
-  std::vector<RoadEdge> edges;
-  RoadArea area;
-  Projection coordinate(Vec2 q) const;
+  // (R4.1) 도로 영역: camera = 경계 지도 격자(mask) 판정, 아니면 미션 통로(center ± d_left/d_right, 예: 콘)
+  bool camera = false;
+  Projection coordinate(Vec2 q) const { return project_road(center, q); }
   bool goal_hard = false;  // (R3.1h) 종단이 목표 영역 안인 경로만 허용 (확인된 섬이 있을 때: 반대 방향 진입 금지)
+  // (R4.1) 경계 증거 지도의 계획 시점 스냅샷과 이번 주기 주행 가능 격자 (차로 구성·안내선과 독립)
+  std::vector<BoundaryLine> lines;
+  std::shared_ptr<const DrivableMask> mask;
 };
 
 struct AvoidConfig {
@@ -83,5 +73,7 @@ class LatticeSearch {
   double supported(const RoadFrame&, const std::vector<Pose2>&) const;
   double edge_free(const RoadFrame&, const std::vector<Pose2>&) const;
   double line_in() const { return cfg.edge_margin + .01; }
+  // 단일 자세 영역 판정 (계획·검증과 같은 판정기). 시험·비교용
+  Coverage coverage(const RoadFrame&, const Pose2&, double inset) const;
 };
 }  // namespace tt02

@@ -43,91 +43,30 @@ Polyline extended(const Polyline& center, double horizon) {
 // The search may score a continuation beyond the last measurement. Only
 // the supported prefix can be executed. The same footprint test is used
 // for primitives, closed-loop validation and the braking horizon.
-enum class Coverage { Inside, Outside, Unknown };
 struct Region {
   const RoadFrame& road;
-  Axis left, right, corridor;
-  // (R4.0i) 사각지대(첫 경계점 앞) 차축 위치 경계 = 첫 경계점의 중심선 기준 횡위치를 차량 횡위치로 옮긴 값
-  //   (차량이 차로 중앙이라는 가정 없음). 현재 차체가 놓인 폭은 실제 점유 근거로 항상 포함
-  double axle_left = kNaN, axle_right = kNaN;  // 차량 y, 안쪽(+) 거리
-  explicit Region(const RoadFrame& r)
-      : road(r),
-        left(r.area.left.xy),
-        right(r.area.right.xy),
-        corridor(r.area.camera ? Polyline{} : extended(r.center, 6.)) {
-    if (r.center.size() >= 2) {
-      const double self = project_road(r.center, {}).lateral;
-      if (!r.area.left.xy.empty()) axle_left = project_road(r.center, r.area.left.xy.front()).lateral - self;
-      if (!r.area.right.xy.empty()) axle_right = self - project_road(r.center, r.area.right.xy.front()).lateral;
-    }
-  }
-
+  Axis corridor;
+  explicit Region(const RoadFrame& r) : road(r), corridor(r.camera ? Polyline{} : extended(r.center, 6.)) {}
+  // (R4.1) 카메라 도로 = 경계 지도 격자: 경계 근처 정밀 XY 차체 검사 + 연결 영역·미관측(Unknown) 판정.
+  //   격자가 없으면 근거 없음 = Unknown. 미션 통로(콘)는 기존 중심선 ± d 검사.
   Coverage check(const Pose2& p, const Footprint& fp, double inset) const {
-    const bool l = !left.segments.empty(), r = !right.segments.empty();
-    if (!l && !r && road.area.camera) return Coverage::Unknown;
+    if (road.camera) return road.mask ? road.mask->check(p, fp, inset) : Coverage::Unknown;
+    if (corridor.segments.empty()) return Coverage::Inside;
     const double c = std::cos(p.yaw), s = std::sin(p.yaw);
-    bool unknown = false;
     for (double x : {-fp.rear, fp.front})
       for (double y : {-fp.half, fp.half}) {
-        Vec2 q{p.x + c * x - s * y, p.y + s * x + c * y};
-        if (!road.area.camera) {  // explicit corridor supplied by a mission (e.g. cones)
-          if (corridor.segments.empty()) continue;
-          auto& a = corridor.nearest(q);
-          double d = cross(a.tangent, q - a.a);
-          if (d > road.d_left || d < road.d_right) return Coverage::Outside;
-          continue;
-        }
-        auto outside = [&](const Axis& edge, int sign, bool single, Evidence evidence) {
-          const auto& a = edge.nearest(q);
-          Vec2 v = q - a.a;
-          double along = dot(v, a.tangent);
-          if (&a == &edge.segments.back() && along > a.length) {
-            unknown = true;
-            // A hypothetical tail may not escape between the ends of
-            // parallel boundaries. Diverging edges do not specify a heading.
-            if (l && r) {
-              const auto u = left.segments.back().tangent;
-              const auto w = right.segments.back().tangent;
-              if (dot(u, w) > .98 && sign * cross(a.tangent, v) > 0) return true;
-            }
-            return false;
-          }
-          double gap = -sign * cross(a.tangent, v);
-          // (R4.0i) 한쪽 경계만 있으면 허용 폭 = 같은 도로 모델의 주행 가능 범위 (흰 점선 차로 포함, estimate 와 동일 정의)
-          double width = std::max(road.lane_width, road.d_left - road.d_right);
-          const Segment& f = edge.segments.front();
-          if ((&a == &f && along < 0) || (q.x < f.a.x && f.a.x > .05)) {
-            // Camera near blind strip (vehicle x behind the first observed point):
-            // interpolate between the axle boundary and the first supported point,
-            // never measure to a diagonal section ahead or extrapolate a corner tangent.
-            const double axle = sign > 0 ? axle_left : axle_right;
-            const double w = clip(q.x / std::max(.01, f.a.x), 0., 1.);
-            const double s0 = std::max(fp.half, std::isfinite(axle) ? axle : fp.half);
-            gap = (1 - w) * s0 + w * sign * f.a.y - sign * q.y;
-            width = std::max(width, (1 - w) * (s0 + fp.half) + w * width);  // 현재 차체 점유 폭에서 관측 폭으로 보간
-          } else {
-            double d = along - clip(along, 0., a.length);
-            gap = std::copysign(std::sqrt(gap * gap + d * d), gap);
-          }
-          return gap < -(evidence == Evidence::Inferred ? 0. : inset) || (single && gap > width + 1e-9);
-        };
-        if ((l && outside(left, 1, !r, road.area.left.source)) || (r && outside(right, -1, !l, road.area.right.source)))
-          return Coverage::Outside;
+        const Vec2 q{p.x + c * x - s * y, p.y + s * x + c * y};
+        const auto& a = corridor.nearest(q);
+        const double d = cross(a.tangent, q - a.a);
+        if (d > road.d_left || d < road.d_right) return Coverage::Outside;
       }
-    return unknown ? Coverage::Unknown : Coverage::Inside;
+    return Coverage::Inside;
   }
 };
 }  // namespace
 
-Projection RoadFrame::coordinate(Vec2 q) const {
-  if (area.left.xy.empty() == area.right.xy.empty()) return project_road(center, q);
-  const bool left = !area.left.xy.empty();
-  auto a = project_road(left ? area.left.xy : area.right.xy, q);
-  a.lateral += left ? d_left : d_right;  // (R4.0i) 경계 횡위치 = 주행 가능 범위 (Region 과 같은 정의)
-  // A single outer edge can flare across lanes. It gives clearance,
-  // not the direction for steering or terminal alignment.
-  if (center.size() >= 2) a.heading = project_road(center, q).heading;
-  return a;
+Coverage LatticeSearch::coverage(const RoadFrame& road, const Pose2& p, double inset) const {
+  return Region(road).check(p, fp, inset);
 }
 
 double LatticeSearch::supported(const RoadFrame& road, const std::vector<Pose2>& poses) const {
@@ -166,37 +105,15 @@ double LatticeSearch::cons_free(const std::vector<Pose2>& poses, const Polyline&
   }
   return f;
 }
-// Clip each finite paint segment against the predicted body in body XY.
-// Same paint overlap as island lines. This never changes obstacle margin.
+// Measured yellow paint against the predicted body (exact XY, same overlap
+// allowance as island lines). A camera road checks it inside its mask; a
+// mission corridor (cones) borrows the camera boundary map for paint only.
 static bool hits_paint(const RoadFrame& road, const Pose2& p, const Footprint& fp, double inset) {
-  const double half = std::max(.01,fp.half-inset), front = std::max(.01,fp.front-inset);
-  const double rear = std::max(0.,fp.rear-inset);
-  const double c=std::cos(p.yaw), s=std::sin(p.yaw);
-  for (const auto& edge : road.edges) {
-    Vec2 a{};
-    for (size_t i=0; i<edge.xy.size(); ++i) {
-      const Vec2 q = edge.xy[i]-Vec2{p.x,p.y};
-      const Vec2 b{c*q.x+s*q.y,c*q.y-s*q.x};
-      if (i && std::min(a.x,b.x)<=front && std::max(a.x,b.x)>=-rear &&
-          std::min(a.y,b.y)<=half && std::max(a.y,b.y)>=-half) {
-        double lo=0, hi=1;
-        auto clip_axis = [&](double x, double dx, double l, double h) {
-          if (std::abs(dx)<1e-10) return x>=l && x<=h;
-          double u=(l-x)/dx, v=(h-x)/dx;
-          lo=std::max(lo,std::min(u,v));
-          hi=std::min(hi,std::max(u,v));
-          return lo<=hi;
-        };
-        if (clip_axis(a.x,b.x-a.x,-rear,front) && clip_axis(a.y,b.y-a.y,-half,half)) return true;
-      }
-      a=b;
-    }
-  }
-  return false;
+  return road.mask && road.mask->paint(p, fp, inset);
 }
 
 double LatticeSearch::edge_free(const RoadFrame& road, const std::vector<Pose2>& poses) const {
-  if (road.edges.empty()) return kInf;
+  if (!road.mask) return kInf;
   double dist = 0;
   for (size_t k=0; k<poses.size(); ++k) {
     const auto& p = poses[k];
@@ -235,7 +152,7 @@ bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Po
     if (why) *why = "line";
     return false;
   }
-  if (std::isfinite(edge_free(road,poses))) {
+  if (!road.camera && std::isfinite(edge_free(road,poses))) {  // 카메라 도로는 아래 영역 판정에 포함
     if (why) *why = "paint";
     return false;
   }
@@ -254,7 +171,7 @@ bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Po
   }
   // Do not publish a tracker-only preview. The speed-dependent stopping
   // test uses the same region again on the actual command every plan tick.
-  if (road.area.camera && confirmed < .15) {
+  if (road.camera && confirmed < .15) {
     if (why) *why = "unknown";
     return false;
   }
@@ -377,7 +294,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
         const auto seg = road.coordinate(a.points.back());
         a.d = seg.lateral;
         a.h = wrap(a.pose.yaw - seg.heading);
-        if (!road.area.camera && std::abs(a.h) > 1.2) continue;
+        if (!road.camera && std::abs(a.h) > 1.2) continue;
         // Nominal primitives must fit the road. Keep paint overlap for
         // tracking error in closed-loop validation, not extra lane width.
         if (region.check(a.pose, fp, 0) == Coverage::Outside) {
@@ -385,7 +302,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
           continue;
         }
         // Prune before beam thinning so invalid arms cannot crowd out a turn.
-        if (!road.edges.empty() && hits_paint(road,a.pose,fp,line_in())) continue;
+        if (!road.camera && hits_paint(road,a.pose,fp,line_in())) continue;
         double lane = std::abs(a.d);
         for (size_t n = 0; n < road.lanes.size(); ++n) {
           double e = std::abs(a.d - road.lanes[n]);
@@ -410,7 +327,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
     if (layers[i].empty()) {
       // A known obstruction is not permission to creep toward a dead end.
       // Replan a short prefix only when boundary support runs out.
-      if (boundary_limited && !blocked && road.area.camera && !road.goal_hard && i > 2 &&
+      if (boundary_limited && !blocked && road.camera && !road.goal_hard && i > 2 &&
           region.check(layers[i - 1].front().pose, fp, line_in()) == Coverage::Unknown) {
         depth = i - 1;
         layers.resize(depth + 1);

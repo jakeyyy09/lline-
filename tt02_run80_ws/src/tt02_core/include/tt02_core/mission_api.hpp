@@ -120,12 +120,7 @@ class SceneHistory {
  private:
   struct Return { Vec2 world; double stamp; };
   std::vector<Return> memory_;
-  struct EdgeTrack {  // (R4.0i) world 좌표 누적 경계: 점마다 관측 주행거리(seen)
-    Polyline world;
-    std::vector<double> seen;
-    double stamp = -kInf, odo = 0;
-  };
-  EdgeTrack sides_[2];
+  BoundaryMap boundary_;  // (R4.1) 노란선·흰 점선 경계 증거 지도 (도로 영역 판정의 유일한 근거)
   std::optional<ScanFrame> last_scan_, previous_scan_;
   double scan_stamp_ = -kInf;
   std::optional<LaneFrame> accepted_, pending_;

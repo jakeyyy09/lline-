@@ -54,6 +54,9 @@ int main(int argc, char** argv) {
     {"noise_pose_single", {{3.0, 0., .15, .15}}, true, 6.0, 0, 1, noise_pose},
     {"scan_skew_single", {{3.0, 0., .15, .15}}, true, 6.0, 0, 1, [](Options& o) { o.scan_stamp_err = .05; }},
     {"dash_hidden_single", {{3.0, 0., .15, .15}}, true, 6.0, 0, 1, [](Options& o) { o.hide_dash_s1 = 1e9; }},
+    // (R4.1) 흰 점선만 관측 (노란 외곽선 전 구간 미관측): 점선 너머 한 차로 폭까지만 도로, 외곽 추정 경계 안에서 회피
+    {"dashed_only_single", {{3.0, 0., .15, .15}}, true, 6.0, 0, 1, [](Options& o) { o.hide_yellow_s0 = -1e9; o.hide_yellow_s1 = 1e9; }},
+    {"dashed_only_pose_noise", {{3.0, 0., .15, .15}}, true, 6.0, 0, 1, [](Options& o) { o.hide_yellow_s0 = -1e9; o.hide_yellow_s1 = 1e9; noise_pose(o); }},
     {"run78a_like_noisy", {{3.19, -.21, .15, .15}, {4.4, 0., .15, .33}, {4.1, -.85, .15, .27}}, true, 7.0, 0, 99, noise_all},
     {"run78a_fail_state_noisy", {{.2 + .075, -.22 + .075, .15, .15}, {1.4 + .075, .0, .15, .33}, {1.1 + .075, -.85, .15, .27}}, true, 4.0, -.40, 99, noise_all, {}, {}, {4.475, -.70, -.20}},
     {"curve_left_noisy", {}, true, 8.0, 0, 1, noise_all, {{4, 0}, {3.0, .45}, {7, 0}}, {{5.6, 0.}}},

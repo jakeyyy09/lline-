@@ -108,6 +108,7 @@ struct Options {
   bool lane_colors = false;                              // 차로 경계 색(노랑/흰 점선) 보고 (false: 미상 -1, 기존 시험 조건)
   bool occlude = false;                                  // (R4.0i) 상자 뒤 도색 미관측 (카메라 위치 = 차량 x .10 [가정], 상자 높이 무한 가정)
   double hide_dash_s1 = -1;                              // 이 station 전까지 흰 점선 관측 없음 (장애물 구간 입구: 점선 미관측)
+  double hide_yellow_s0 = 1e9, hide_yellow_s1 = -1;    // (R4.1) 이 station 구간에서 노란 외곽선 관측 없음 (흰 점선만 남는 상황)
   double coast_brake = .9, coast_neutral = .5;
   double t_max = 40, s_end = 1e9; bool verbose = false; double y0 = 0, yaw0 = 0; bool cone_cam = true;   // yaw0: (R3.1j) 초기 방위 편차 [rad]. cone_cam false: 카메라 cone 검출 누락
   std::vector<Box> boxes; double popup_t = -1; Box popup{};   // 갑자기 나타나는 장애물
@@ -235,7 +236,8 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
           f.center = line(ego);
           f.left = line(ego + .26); f.right = line(ego - .26);
           for (double d : {.78, .26, -.26, -.78}) { Polyline l = line(d); bool dash = std::abs(d) < .5;
-            if (l.size() >= 8 && !hide && !(dash && pv.station < o.hide_dash_s1)) f.observed.push_back({dash ? 'D' : 'Y', l}); }
+            const bool no_yellow = !dash && pv.station >= o.hide_yellow_s0 && pv.station < o.hide_yellow_s1;
+            if (l.size() >= 8 && !hide && !no_yellow && !(dash && pv.station < o.hide_dash_s1)) f.observed.push_back({dash ? 'D' : 'Y', l}); }
         } else {  // 분기 도로: 꼭짓점 전·합류 후 = 넓어진 단일 차로, 두 차로 구간 = 자차가 있는 차로(A/B)
           const double off = road.br_off(pv.station), apex = road.apex_s();
           auto vline = [&](double st) { return road.br_off(st) >= .26; };

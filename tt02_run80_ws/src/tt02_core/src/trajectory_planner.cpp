@@ -332,28 +332,16 @@ TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& miss
   }
   const auto& k = config_;
   if (g.search && c.road && c.road->expired) {
-    tel.avoid_reason = "road_expired";
-    // (R4.0i) 차로 수 변화 등으로 새 도로 형상이 확정 대기인 동안 새 경로는 만들지 않는다. 현재 경로는 최신(미확정)
-    //   도로의 영역·도색과 최신 스캔으로 매 주기 다시 검증해 통과할 때만 유지 (실패 시 기존대로 제동)
-    const RoadFrame& uf = c.road->unconfirmed;
-    if (cur.lattice && cur.source == g.source && uf.center.size() > 1 && c.road->scan_fresh && c.pts &&
-        path_ahead(cur, c.pose) > .40) {
-      const Polyline lp = to_local(c.pose, cur.world);
-      // 충돌 여유(margin)·도색·영역·추종 검증은 신규 경로와 동일. keep_clear 는 재계획 선호 기준이라 재계획이 금지된
-      //   이 구간에는 적용하지 않음
-      if (cache_.planner.verify(uf, lp, *c.pts, c.k, c.speed, length(lp) - project(lp, {}).station, nullptr, nullptr,
-                                &g.lines, true, cur.speed_limit)) {
-        tel.avoid_reason = "road_unconfirmed_kept";
-        TrajectoryResult r;
-        r.next = cur;
-        r.ok = true;
-        r.how = "keep";
-        cap(mission, std::min(cur.speed_limit, k.mission.v_block), "road_unconfirmed");
-        return r;
-      }
+    // (R4.1) 차로 구성(안내선) 확정 대기와 안전 판정 분리: 도로 영역은 경계 지도 격자로 매 주기 판정하므로
+    //   최신(미확정) 안내선이 있으면 같은 탐색·검증으로 계속하고 속도만 v_block 로 제한. 안내선·격자가 없으면 제동
+    if (g.road.camera && g.road.center.size() > 1 && g.road.mask && c.road->scan_fresh) {
+      tel.avoid_reason = "road_unconfirmed";
+      cap(mission, k.mission.v_block, "road_unconfirmed");
+    } else {
+      tel.avoid_reason = "road_expired";
+      mission.hold_brake = true;
+      return {};
     }
-    mission.hold_brake = true;
-    return {};
   }
   if (g.search && c.road && !c.road->scan_fresh) {
     tel.avoid_reason = "scan_unavailable";
@@ -387,7 +375,7 @@ TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& miss
     }
   }
   if (g.search) {
-    if (c.road && g.road.edges.empty()) g.road.edges = c.road->frame.edges;
+    if (c.road && !g.road.mask) { g.road.lines = c.road->frame.lines; g.road.mask = c.road->frame.mask; }  // 콘 통로: 노란선 도색 제약
     cache_.extra = g.lines;
     double limit = g.source == PathSource::Cones ? k.mission.v_cone : k.mission.v_obstacle;
     if (mission.v_cap > 0) limit = std::min(limit, mission.v_cap);
@@ -461,7 +449,7 @@ void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& 
     if (path.lattice) {
       room = std::min(room, path_ahead(path, c.pose) - .20);  // tracker padding
       const auto& road = path.source == PathSource::Cones ? cache_.rf : frame;
-      if (road.area.camera) room = std::min(room, cache_.planner.supported(road, poses));
+      if (road.camera) room = std::min(room, cache_.planner.supported(road, poses));
     }
     room = std::min(room,cache_.planner.edge_free(frame,poses));
     room = std::min(room,SafetySupervisor::free_distance(poses,c.road->occupied,config_.fp,s.margin,nullptr));

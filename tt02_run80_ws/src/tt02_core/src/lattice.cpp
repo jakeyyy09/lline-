@@ -320,10 +320,10 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
         a.d = seg.lateral;
         a.h = wrap(a.pose.yaw - seg.heading);
         if (!road.camera && std::abs(a.h) > 1.2) continue;
-        // Camera roads use the same boundary policy at search, verify and
-        // execution. Mission corridors keep their original strict bounds.
-        // Physical LiDAR footprint and clearance in advance are unchanged.
-        if (region.check(a.pose, fp, road.camera ? line_in() : 0.) == Coverage::Outside) {
+        // Keep nominal primitives strictly inside the road. The original
+        // verification allowance is reserved for tracking error, not width
+        // that can be spent on a nominal detour in a blocked single lane.
+        if (region.check(a.pose, fp, 0) == Coverage::Outside) {
           boundary_limited = true;
           continue;
         }

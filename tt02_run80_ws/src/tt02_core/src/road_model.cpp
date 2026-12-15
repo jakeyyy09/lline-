@@ -434,10 +434,8 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
   // 1) Support: every road point lies within one lane width beside some
   //    painted line. Unsupported space (beside or beyond the lines) stays
   //    Unknown: never driven, never a wall.
-  for (size_t li = 0; li < coarse.size(); ++li) {
-    const auto& p = coarse[li];
+  for (const auto& p : coarse) {
     if (p.size() < 2) continue;
-    const bool dash = lines[li].kind == 'D';
     g.band(p, vertex_normals(p), R - c.res, kS);  // one cell inside: grid quantization never widens the support
     // Near end inside the camera's first rows: the observed rows between the
     // BEV start and that end lie within R of the paint too. Half disc on the
@@ -445,23 +443,15 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
     // nothing beyond the line's extension or in the blind zone is supported.
     const bool head = norm(p.front()) <= norm(p.back());
     const Vec2 e = head ? p.front() : p.back();
+    if (e.x < c.blind_x || e.x > c.blind_x + c.near_gap) continue;
     const size_t k = std::min<size_t>(3, p.size() - 1);
     const Vec2 t = head ? p[k] - p[0] : p[p.size() - 1 - k] - p.back();
     const double side = cross(t, Vec2{0, 0} - e), r = R - c.res;
-    // Dashed paint is a divider, not an exterior. Use its existing support
-    // radius on BOTH sides of a coherent forward fragment, including memory
-    // from BoundaryMap. No 20 cm cliff: coverage decays geometrically as
-    // endpoint distance grows. Never support behind the BEV start here.
-    // Yellow keeps its original one-sided, bounded rule.
-    const bool dash_near = dash && length(p) >= .10 &&
-                           std::abs(t.x) >= .80 * norm(t) && norm(t) > 1e-6;
-    const double reach = dash_near ? r : c.near_gap;
-    if (e.x < c.blind_x || e.x > c.blind_x + reach) continue;
-    if (!dash_near && std::abs(side) < 1e-9) continue;
+    if (std::abs(side) < 1e-9) continue;
     for (int j = std::max(0, int((e.y - r - c.y0) / c.res)); j <= std::min(g.ny - 1, int((e.y + r - c.y0) / c.res)); ++j)
       for (int i = std::max(0, int((c.blind_x - c.x0) / c.res)); i <= std::min(g.nx - 1, int((e.x + r - c.x0) / c.res)); ++i) {
         const Vec2 q = g.center(i, j);
-        if (q.x >= c.blind_x && norm(q - e) <= r && (dash_near || cross(t, q - e) * side > 0)) g.bits[size_t(j) * g.nx + i] |= kS;
+        if (q.x >= c.blind_x && norm(q - e) <= r && cross(t, q - e) * side > 0) g.bits[size_t(j) * g.nx + i] |= kS;
       }
   }
   // 2) Yellow: measured barrier, exact segments with their uncertainty.
@@ -668,6 +658,54 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
       if (std::abs(wrap(aa - ab)) > .35 || std::abs(wrap(ag - aa)) > .35 || std::abs(wrap(ag - ab)) > .35) continue;
       add_inferred({e, s});
     }
+  // Fill a missing near-field seam only. Never enlarge an already connected
+  // first row (including the angled-yellow regression). Measured and inferred
+  // barriers remain in force. Additional support cannot cross a nearby yellow
+  // endpoint's tangent on its exterior side.
+  {
+    const int ir = int((c.blind_x + 1.5 * c.res - c.x0) / c.res);
+    const int jc = int((0. - c.y0) / c.res);
+    const uint8_t blocked = kH | kV | kSH;
+    if (ir >= 0 && ir < g.nx && jc >= 0 && jc < g.ny &&
+        !(g.bits[size_t(jc) * g.nx + ir] & (kS | blocked))) {
+      const double r = R - c.res;
+      struct NearEdge { Vec2 end, tangent; double side; };
+      std::vector<NearEdge> edges;
+      for (size_t li = 0; li < coarse.size(); ++li) {
+        const auto& p = coarse[li];
+        if (lines[li].kind != 'Y' || p.size() < 2) continue;
+        const bool head = norm(p.front()) <= norm(p.back());
+        const Vec2 e = head ? p.front() : p.back();
+        const size_t k = std::min<size_t>(10, p.size() - 1);
+        const Vec2 t = head ? p[k] - p[0] : p[p.size() - 1 - k] - p.back();
+        if (e.x < c.blind_x || e.x > c.blind_x + r || norm(t) < .04) continue;
+        const Vec2 u = t * (1. / norm(t));
+        const double side = cross(u, Vec2{} - e);
+        if (std::abs(side) > c.res) edges.push_back({e, u, side});
+      }
+      for (size_t li = 0; li < coarse.size(); ++li) {
+        const auto& p = coarse[li];
+        if (lines[li].kind != 'D' || p.size() < 2 || length(p) < .10) continue;
+        const bool head = norm(p.front()) <= norm(p.back());
+        const Vec2 e = head ? p.front() : p.back();
+        const size_t k = std::min<size_t>(3, p.size() - 1);
+        const Vec2 t = head ? p[k] - p[0] : p[p.size() - 1 - k] - p.back();
+        if (e.x < c.blind_x || e.x > c.blind_x + r ||
+            norm(t) < 1e-6 || std::abs(t.x) < .80 * norm(t)) continue;
+        for (int j = std::max(0, int((e.y-r-c.y0)/c.res)); j <= std::min(g.ny-1, int((e.y+r-c.y0)/c.res)); ++j)
+          for (int i = std::max(0, int((c.blind_x-c.x0)/c.res)); i <= std::min(g.nx-1, int((e.x-c.x0)/c.res)); ++i) {
+            const Vec2 q = g.center(i,j);
+            auto& bits = g.bits[size_t(j)*g.nx+i];
+            if (q.x < c.blind_x || q.x > e.x || norm(q-e) > r || (bits & blocked)) continue;
+            bool exterior = false;
+            for (const auto& b : edges)
+              if (norm(q-b.end) <= r && dot(q-b.end,b.tangent) < 0 &&
+                  cross(b.tangent,q-b.end)*b.side < 0) { exterior = true; break; }
+            if (!exterior) bits |= kS;
+          }
+      }
+    }
+  }
   // 4) Camera blind strip between the body and the first BEV row. Behind the
   //    axle: the body's own lateral extent. Ahead: widened linearly from the
   //    body to the supported, unblocked run of the first BEV row around the

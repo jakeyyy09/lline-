@@ -181,23 +181,47 @@ int main() {
     check(search.coverage(xy, {.15, 0, 0}, .03) == Coverage::Inside && xy.mask->cell({.50, .40}) != Coverage::Inside,
           "angled_near_end_connects_observed_rows_only");
   }
-  // R4.1 ordinary corner paint policy: preserve original strict checks for
-  // everything except inside-side contact of a locked lane arc.
+  // Reproduce the 120448 near-end gap: a crossable dash begins at .654 m.
+  // Support reaches the first BEV row on both sides; a distant dash does not.
+  with_lines(xy, {{'D', {{.654, -.074}, {1.40, -.074}}}});
+  check(xy.mask->cell({.48, 0}) == Coverage::Inside &&
+        search.coverage(xy, {.15, 0, 0}, search.line_in()) == Coverage::Inside,
+        "dash_gap_654mm_connects_near_road");
+  with_lines(xy, {{'D', {{1.10, -.074}, {1.75, -.074}}}});
+  check(xy.mask->cell({.48, 0}) != Coverage::Inside,
+        "distant_dash_does_not_fill_unseen_near_road");
+  // Contact with paint cannot stop ordinary lane tracking; measured axle
+  // departure and the original strict policy for avoidance remain active.
   for (int turn : {-1, 1}) {
     with_lines(xy, {{'Y', {{-.30, turn * .055}, {1.35, turn * .055}}}});
-    xy.lines.front().sigma.assign(xy.lines.front().xy.size(), .014);
-    xy.mask = DrivableMask::build(xy.lines, cfg.fp, MaskConfig{});
     const std::vector<Pose2> touch{{}, {.10, 0, 0}};
     check(search.edge_free(xy, touch) == 0 &&
-          !std::isfinite(search.edge_free(xy, touch, turn)) &&
-          search.edge_free(xy, touch, -turn) == 0,
-          "corner_inside_paint_allowed_outer_and_normal_unchanged");
-    check(std::isfinite(search.edge_free(xy, {{}, {.10, turn * .070, 0}}, turn)),
-          "corner_centreline_crossing_still_blocks");
-    check(std::isfinite(search.edge_free(xy, {{.20, turn * .15, 0}}, turn)),
-          "corner_measured_outside_still_blocks");
-    with_lines(xy, {{'Y', {{.14, -.20}, {.14, .20}}}});
-    check(search.edge_free(xy, touch, turn) == 0, "corner_forward_paint_crossing_still_blocks");
+          !std::isfinite(search.edge_free(xy, touch, false)),
+          "ordinary_lane_paint_contact_allowed");
+    check(std::isfinite(search.edge_free(xy, {{}, {.20, turn * .15, 0}}, false)),
+          "ordinary_lane_axle_departure_still_blocks");
+  }
+  // Colour hysteresis is local to an already tracked divider: a new real
+  // yellow without conflicting dash evidence is still accepted immediately.
+  {
+    BoundaryMap b;
+    BoundaryConfig bc;
+    LaneFrame f;
+    f.pose_ok = true;
+    Polyline p{{.50, .26}, {1.30, .26}};
+    auto frame = [&](double t, char kind) {
+      f.stamp = t;
+      f.observed = {{kind, p}};
+      b.update(f, bc);
+      int n = 0;
+      for (const auto& l : b.snapshot({}, 0., t, bc)) n += l.kind == 'Y';
+      return n;
+    };
+    check(frame(1., 'D') == 0 && frame(1.05, 'Y') == 0 &&
+          frame(1.10, 'D') == 0 && frame(1.15, 'Y') == 0 &&
+          frame(1.20, 'Y') > 0, "one_frame_dash_colour_flip_not_a_wall");
+    b.clear();
+    check(frame(2., 'Y') > 0, "new_yellow_without_dash_is_immediate");
   }
   xy.mask.reset();
   check(search.coverage(xy, {}, 0) == Coverage::Unknown, "no_boundary_map_is_unknown");

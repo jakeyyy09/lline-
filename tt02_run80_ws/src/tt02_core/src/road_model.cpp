@@ -98,6 +98,7 @@ double BoundaryMap::sigma_at(const Point& p, const Pose2& now, double odo, const
 void BoundaryMap::update(const LaneFrame& f, const BoundaryConfig& c) {
   reg_pairs = 0; reg_dx = reg_dy = reg_th = 0; reg_used = false;
   if (!f.pose_ok || !(f.stamp > last_stamp_)) return;
+  if (f.stamp - last_stamp_ > .25) pending_yellow_.clear();
   last_stamp_ = f.stamp;
   std::vector<ObservedLine> obs = f.observed;
   if (obs.empty()) {  // 관측선 목록이 없는 인식 출력: 자차 경계만 (색 미상은 넘을 수 없는 선으로 취급, 보수적)
@@ -141,6 +142,29 @@ void BoundaryMap::update(const LaneFrame& f, const BoundaryConfig& c) {
     std::nth_element(lat.begin(), lat.begin() + lat.size() / 2, lat.end());
     return lat[lat.size() / 2];
   };
+  // A single colour flip must not turn a tracked crossable divider into
+  // a new exterior wall. New non-overlapping yellow remains immediate.
+  // The conflicting observation is not used to refresh the old divider.
+  std::vector<Track> next_pending;
+  nw.erase(std::remove_if(nw.begin(), nw.end(), [&](const New& n) {
+    if (n.kind != 'Y') return false;
+    bool matches_dash = false, matches_yellow = false;
+    for (const auto& tr : tracks_) {
+      if (overlap(tr, n, nullptr) > c.match) continue;
+      if (tr.kind == 'D') matches_dash = true;
+      if (tr.kind == 'Y') matches_yellow = true;
+    }
+    if (!matches_dash || matches_yellow) return false;
+    bool confirmed = false;
+    for (const auto& tr : pending_yellow_)
+      if (overlap(tr, n, nullptr) <= c.match) confirmed = true;
+    Track pending;
+    pending.kind = 'Y';
+    for (auto q : n.w) pending.pts.push_back({q, f.stamp, f.odo, P.yaw, c.sigma0});
+    next_pending.push_back(std::move(pending));
+    return !confirmed;
+  }), nw.end());
+  pending_yellow_ = std::move(next_pending);
   auto associate = [&](const New& n) {
     int best = -1;
     double bm = c.match;
@@ -264,7 +288,10 @@ void BoundaryMap::update(const LaneFrame& f, const BoundaryConfig& c) {
     if (touched[j]) continue;
     auto& t = tracks_[j];
     for (const auto& n : nw) {
-      if (n.kind != t.kind) continue;
+      // A confirmed measured yellow supersedes the overlapping old dash.
+      // Never erase measured yellow because of a conflicting dash.
+      if (n.kind != t.kind &&
+          !(n.kind == 'Y' && t.kind == 'D' && overlap(t, n, nullptr) <= c.match)) continue;
       t.pts.erase(std::remove_if(t.pts.begin(), t.pts.end(), [&](const Point& p) {
         if (p.w.x < n.b.x0 || p.w.x > n.b.x1 || p.w.y < n.b.y0 || p.w.y > n.b.y1) return false;
         const auto q = project_road(n.w, p.w);
@@ -407,8 +434,10 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
   // 1) Support: every road point lies within one lane width beside some
   //    painted line. Unsupported space (beside or beyond the lines) stays
   //    Unknown: never driven, never a wall.
-  for (const auto& p : coarse) {
+  for (size_t li = 0; li < coarse.size(); ++li) {
+    const auto& p = coarse[li];
     if (p.size() < 2) continue;
+    const bool dash = lines[li].kind == 'D';
     g.band(p, vertex_normals(p), R - c.res, kS);  // one cell inside: grid quantization never widens the support
     // Near end inside the camera's first rows: the observed rows between the
     // BEV start and that end lie within R of the paint too. Half disc on the
@@ -416,15 +445,23 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
     // nothing beyond the line's extension or in the blind zone is supported.
     const bool head = norm(p.front()) <= norm(p.back());
     const Vec2 e = head ? p.front() : p.back();
-    if (e.x < c.blind_x || e.x > c.blind_x + c.near_gap) continue;
     const size_t k = std::min<size_t>(3, p.size() - 1);
     const Vec2 t = head ? p[k] - p[0] : p[p.size() - 1 - k] - p.back();
     const double side = cross(t, Vec2{0, 0} - e), r = R - c.res;
-    if (std::abs(side) < 1e-9) continue;
+    // Dashed paint is a divider, not an exterior. Use its existing support
+    // radius on BOTH sides of a coherent forward fragment, including memory
+    // from BoundaryMap. No 20 cm cliff: coverage decays geometrically as
+    // endpoint distance grows. Never support behind the BEV start here.
+    // Yellow keeps its original one-sided, bounded rule.
+    const bool dash_near = dash && length(p) >= .10 &&
+                           std::abs(t.x) >= .80 * norm(t) && norm(t) > 1e-6;
+    const double reach = dash_near ? r : c.near_gap;
+    if (e.x < c.blind_x || e.x > c.blind_x + reach) continue;
+    if (!dash_near && std::abs(side) < 1e-9) continue;
     for (int j = std::max(0, int((e.y - r - c.y0) / c.res)); j <= std::min(g.ny - 1, int((e.y + r - c.y0) / c.res)); ++j)
       for (int i = std::max(0, int((c.blind_x - c.x0) / c.res)); i <= std::min(g.nx - 1, int((e.x + r - c.x0) / c.res)); ++i) {
         const Vec2 q = g.center(i, j);
-        if (q.x >= c.blind_x && norm(q - e) <= r && cross(t, q - e) * side > 0) g.bits[size_t(j) * g.nx + i] |= kS;
+        if (q.x >= c.blind_x && norm(q - e) <= r && (dash_near || cross(t, q - e) * side > 0)) g.bits[size_t(j) * g.nx + i] |= kS;
       }
   }
   // 2) Yellow: measured barrier, exact segments with their uncertainty.
@@ -718,7 +755,7 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
 
 // Exact body test against barrier segments. A measured yellow line allows the
 // inset overlap reduced by its uncertainty; an inferred boundary allows none.
-bool DrivableMask::hits(const Pose2& p, const Footprint& fp, double inset, bool measured_only, int corner_turn) const {
+bool DrivableMask::hits(const Pose2& p, const Footprint& fp, double inset, bool measured_only) const {
   const double cs = std::cos(p.yaw), sn = std::sin(p.yaw);
   Bounds bb;
   for (double x : {-fp.rear, fp.front})
@@ -730,16 +767,7 @@ bool DrivableMask::hits(const Pose2& p, const Footprint& fp, double inset, bool 
     if (measured_only && b.inferred) return false;
     const double m = b.inferred ? 0. : std::max(0., inset - b.excess);
     auto local = [&](Vec2 q) { const Vec2 d = q - Vec2{p.x, p.y}; return Vec2{cs * d.x + sn * d.y, -sn * d.x + cs * d.y}; };
-    const Vec2 a = local(b.a), z = local(b.b);
-    if (measured_only && (corner_turn == 1 || corner_turn == -1)) {
-      // Preserve the normal outer-side/body-end check. Exempt paint contact
-      // on the inside half only; any contact with the full centreline stops.
-      if (seg_box(a, z, -fp.rear, fp.front, 0., 0.)) return true;
-      const double lo = corner_turn > 0 ? -fp.half + m : 0.;
-      const double hi = corner_turn > 0 ? 0. : fp.half - m;
-      return seg_box(a, z, -fp.rear + m, fp.front - m, lo, hi);
-    }
-    return seg_box(a, z, -fp.rear + m, fp.front - m, -fp.half + m, fp.half - m);
+    return seg_box(local(b.a), local(b.b), -fp.rear + m, fp.front - m, -fp.half + m, fp.half - m);
   };
   const bool inside_grid = i0 >= 0 && j0 >= 0 && i1 < bx_ && j1 < by_;
   if (!inside_grid) {
@@ -756,19 +784,12 @@ bool DrivableMask::hits(const Pose2& p, const Footprint& fp, double inset, bool 
   return false;
 }
 
-bool DrivableMask::corner_paint(const Pose2& p, const Footprint& fp, double inset, int turn) const {
-  if (turn != 1 && turn != -1) return paint(p, fp, inset);
-  if (hits(p, fp, inset, true, turn)) return true;
-  // A centreline already beyond measured paint is not mere side overlap.
-  // Check measured outside strips only, not hypothetical dashed offsets.
-  // Ignore one cell of raster uncertainty; exact paint crossing is checked above.
-  for (double x : {-fp.rear, 0., .5 * fp.front, fp.front}) {
-    const Vec2 q = p.to_world({x, 0.});
-    const int k = index(q);
-    if (k >= 0 && label_[size_t(k)] == 3 && barrier_distance(q) > 2 * c_.res)
-      return true;
-  }
-  return false;
+bool DrivableMask::axle_outside(const Pose2& p) const {
+  const Vec2 q{p.x, p.y};
+  const int k = index(q);
+  // Rear-axle departure, not paint/body contact. Two cells of measured
+  // exterior separate a real departure from a raster-edge ambiguity.
+  return k >= 0 && label_[size_t(k)] == 3 && barrier_distance(q) > 2 * c_.res;
 }
 
 Coverage DrivableMask::check(const Pose2& p, const Footprint& fp, double inset) const {

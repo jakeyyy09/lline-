@@ -25,9 +25,18 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
     const double ahead = length(lp) - project(lp, {}).station;
     std::string why;
     double mc = kInf;
-    // Only the lane tracker needs the longer preview buffer.
+    // The .20 m lattice tracker padding is not an executable path.
+    const bool short_avoid = src == PathSource::Avoid && rf.camera && !rf.goal_hard &&
+                             prev->lattice && length(lp) < k.horizon - .05;
+    const double verify_ahead = prev->lattice ?
+        std::max(0., ahead - (src == PathSource::Avoid && rf.camera ? .20 : 0.)) :
+        std::max(.5, ahead - .45);
+    const double v = std::max(0., std::max(c.speed, std::min(speed, limit)));
+    const double keep_distance = short_avoid ? std::min(k.keep_ahead, std::max(.60,
+        v * (safety.latency + .15) + v*v/(2*std::max(.01, safety.decel)) + safety.buffer + .40))
+        : k.keep_ahead;
     verified = lp.size() > 5 &&
-               planner.verify(rf, lp, *c.pts, c.k, c.speed, prev->lattice ? ahead : std::max(.5, ahead - .45), &mc,
+               planner.verify(rf, lp, *c.pts, c.k, c.speed, verify_ahead, &mc,
                               &why, &extra, prev->lattice, std::min(speed, limit));  // 검증: 섬 경계 = 경계선
     const bool edge_bad = !verified && why == "road_edge";
     bool end_bad = false;
@@ -42,6 +51,7 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
       for (double l : rf.lanes) b = std::min(b, std::abs(pe.lateral - l));
       end_bad = b > k.keep_end_tol;
     }
+    if (short_avoid) end_bad = false;  // partial prefix need not end at a lane centre
     if (rf.goal_hard && end_bad) verified = false;
     if (c.new_lane) {
       edge_n_ = edge_bad ? edge_n_ + 1 : 0;
@@ -52,7 +62,7 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
       replan = "replan_unsafe";  // 충돌·추종 실패: 즉시
     else if (mc < k.keep_clear)
       replan = "replan_clearance";  // 근접 장애물: 즉시
-    else if (ahead < k.keep_ahead)
+    else if (ahead < keep_distance)
       replan = "replan_ahead";
     else if (edge_n_ >= k.keep_noise_n)
       replan = "replan_road_edge";  // 경계 위반 연속 확인
@@ -292,6 +302,7 @@ TrajectoryPlanner::TrajectoryPlanner(const DriveConfig& c) : cfg(c.arbiter), con
   cache_.planner.cfg = c.avoid;
   cache_.planner.fp = c.fp;
   cache_.planner.cfg.margin = c.safety.margin;
+  cache_.safety = c.safety;
 }
 void TrajectoryPlanner::reset() {
   last_blind_scan_ = -kInf;
@@ -440,30 +451,37 @@ void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& 
   if (path.arc) arc = path.arc->moved(c.pose);
   bool built = ref.build(to_local(c.pose,path.world));
   std::vector<Pose2> poses;
-  double room = 0;
+  double room = 0, vis_room = kInf, path_room = kInf, road_room = kInf, edge_room = kInf, lidar_room = kInf;
   if ((built || arc) && rollout(ref,arc ? &*arc : nullptr,{},c.k,std::max(.05,c.speed),
                                 std::min(s.horizon,need+.04),cache_.planner.sm,poses,1./kSteerRate,p.v_cap)) {
-    room = LocalScene::visible(*c.scan,c.pose,poses,config_.fp,s.margin,
-                               c.road->previous_scan ? &*c.road->previous_scan : nullptr, c.speed <= .05);
-    // (R4.0i) 확정 대기 중 유지 경로는 그 경로를 검증한 최신 도로로 실행 범위를 제한
+    vis_room = LocalScene::visible(*c.scan,c.pose,poses,config_.fp,s.margin,
+                                 c.road->previous_scan ? &*c.road->previous_scan : nullptr, c.speed <= .05);
     const RoadFrame& frame = c.road->expired ? c.road->unconfirmed : c.road->frame;
+    const auto& road = path.source == PathSource::Cones ? cache_.rf : frame;
     if (path.lattice) {
-      room = std::min(room, path_ahead(path, c.pose) - .20);  // tracker padding
-      const auto& road = path.source == PathSource::Cones ? cache_.rf : frame;
-      if (road.camera) room = std::min(room, cache_.planner.supported(road, poses));
+      path_room = path_ahead(path, c.pose) - .20;
+      if (road.camera) road_room = cache_.planner.supported(road, poses);
     }
-    // R4.1: ordinary locked inner-line arc may touch paint on its inside
-    // half. This is NOT a relaxation for lattice, cones, islands or branches.
-    // Full-size footprint and the original margin remain in LiDAR checks.
-    const int corner_turn = p.path == PathRequest::Lane && !path.lattice &&
-                            path.source == PathSource::Arc && arc && arc->valid()
-                                ? arc->direction : 0;
-    room = std::min(room,cache_.planner.edge_free(frame,poses,corner_turn));
-    room = std::min(room,SafetySupervisor::free_distance(poses,c.road->occupied,config_.fp,s.margin,nullptr));
+    // Ordinary lane tracking (Arc/Lane/Hold) may touch yellow paint.
+    // Stop on measured rear-axle departure, not footprint overlap.
+    // Camera lattice already checks the identical mask in supported();
+    // keep paint checks for noncamera mission corridors and branch paths.
+    const bool ordinary_lane = p.path == PathRequest::Lane && !path.lattice &&
+        (path.source == PathSource::Arc || path.source == PathSource::Lane || path.source == PathSource::Hold);
+    if (ordinary_lane) edge_room = cache_.planner.edge_free(frame, poses, false);
+    else if (!path.lattice || !road.camera) edge_room = cache_.planner.edge_free(frame, poses);
+    lidar_room = SafetySupervisor::free_distance(poses,c.road->occupied,config_.fp,s.margin,nullptr);
+    room = std::min({vis_room, path_room, road_room, edge_room, lidar_room});
   }
   // After a visibility stop, do not pulse launch on a recovery shorter
   // than the reaction interval. Only real scan time advances this gate.
   const bool unsafe = room <= stop(std::max(0.,c.speed), brake_delay);
+  // Record the individual limiting distances without changing CSV schema.
+  if (unsafe || room < need) {
+    p.info += " lim_vis=" + std::to_string(vis_room) + " lim_path=" + std::to_string(path_room) +
+              " lim_road=" + std::to_string(road_room) + " lim_edge=" + std::to_string(edge_room) +
+              " lim_lidar=" + std::to_string(lidar_room) + " lim_room=" + std::to_string(room);
+  }
   if (unsafe) last_blind_scan_ = c.scan->stamp;
   if (unsafe || (c.speed <= .05 && c.scan->stamp-last_blind_scan_ < brake_delay)) {
     cap(p,0,unsafe ? "visibility_stop" : "visibility_recovery");

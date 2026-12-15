@@ -5,6 +5,7 @@ namespace tt02 {
 class TrajectoryCache {
  public:
   LatticeSearch planner;
+  SafetyConfig safety;  // same braking model as execution
   bool ok = true;
   RoadFrame rf;    // rf: 이번 주기 계획 기준 도로 (verify 공용)
   Polyline extra;  // (R3.1h) LiDAR 외 공통 제약 점 (현재 차량좌표: 섬 경계 기억). 계획·유지·검증 모두 적용

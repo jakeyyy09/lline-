@@ -134,14 +134,14 @@ tt02_drive:
     confirm_window: 3
     cue_trigger_x: 0.9
     crosswalk_trigger_x: 1.25
-    slow_ground_trigger_x: 1.5
+    slow_ground_trigger_x: 1.3
     crosswalk_max_y: 0.35
     stop_ref_x: 0.31
-    crosswalk_margin: 0.05       # 앞범퍼-정지선 5 cm
+    crosswalk_margin: 0.02       # 앞범퍼-정지선 목표 2 cm
     stop_margin: 0.15
     stop_approach_v: 0.25
     stop_profile_decel: 0.3      # [Run80][가정] 연속 감속 프로파일 (Run78A stop_decel 0.8 계단 프로파일 대체)
-    stop_coast_m: 0.03           # [실측] 정지 지령 후 밀림 거리 - 5 cm 정지 정확도가 이 값에 의존
+    stop_coast_m: 0.03           # [실측] 정지 지령 후 밀림 거리 (횡단보도 실제 간격은 실차 확인)
     stop_line_smooth: 0.35       # [Run80][가정] 정지선 위치 지수평균
     stop_line_fwd_m: 0.04
     stop_line_relock_m: 0.8

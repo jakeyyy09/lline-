@@ -39,7 +39,7 @@ class BoundaryMap {
   struct Track { char kind = 'Y'; std::vector<Point> pts; };
   void update(const LaneFrame& f, const BoundaryConfig& c);
   std::vector<BoundaryLine> snapshot(const Pose2& now, double odo, double t, const BoundaryConfig& c) const;
-  void clear() { tracks_.clear(); }
+  void clear() { tracks_.clear(); pending_yellow_.clear(); last_stamp_ = -kInf; }
   const std::vector<Track>& tracks() const { return tracks_; }
   // 직전 재정합 (진단): 사용 쌍 수, 이동 [m], 회전 [rad], 적용 여부
   int reg_pairs = 0; double reg_dx = 0, reg_dy = 0, reg_th = 0; bool reg_used = false;
@@ -47,6 +47,7 @@ class BoundaryMap {
 
  private:
   std::vector<Track> tracks_;
+  std::vector<Track> pending_yellow_;  // same-position dash->yellow needs two distinct consecutive frames
   double last_stamp_ = -kInf;
 };
 
@@ -71,9 +72,9 @@ class DrivableMask {
   Coverage check(const Pose2& p, const Footprint& fp, double inset) const;
   // 실측 노란선만 정밀 검사 (미션 통로의 도색 제약용)
   bool paint(const Pose2& p, const Footprint& fp, double inset) const { return hits(p, fp, inset, true); }
-  // Ordinary locked corner: allow inside-side paint contact, not crossing
-  // the vehicle's longitudinal centreline or violating the outer boundary.
-  bool corner_paint(const Pose2& p, const Footprint& fp, double inset, int turn) const;
+  // Ordinary lane tracking: body/tyre contact with paint is not a stop.
+  // Only rear-axle departure into a measured exterior strip is a stop.
+  bool axle_outside(const Pose2& p) const;
   Coverage cell(Vec2 q) const;
   double barrier_distance(Vec2 q) const;
   const std::vector<Barrier>& barriers() const { return bars_; }
@@ -89,7 +90,7 @@ class DrivableMask {
   std::vector<Barrier> bars_;
   std::vector<std::vector<int>> buckets_;  // 장벽 선분 공간 색인 (.20 m)
   int bx_ = 0, by_ = 0;
-  bool hits(const Pose2& p, const Footprint& fp, double inset, bool measured_only, int corner_turn = 0) const;
+  bool hits(const Pose2& p, const Footprint& fp, double inset, bool measured_only) const;
   int index(Vec2 q) const;
 };
 

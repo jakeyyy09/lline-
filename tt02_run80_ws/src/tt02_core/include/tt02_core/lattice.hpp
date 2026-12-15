@@ -72,7 +72,7 @@ class LatticeSearch {
   static double cons_free(const std::vector<Pose2>& poses, const Polyline& obs, const Polyline* lines,
                           const Footprint& fp, double margin, double line_in);
   double supported(const RoadFrame&, const std::vector<Pose2>&) const;
-  double edge_free(const RoadFrame&, const std::vector<Pose2>&, int corner_turn = 0) const;
+  double edge_free(const RoadFrame&, const std::vector<Pose2>&, bool paint_contact = true) const;
   double line_in() const { return cfg.edge_margin + .01; }
   // 단일 자세 영역 판정 (계획·검증과 같은 판정기). 시험·비교용
   Coverage coverage(const RoadFrame&, const Pose2&, double inset) const;

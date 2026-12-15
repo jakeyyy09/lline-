@@ -112,13 +112,13 @@ static bool hits_paint(const RoadFrame& road, const Pose2& p, const Footprint& f
   return road.mask && road.mask->paint(p, fp, inset);
 }
 
-double LatticeSearch::edge_free(const RoadFrame& road, const std::vector<Pose2>& poses, int corner_turn) const {
+double LatticeSearch::edge_free(const RoadFrame& road, const std::vector<Pose2>& poses, bool paint_contact) const {
   if (!road.mask) return kInf;
   double dist = 0;
   for (size_t k=0; k<poses.size(); ++k) {
     const auto& p = poses[k];
-    const bool hit = corner_turn == 0 ? hits_paint(road, p, fp, line_in()) :
-                     road.mask->corner_paint(p, fp, line_in(), corner_turn);
+    const bool hit = paint_contact ? hits_paint(road, p, fp, line_in()) :
+                                     road.mask->axle_outside(p);
     if (hit) return dist;
     if (k) dist += std::hypot(p.x-poses[k-1].x,p.y-poses[k-1].y);
   }
@@ -166,12 +166,12 @@ bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Po
     const auto& p = poses[i];
     auto status = region.check(p, fp, line_in());
     if (status == Coverage::Unknown) prefix = false;
-    if (i && prefix) confirmed += std::hypot(p.x - poses[i - 1].x, p.y - poses[i - 1].y);
     if (status == Coverage::Outside) {
       if (confirmed_prefix) *confirmed_prefix = confirmed;
       if (why) *why = "road_edge";  // (R4.0i) 카메라 영역·미션 통로 같은 경계 정책 (유지 경로는 연속 차선 프레임 확인)
       return false;
     }
+    if (i && prefix) confirmed += std::hypot(p.x - poses[i - 1].x, p.y - poses[i - 1].y);
   }
   // Do not publish a tracker-only preview. The speed-dependent stopping
   // test uses the same region again on the actual command every plan tick.
@@ -320,9 +320,10 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
         a.d = seg.lateral;
         a.h = wrap(a.pose.yaw - seg.heading);
         if (!road.camera && std::abs(a.h) > 1.2) continue;
-        // Nominal primitives must fit the road. Keep paint overlap for
-        // tracking error in closed-loop validation, not extra lane width.
-        if (region.check(a.pose, fp, 0) == Coverage::Outside) {
+        // Camera roads use the same boundary policy at search, verify and
+        // execution. Mission corridors keep their original strict bounds.
+        // Physical LiDAR footprint and clearance in advance are unchanged.
+        if (region.check(a.pose, fp, road.camera ? line_in() : 0.) == Coverage::Outside) {
           boundary_limited = true;
           continue;
         }

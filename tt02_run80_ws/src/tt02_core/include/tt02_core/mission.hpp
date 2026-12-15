@@ -24,9 +24,9 @@ struct MissionConfig {
   double min_conf = .5; std::map<std::string, double> class_min_conf{{"no_speed_limit", .35}, {"slow_down", .4}, {"A_way", .4}, {"B_way", .4}, {"cone", .5}};
   int confirm_frames = 2, confirm_window = 3; double confirm_hold_s = .3, det_max_age_s = .3;
   std::map<std::string, int> class_confirm{{"no_speed_limit", 1}};
-  double cue_trigger_x = .9, crosswalk_trigger_x = 1.25, slow_ground_trigger_x = 1.5, crosswalk_max_y = .35;
+  double cue_trigger_x = .9, crosswalk_trigger_x = 1.25, slow_ground_trigger_x = 1.3, crosswalk_max_y = .35;
   double front_x = .31, stop_ref_x = .31, rear_x = .08;
-  double crosswalk_margin = .05, stop_margin = .15, stop_approach_v = .25;
+  double crosswalk_margin = .02, stop_margin = .15, stop_approach_v = .25;
   double stop_decel = .8;          // Run78A 정지 프로파일 감속도 (참고값)
   double stop_profile_decel = .3;  // Run80 연속 감속 프로파일 [가정: 중립 감속(약 0.5 m/s^2) 이내로 설정, 실차 튜닝 필요]
   double stop_coast_m = .03, stop_line_gate_m = .15, stop_line_fwd_m = .04, stop_line_min_first_x = .6;

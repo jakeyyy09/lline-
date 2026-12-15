@@ -51,7 +51,11 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
       for (double l : rf.lanes) b = std::min(b, std::abs(pe.lateral - l));
       end_bad = b > k.keep_end_tol;
     }
-    if (short_avoid) end_bad = false;  // partial prefix need not end at a lane centre
+    // A free-space obstacle plan need not end on a reference-based slot.
+    // The subsequent lane handoff still runs its independent validation.
+    const bool free_avoid = src == PathSource::Avoid && rf.camera && !std::isfinite(rf.goal) &&
+        extra.empty() && track_layout(rf.lines,rf.lane_width).usable();
+    if (short_avoid || free_avoid) end_bad = false;
     if (rf.goal_hard && end_bad) verified = false;
     if (c.new_lane) {
       edge_n_ = edge_bad ? edge_n_ + 1 : 0;
@@ -86,7 +90,7 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
     }
   }
   AvoidPlan ap = prepared ? *prepared : planner.plan(rf, *c.pts, c.k, c.speed, prev_sd, limit, &extra, c.previous_cmd, previous_xy);
-  if (reason) *reason = ap.reason;
+  if (reason) *reason = ap.reason + (ap.detail.empty() ? "" : " " + ap.detail);
   goal_state = ap.goal_state;
   if (goal_state == 3) goal_odo_ = c.odo;
   if (ap.ok) {
@@ -98,7 +102,7 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
   last = "fail";
   // Same scan, pose, target speed and body. Reuse this tick's check only.
   ok = verified;
-  if (ok && reason) *reason = "verified_previous:" + ap.reason;
+  if (ok && reason) *reason = "verified_previous:" + ap.reason + (ap.detail.empty() ? "" : " " + ap.detail);
   return std::nullopt;
 }
 
@@ -330,7 +334,7 @@ bool TrajectoryPlanner::preview(const PlanContext& c, const RoadFrame& road, con
   }
   prepared_t_ = c.t;
   prepared_ = cache_.planner.plan(road, *c.pts, c.k, c.speed, {}, config_.mission.v_obstacle, &lines, c.previous_cmd);
-  reason = prepared_->reason;
+  reason = prepared_->reason + (prepared_->detail.empty() ? "" : " " + prepared_->detail);
   return prepared_->ok;
 }
 TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& mission, PlanTelemetry& tel,

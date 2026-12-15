@@ -94,6 +94,21 @@ class DrivableMask {
   int index(Vec2 q) const;
 };
 
+// Track-specific cross sections: measured adjacent paint types, not a
+// vehicle-wide lane count. Roles are valid locally; Left/Middle/Right
+// correspond to 1/2/3 in the three-lane section. Inferred bands are Unknown.
+// These are guide/cost evidence ONLY, never collision/road-exit permission.
+enum class LaneRole { Unknown, Single, Left, Middle, Right };
+struct TrackLane { double right, left; LaneRole role; };
+struct TrackSection { double s; std::vector<TrackLane> lanes; };
+struct TrackLayout {
+  Vec2 forward{1., 0.};
+  std::vector<TrackSection> sections;
+  bool usable() const { return !sections.empty(); }
+  double lane_error(Vec2 q) const;
+};
+TrackLayout track_layout(const std::vector<BoundaryLine>& lines, double width);
+
 // 차로 슬롯: 관측선(노란선·흰 점선, 기억 포함)의 중심선 기준 횡위치로 차로 중심을 계산. 경로 유도·비용 전용 (안전 판정 아님)
 //   선 사이 간격이 차로 n 개면 n 등분, 바깥 흰 점선 너머 한 차로. dl/dr: 바깥 슬롯 + 차로 반폭
 std::vector<double> lane_slots(const Polyline& center, const std::vector<BoundaryLine>& lines, double w,

@@ -284,5 +284,48 @@ int main() {
     check(sc.ok && sc.frame.lanes.size()==1 && !search.plan(sc.frame, wall, 0, 0, {}, .30).ok,
           "narrow_road_single_edge_no_detour");
   }
+  // R4.2: physical sections classify the user's track without a global
+  // lane count. A single lane and the later three lanes coexist.
+  {
+    with_lines(xy, {{'Y',{{-.30,.26},{.50,.26},{1.05,.78},{3.10,.78}}},
+                    {'D',{{1.05,.26},{3.10,.26}}},
+                    {'D',{{1.05,-.26},{3.10,-.26}}},
+                    {'Y',{{-.30,-.26},{.50,-.26},{1.05,-.78},{3.10,-.78}}}});
+    const auto layout=track_layout(xy.lines,.52);
+    bool single=false, three=false;
+    for(const auto& row:layout.sections) {
+      if(row.s>.10 && row.s<.40 && row.lanes.size()==1)
+        single=single || row.lanes.front().role==LaneRole::Single;
+      if(row.s>1.20 && row.s<1.80 && row.lanes.size()==3)
+        three=three || (row.lanes[0].role==LaneRole::Right &&
+                       row.lanes[1].role==LaneRole::Middle &&
+                       row.lanes[2].role==LaneRole::Left);
+    }
+    check(single && three,"local_paint_pairs_single_to_three");
+    // When a real boundary is farther out, do not manufacture an interior
+    // wall at the nominal divider offset.
+    with_lines(xy,{{'Y',{{.45,.52},{1.80,.52}}},
+                   {'D',{{.45,0.},{1.80,0.}}},
+                   {'Y',{{.45,-.85},{1.80,-.85}}}});
+    bool false_wall=false;
+    for(const auto& b:xy.mask->barriers())
+      if(b.inferred && std::abs(b.a.y+.52)<.03 && b.a.x>.60 && b.a.x<1.20) false_wall=true;
+    check(!false_wall,"observed_outer_edge_beats_divider_offset");
+    // A corrupted guide or slot representation must not change free XY
+    // candidates when the physical paint, scan and vehicle state agree.
+    with_lines(xy,{{'Y',{{-.30,.78},{3.10,.78}}},
+                   {'D',{{-.30,.26},{3.10,.26}}},
+                   {'D',{{-.30,-.26},{3.10,-.26}}},
+                   {'Y',{{-.30,-.78},{3.10,-.78}}}});
+    RoadFrame shifted=xy;
+    xy.center={{-.40,0.},{3.10,0.}}; xy.lanes={0.,.52,-.52};
+    shifted.center={{-.40,-.70},{.40,-.30},{3.10,.60}};
+    shifted.lanes={-.78};
+    const auto a=search.plan(xy,{},0.,.30,{});
+    const auto b=search.plan(shifted,{},0.,.30,{});
+    bool same=a.ok && b.ok && a.path.size()==b.path.size();
+    if(same) for(size_t k=0;k<a.path.size();++k) same=same && norm(a.path[k]-b.path[k])<1e-8;
+    check(same,"free_xy_independent_of_guide_and_slot");
+  }
   return failures != 0;
 }

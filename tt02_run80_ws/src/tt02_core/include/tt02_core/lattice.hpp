@@ -37,7 +37,7 @@ struct AvoidConfig {
 
 struct AvoidPlan {
   bool ok = false;
-  std::string reason;
+  std::string reason, detail; // reason remains stable; detail: failing layer and rejected candidates
   Polyline path;             // 계획 시점 차량좌표
   std::vector<double> s, d;  // 도로좌표 결정점
   double cost = 0, min_clear = 0;

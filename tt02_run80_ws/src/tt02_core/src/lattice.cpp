@@ -224,15 +224,20 @@ bool advance(State& a, double cmd, double ds, const SteerModel& sm, const Footpr
 }
 // Retain different lateral corridors before filling remaining cells with
 // alternative headings, applied curvatures and speed profiles.
-void thin(std::vector<State>& pool, std::vector<State>& beam, int width) {
+void thin(std::vector<State>& pool, std::vector<State>& beam, int width, bool free_xy) {
   std::stable_sort(pool.begin(), pool.end(), [](const State& a, const State& b) { return a.rank < b.rank; });
   for (int pass = 0; pass < 2; ++pass)
     for (auto& a : pool) {
       if (int(beam.size()) >= width) return;
       bool seen = false;
       for (auto& b : beam) {
-        if (std::lround(a.d / .055) != std::lround(b.d / .055)) continue;
-        if (!pass || (std::abs(a.h - b.h) < .10 && std::abs(a.k - b.k) < .4 && a.target == b.target)) {
+        const bool same_position = free_xy
+          ? std::lround(a.pose.x/.055)==std::lround(b.pose.x/.055) &&
+            std::lround(a.pose.y/.055)==std::lround(b.pose.y/.055)
+          : std::lround(a.d/.055)==std::lround(b.d/.055);
+        if (!same_position) continue;
+        const double dh = free_xy ? wrap(a.pose.yaw-b.pose.yaw) : a.h-b.h;
+        if (!pass || (std::abs(dh) < .10 && std::abs(a.k - b.k) < .4 && a.target == b.target)) {
           seen = true;
           break;
         }
@@ -247,6 +252,12 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
                               const Polyline* prev_xy) const {
   AvoidPlan out;
   const bool goal = std::isfinite(road.goal);
+  // No change to hard/soft A/B lane goals, islands or cone corridors.
+  // Ordinary multi-lane obstacle avoidance uses observed XY geometry.
+  const auto layout = road.camera && !goal && (!lines || lines->empty())
+      ? track_layout(road.lines,road.lane_width) : TrackLayout{};
+  const bool free_xy = layout.usable();
+  const double forward_heading = std::atan2(layout.forward.y,layout.forward.x);
   out.goal_state = goal ? 3 : 0;
   Region region(road);
   if (road.center.size()<2 || !std::isfinite(k0) || !std::isfinite(speed) || !(limit > 0) ||
@@ -264,7 +275,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
   root.k = clip(k0, kKMin, kKMax);
   root.v = std::max(.05, speed);
   root.d = initial;
-  root.h = wrap(-start.heading);
+  root.h = wrap(free_xy ? -forward_heading : -start.heading);
   for (double v : {limit, std::min(.18, limit)}) {
     root.target = v;
     layers[0].push_back(root);
@@ -295,6 +306,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
   for (int i = 1; i <= depth; ++i) {
     pool.clear();
     bool boundary_limited=false, blocked=false;
+    int collision_reject=0, edge_reject=0, paint_reject=0, heading_reject=0;
     const double station = i * step;
     double prior = kNaN;
     if (!prev_xy) for (auto q : prev)
@@ -314,21 +326,23 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
         double gap;
         if (!advance(a, cmd, step, sm, fp, nearby, cfg, gap)) {
           blocked = true;
+          ++collision_reject;
           continue;
         }
         const auto seg = road.coordinate(a.points.back());
         a.d = seg.lateral;
-        a.h = wrap(a.pose.yaw - seg.heading);
-        if (!road.camera && std::abs(a.h) > 1.2) continue;
+        a.h = wrap(a.pose.yaw - (free_xy ? forward_heading : seg.heading));
+        if (!road.camera && std::abs(a.h) > 1.2) { ++heading_reject; continue; }
         // Keep nominal primitives strictly inside the road. The original
         // verification allowance is reserved for tracking error, not width
         // that can be spent on a nominal detour in a blocked single lane.
         if (region.check(a.pose, fp, 0) == Coverage::Outside) {
           boundary_limited = true;
+          ++edge_reject;
           continue;
         }
         // Prune before beam thinning so invalid arms cannot crowd out a turn.
-        if (!road.camera && hits_paint(road,a.pose,fp,line_in())) continue;
+        if (!road.camera && hits_paint(road,a.pose,fp,line_in())) { ++paint_reject; continue; }
         double lane = std::abs(a.d);
         for (size_t n = 0; n < road.lanes.size(); ++n) {
           double e = std::abs(a.d - road.lanes[n]);
@@ -340,17 +354,27 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
         const double goal_err = goal ? std::abs(a.d - road.goal) : 0.;
         const double stay = goal ? goal_err : std::abs(a.d - initial);
         const double near = std::max(0., cfg.margin + cfg.soft - gap);
-        a.cost += step * (cfg.w_lane * sq(lane) + cfg.w_stay * sq(stay) + cfg.w_soft * sq(near) + .08 * sq(cmd) +
-                          .055 * sq(cmd - b.k) + .3 * sq(a.h) + .45 * (limit - a.target) +
-                          (previous_valid[i] ? cfg.w_prev * sq(norm(a.points.back() - previous_xy[i])) :
-                            (std::isfinite(prior) ? cfg.w_prev * sq(a.d - prior) : 0.)));
-        a.rank = a.cost + .40 * sq(a.h + .25 * a.k) + .3 * sq(lane);
+        const double guidance = free_xy ? layout.lane_error(a.points.back()) : lane;
+        const Vec2 delta{a.pose.x-b.pose.x,a.pose.y-b.pose.y};
+        const double progress = std::max(0.,step-dot(delta,layout.forward));
+        // In free XY mode lane centres are weak guide costs, never required
+        // states. Progress, clearance, steering and physical path continuity
+        // are independent of the extrapolated reference or global LaneSlots.
+        const double guide_cost = free_xy
+          ? .25*cfg.w_lane*sq(guidance) + 4.*sq(progress)
+          : cfg.w_lane*sq(lane) + cfg.w_stay*sq(stay);
+        const double continuity = previous_valid[i] ? cfg.w_prev*sq(norm(a.points.back()-previous_xy[i]))
+          : (!free_xy && std::isfinite(prior) ? cfg.w_prev*sq(a.d-prior) : 0.);
+        a.cost += step * (guide_cost + cfg.w_soft*sq(near) + .08*sq(cmd) +
+                          .055*sq(cmd-b.k) + .3*sq(a.h) + .45*(limit-a.target) + continuity);
+        a.rank = a.cost + .40*sq(a.h+.25*a.k) + .3*sq(guidance);
         if (i == depth)
-          a.rank += cfg.w_end * sq(lane) + 6 * sq(a.h) + .15 * sq(a.k) + 30 * sq(std::max(0., goal_err - goal_tol));
+          a.rank += cfg.w_end*sq(guidance) + 6*sq(a.h) + .15*sq(a.k) +
+                    30*sq(std::max(0.,goal_err-goal_tol));
         pool.push_back(a);
       }
     }
-    thin(pool, layers[i], cfg.beam);
+    thin(pool, layers[i], cfg.beam, free_xy);
     if (layers[i].empty()) {
       // A known obstruction is not permission to creep toward a dead end.
       // Replan a short prefix only when boundary support runs out.
@@ -361,6 +385,13 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
         break;
       }
       out.reason = "no_corridor";
+      out.detail = "layer=" + std::to_string(i) + "/" + std::to_string(depth) +
+          " parent=" + std::to_string(layers[i-1].size()) +
+          " collision=" + std::to_string(collision_reject) +
+          " edge=" + std::to_string(edge_reject) +
+          " paint=" + std::to_string(paint_reject) +
+          " heading=" + std::to_string(heading_reject) +
+          " pool=" + std::to_string(pool.size()) + " xy=" + std::to_string(int(free_xy));
       return out;
     }
   }

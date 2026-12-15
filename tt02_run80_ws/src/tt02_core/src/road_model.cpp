@@ -618,6 +618,25 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
     }
     return false;
   };
+  // A real mark further along the same cross section takes precedence
+  // over a fabricated one-lane offset. This matters where the exterior
+  // diverges at the 1->3 expansion. Only actual segment intersections count;
+  // a disconnected point ahead/behind is not a cross-section neighbour.
+  auto across_mark = [&](Vec2 p, Vec2 n, size_t self) {
+    for (size_t lj = 0; lj < coarse.size(); ++lj) {
+      if (lj == self) continue;
+      const auto& l = coarse[lj];
+      for (size_t k = 1; k < l.size(); ++k) {
+        const Vec2 e = l[k] - l[k-1];
+        const double len = norm(e), den = cross(n, e);
+        if (len < 1e-6 || std::abs(den) < .60 * len) continue;
+        const double d = cross(l[k-1]-p, e)/den;
+        const double u = cross(l[k-1]-p, n)/den;
+        if (d >= .35*w && d <= 3*w+.10 && u >= 0. && u <= 1.) return true;
+      }
+    }
+    return false;
+  };
   auto add_inferred = [&](const Polyline& piece) {
     for (auto q : piece) if (body(q, .05)) return;
     for (size_t i = 0; i + 1 < piece.size(); ++i) {
@@ -633,7 +652,7 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
       Polyline piece;
       for (size_t i = 0; i < p.size(); ++i) {
         const Vec2 q = p[i] + n[i] * (s * w);
-        if (near_other(q, li)) {
+        if (near_other(q, li) || across_mark(p[i], n[i] * double(s), li)) {
           add_inferred(piece);
           piece.clear();
         } else {
@@ -856,6 +875,89 @@ Coverage DrivableMask::check(const Pose2& p, const Footprint& fp, double inset) 
       }
     }
   return unknown ? Coverage::Unknown : Coverage::Inside;
+}
+
+TrackLayout track_layout(const std::vector<BoundaryLine>& lines, double w) {
+  TrackLayout out;
+  if (!(w > .1)) return out;
+  // The dividers define the forward axis in the multi-lane obstacle zone.
+  // Do not use the extrapolated ego reference or a slanted exterior.
+  // If no coherent divider is available, retain the ordinary planner.
+  Vec2 sum{};
+  double weight = 0.;
+  for (const auto& l : lines) {
+    if (l.kind != 'D' || l.xy.size() < 2) continue;
+    Vec2 d = l.xy.back() - l.xy.front();
+    const double len = norm(d);
+    if (len < .12 || std::abs(d.x) < .35*len) continue;
+    if (d.x < 0.) d = d * -1.;
+    sum = sum + d;
+    weight += len;
+  }
+  if (weight < .12 || norm(sum) < .85*weight) return out;
+  out.forward = sum * (1./norm(sum));
+  const Vec2 normal{-out.forward.y, out.forward.x};
+  // Physical intersections at each longitudinal slice. A Y/Y single lane
+  // can coexist with Y/D, D/D, D/Y further ahead. No global width median.
+  struct Mark { double d; char kind; };
+  for (int i = -4; i <= 32; ++i) {
+    const double station = i*.10;
+    std::vector<Mark> marks;
+    for (const auto& l : lines)
+      for (size_t k = 1; k < l.xy.size(); ++k) {
+        const Vec2 a = l.xy[k-1], b = l.xy[k];
+        const double sa = dot(a,out.forward), sb = dot(b,out.forward);
+        if (std::abs(sb-sa) < 1e-7 ||
+            station < std::min(sa,sb) || station > std::max(sa,sb)) continue;
+        const Vec2 q = a + (b-a)*((station-sa)/(sb-sa));
+        marks.push_back({dot(q,normal),l.kind});
+      }
+    std::sort(marks.begin(), marks.end(), [](const Mark& a,const Mark& b){return a.d < b.d;});
+    std::vector<Mark> unique;
+    for (auto m : marks) {
+      if (!unique.empty() && m.d-unique.back().d < .08) {
+        if (m.kind=='Y') unique.back()=m;
+      } else unique.push_back(m);
+    }
+    if (unique.empty()) continue;
+    TrackSection row{station,{}};
+    // Sorted right to left. Only adjacent, width-compatible measured marks
+    // get a role. No inferred lane receives a 1/2/3 label.
+    for (size_t k = 1; k < unique.size(); ++k) {
+      const auto& r = unique[k-1];
+      const auto& l = unique[k];
+      const double width = l.d-r.d;
+      if (width < .60*w || width > 1.40*w) continue;
+      LaneRole role = LaneRole::Unknown;
+      if (l.kind=='Y' && r.kind=='Y') role=LaneRole::Single;
+      else if (l.kind=='Y' && r.kind=='D') role=LaneRole::Left;
+      else if (l.kind=='D' && r.kind=='D') role=LaneRole::Middle;
+      else if (l.kind=='D' && r.kind=='Y') role=LaneRole::Right;
+      row.lanes.push_back({r.d,l.d,role});
+    }
+    // One observed divider proves one adjacent lane on either side; any
+    // unobserved outer paint remains inferred and is NOT a measured wall.
+    // Only the existing DrivableMask may authorize actual traversal.
+    if (unique.front().kind=='D')
+      row.lanes.push_back({unique.front().d-w,unique.front().d,LaneRole::Unknown});
+    if (unique.back().kind=='D')
+      row.lanes.push_back({unique.back().d,unique.back().d+w,LaneRole::Unknown});
+    if (!row.lanes.empty()) out.sections.push_back(std::move(row));
+  }
+  return out;
+}
+
+double TrackLayout::lane_error(Vec2 q) const {
+  if (sections.empty()) return 0.;
+  const double s=dot(q,forward);
+  auto it=std::lower_bound(sections.begin(),sections.end(),s,
+      [](const TrackSection& row,double v){return row.s<v;});
+  if (it==sections.end()) --it;
+  else if (it!=sections.begin() && s-(it-1)->s < it->s-s) --it;
+  const double d=dot(q,Vec2{-forward.y,forward.x});
+  double err=kInf;
+  for (const auto& l:it->lanes) err=std::min(err,std::abs(d-.5*(l.left+l.right)));
+  return std::isfinite(err) ? err : 0.;
 }
 
 std::vector<double> lane_slots(const Polyline& center, const std::vector<BoundaryLine>& lines, double w, double* dl,

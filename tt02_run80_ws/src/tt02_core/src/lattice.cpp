@@ -112,12 +112,14 @@ static bool hits_paint(const RoadFrame& road, const Pose2& p, const Footprint& f
   return road.mask && road.mask->paint(p, fp, inset);
 }
 
-double LatticeSearch::edge_free(const RoadFrame& road, const std::vector<Pose2>& poses) const {
+double LatticeSearch::edge_free(const RoadFrame& road, const std::vector<Pose2>& poses, int corner_turn) const {
   if (!road.mask) return kInf;
   double dist = 0;
   for (size_t k=0; k<poses.size(); ++k) {
     const auto& p = poses[k];
-    if (hits_paint(road,p,fp,line_in())) return dist;
+    const bool hit = corner_turn == 0 ? hits_paint(road, p, fp, line_in()) :
+                     road.mask->corner_paint(p, fp, line_in(), corner_turn);
+    if (hit) return dist;
     if (k) dist += std::hypot(p.x-poses[k-1].x,p.y-poses[k-1].y);
   }
   return kInf;

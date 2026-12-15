@@ -181,6 +181,22 @@ int main() {
     check(search.coverage(xy, {.15, 0, 0}, .03) == Coverage::Inside && xy.mask->cell({.50, .40}) != Coverage::Inside,
           "angled_near_end_connects_observed_rows_only");
   }
+  // R4.1 ordinary corner paint policy: preserve original strict checks for
+  // everything except inside-side contact of a locked lane arc.
+  for (int turn : {-1, 1}) {
+    with_lines(xy, {{'Y', {{-.30, turn * .055}, {1.35, turn * .055}}, {.014, .014}}});
+    const std::vector<Pose2> touch{{}, {.10, 0, 0}};
+    check(search.edge_free(xy, touch) == 0 &&
+          !std::isfinite(search.edge_free(xy, touch, turn)) &&
+          search.edge_free(xy, touch, -turn) == 0,
+          "corner_inside_paint_allowed_outer_and_normal_unchanged");
+    check(std::isfinite(search.edge_free(xy, {{}, {.10, turn * .070, 0}}, turn)),
+          "corner_centreline_crossing_still_blocks");
+    check(std::isfinite(search.edge_free(xy, {{.20, turn * .15, 0}}, turn)),
+          "corner_measured_outside_still_blocks");
+    with_lines(xy, {{'Y', {{.14, -.20}, {.14, .20}}}});
+    check(search.edge_free(xy, touch, turn) == 0, "corner_forward_paint_crossing_still_blocks");
+  }
   xy.mask.reset();
   check(search.coverage(xy, {}, 0) == Coverage::Unknown, "no_boundary_map_is_unknown");
   with_lines(xy, {{'Y', {{0, .26}, {.50, .26}}}});

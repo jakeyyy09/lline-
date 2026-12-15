@@ -71,6 +71,9 @@ class DrivableMask {
   Coverage check(const Pose2& p, const Footprint& fp, double inset) const;
   // 실측 노란선만 정밀 검사 (미션 통로의 도색 제약용)
   bool paint(const Pose2& p, const Footprint& fp, double inset) const { return hits(p, fp, inset, true); }
+  // Ordinary locked corner: allow inside-side paint contact, not crossing
+  // the vehicle's longitudinal centreline or violating the outer boundary.
+  bool corner_paint(const Pose2& p, const Footprint& fp, double inset, int turn) const;
   Coverage cell(Vec2 q) const;
   double barrier_distance(Vec2 q) const;
   const std::vector<Barrier>& barriers() const { return bars_; }
@@ -81,12 +84,12 @@ class DrivableMask {
  private:
   MaskConfig c_;
   int nx_ = 0, ny_ = 0;
-  std::vector<uint8_t> label_;  // 0 Unknown, 1 Inside, 2 Outside
+  std::vector<uint8_t> label_;  // 0 Unknown, 1 Inside, 2 Outside, 3 measured outside strip
   std::vector<float> bd_;       // 장벽(노란선·추정 경계) 셀까지 거리 [m]
   std::vector<Barrier> bars_;
   std::vector<std::vector<int>> buckets_;  // 장벽 선분 공간 색인 (.20 m)
   int bx_ = 0, by_ = 0;
-  bool hits(const Pose2& p, const Footprint& fp, double inset, bool measured_only) const;
+  bool hits(const Pose2& p, const Footprint& fp, double inset, bool measured_only, int corner_turn = 0) const;
   int index(Vec2 q) const;
 };
 

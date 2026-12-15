@@ -452,7 +452,13 @@ void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& 
       const auto& road = path.source == PathSource::Cones ? cache_.rf : frame;
       if (road.camera) room = std::min(room, cache_.planner.supported(road, poses));
     }
-    room = std::min(room,cache_.planner.edge_free(frame,poses));
+    // R4.1: ordinary locked inner-line arc may touch paint on its inside
+    // half. This is NOT a relaxation for lattice, cones, islands or branches.
+    // Full-size footprint and the original margin remain in LiDAR checks.
+    const int corner_turn = p.path == PathRequest::Lane && !path.lattice &&
+                            path.source == PathSource::Arc && arc && arc->valid()
+                                ? arc->direction : 0;
+    room = std::min(room,cache_.planner.edge_free(frame,poses,corner_turn));
     room = std::min(room,SafetySupervisor::free_distance(poses,c.road->occupied,config_.fp,s.margin,nullptr));
   }
   // After a visibility stop, do not pulse launch on a recovery shorter

@@ -379,7 +379,7 @@ int DrivableMask::index(Vec2 q) const {
 Coverage DrivableMask::cell(Vec2 q) const {
   const int k = index(q);
   if (k < 0) return Coverage::Unknown;
-  return label_[size_t(k)] == 1 ? Coverage::Inside : label_[size_t(k)] == 2 ? Coverage::Outside : Coverage::Unknown;
+  return label_[size_t(k)] == 1 ? Coverage::Inside : label_[size_t(k)] >= 2 ? Coverage::Outside : Coverage::Unknown;
 }
 double DrivableMask::barrier_distance(Vec2 q) const {
   const int k = index(q);
@@ -692,7 +692,7 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
   }
   for (size_t k = 0; k < g.bits.size(); ++k) {
     if (m->label_[k] == 1) ++m->n_inside;
-    else if (g.bits[k] & block) m->label_[k] = 2;
+    else if (g.bits[k] & block) m->label_[k] = (g.bits[k] & kSH) ? 3 : 2;
   }
   // 6) Distance to the nearest barrier cell (two-pass chamfer, metres).
   m->bd_.assign(g.bits.size(), 1e3f);
@@ -718,7 +718,7 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
 
 // Exact body test against barrier segments. A measured yellow line allows the
 // inset overlap reduced by its uncertainty; an inferred boundary allows none.
-bool DrivableMask::hits(const Pose2& p, const Footprint& fp, double inset, bool measured_only) const {
+bool DrivableMask::hits(const Pose2& p, const Footprint& fp, double inset, bool measured_only, int corner_turn) const {
   const double cs = std::cos(p.yaw), sn = std::sin(p.yaw);
   Bounds bb;
   for (double x : {-fp.rear, fp.front})
@@ -730,7 +730,16 @@ bool DrivableMask::hits(const Pose2& p, const Footprint& fp, double inset, bool 
     if (measured_only && b.inferred) return false;
     const double m = b.inferred ? 0. : std::max(0., inset - b.excess);
     auto local = [&](Vec2 q) { const Vec2 d = q - Vec2{p.x, p.y}; return Vec2{cs * d.x + sn * d.y, -sn * d.x + cs * d.y}; };
-    return seg_box(local(b.a), local(b.b), -fp.rear + m, fp.front - m, -fp.half + m, fp.half - m);
+    const Vec2 a = local(b.a), z = local(b.b);
+    if (measured_only && (corner_turn == 1 || corner_turn == -1)) {
+      // Preserve the normal outer-side/body-end check. Exempt paint contact
+      // on the inside half only; any contact with the full centreline stops.
+      if (seg_box(a, z, -fp.rear, fp.front, 0., 0.)) return true;
+      const double lo = corner_turn > 0 ? -fp.half + m : 0.;
+      const double hi = corner_turn > 0 ? 0. : fp.half - m;
+      return seg_box(a, z, -fp.rear + m, fp.front - m, lo, hi);
+    }
+    return seg_box(a, z, -fp.rear + m, fp.front - m, -fp.half + m, fp.half - m);
   };
   const bool inside_grid = i0 >= 0 && j0 >= 0 && i1 < bx_ && j1 < by_;
   if (!inside_grid) {
@@ -744,6 +753,21 @@ bool DrivableMask::hits(const Pose2& p, const Footprint& fp, double inset, bool 
         seen.push_back(k);
         if (test(bars_[size_t(k)])) return true;
       }
+  return false;
+}
+
+bool DrivableMask::corner_paint(const Pose2& p, const Footprint& fp, double inset, int turn) const {
+  if (turn != 1 && turn != -1) return paint(p, fp, inset);
+  if (hits(p, fp, inset, true, turn)) return true;
+  // A centreline already beyond measured paint is not mere side overlap.
+  // Check measured outside strips only, not hypothetical dashed offsets.
+  // Ignore one cell of raster uncertainty; exact paint crossing is checked above.
+  for (double x : {-fp.rear, 0., .5 * fp.front, fp.front}) {
+    const Vec2 q = p.to_world({x, 0.});
+    const int k = index(q);
+    if (k >= 0 && label_[size_t(k)] == 3 && barrier_distance(q) > 2 * c_.res)
+      return true;
+  }
   return false;
 }
 

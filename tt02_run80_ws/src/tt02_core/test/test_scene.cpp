@@ -184,7 +184,9 @@ int main() {
   // R4.1 ordinary corner paint policy: preserve original strict checks for
   // everything except inside-side contact of a locked lane arc.
   for (int turn : {-1, 1}) {
-    with_lines(xy, {{'Y', {{-.30, turn * .055}, {1.35, turn * .055}}, {.014, .014}}});
+    with_lines(xy, {{'Y', {{-.30, turn * .055}, {1.35, turn * .055}}}});
+    xy.lines.front().sigma.assign(xy.lines.front().xy.size(), .014);
+    xy.mask = DrivableMask::build(xy.lines, cfg.fp, MaskConfig{});
     const std::vector<Pose2> touch{{}, {.10, 0, 0}};
     check(search.edge_free(xy, touch) == 0 &&
           !std::isfinite(search.edge_free(xy, touch, turn)) &&

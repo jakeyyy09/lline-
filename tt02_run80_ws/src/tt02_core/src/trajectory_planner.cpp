@@ -51,11 +51,7 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
       for (double l : rf.lanes) b = std::min(b, std::abs(pe.lateral - l));
       end_bad = b > k.keep_end_tol;
     }
-    // A free-space obstacle plan need not end on a reference-based slot.
-    // The subsequent lane handoff still runs its independent validation.
-    const bool free_avoid = src == PathSource::Avoid && rf.camera && !std::isfinite(rf.goal) &&
-        extra.empty() && track_layout(rf.lines,rf.lane_width).usable();
-    if (short_avoid || free_avoid) end_bad = false;
+    if (short_avoid) end_bad = false;  // partial prefix need not end at a lane centre
     if (rf.goal_hard && end_bad) verified = false;
     if (c.new_lane) {
       edge_n_ = edge_bad ? edge_n_ + 1 : 0;

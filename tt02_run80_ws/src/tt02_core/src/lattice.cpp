@@ -247,16 +247,63 @@ void thin(std::vector<State>& pool, std::vector<State>& beam, int width, bool fr
 }
 }  // namespace
 
+// Preserve the regression-tested nominal planner exactly. Only a failed
+// no_corridor can invoke a second search, not replace a valid path.
 AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double k0, double speed,
                               const std::vector<Vec2>& prev, double limit, const Polyline* lines, double previous_cmd,
                               const Polyline* prev_xy) const {
+  auto primary=plan_impl(road,pts,k0,speed,prev,limit,lines,previous_cmd,prev_xy,nullptr);
+  if (primary.ok || primary.reason!="no_corridor" || !road.camera ||
+      road.goal_hard || std::isfinite(road.goal) || (lines && !lines->empty()) ||
+      !road.mask || road.center.size()<2) return primary;
+  const auto layout=track_layout(road.lines,road.lane_width);
+  // Require repeated cross sections containing a measured D/D pair (two
+  // dividers) AND a measured adjacent lane. A single ambiguous dash,
+  // island, or inferred lane must not trigger an alternative plan.
+  int supported_rows=0;
+  for (const auto& row:layout.sections) {
+    if (row.s < .35 || row.s > cfg.horizon) continue;
+    bool middle=false, outer=false;
+    for (const auto& lane:row.lanes) {
+      middle=middle || lane.role==LaneRole::Middle;
+      outer=outer || lane.role==LaneRole::Left || lane.role==LaneRole::Right;
+    }
+    if (middle && outer) ++supported_rows;
+  }
+  const double direction=std::atan2(layout.forward.y,layout.forward.x);
+  const double mismatch=std::abs(wrap(direction-road.coordinate({}).heading));
+  // The new search addresses inconsistent guidance, not generic lack
+  // of space. 0.25 rad (~14 deg) is a hypothesis to validate by replay.
+  if (supported_rows<3 || mismatch<.25 || std::abs(direction)>.65) return primary;
+  LatticeSearch retry=*this;
+  retry.cfg.beam=std::max(cfg.beam,64);
+  auto alternate=retry.plan_impl(road,pts,k0,speed,prev,limit,lines,previous_cmd,prev_xy,&layout);
+  if (alternate.ok && alternate.reason=="lattice") {
+    alternate.reason="xy_recovery";
+    alternate.detail="nominal:"+primary.detail;
+    return alternate;
+  }
+  primary.detail+=" retry_xy="+alternate.reason+" "+alternate.detail;
+  return primary;
+}
+
+AvoidPlan LatticeSearch::plan_free_xy(const RoadFrame& road, const Polyline& pts, double k0, double speed,
+                              const std::vector<Vec2>& prev, double limit, const Polyline* lines, double previous_cmd,
+                              const Polyline* prev_xy) const {
+  const auto layout=road.camera && !road.goal_hard && !std::isfinite(road.goal) &&
+    (!lines || lines->empty()) ? track_layout(road.lines,road.lane_width) : TrackLayout{};
+  return plan_impl(road,pts,k0,speed,prev,limit,lines,previous_cmd,prev_xy,
+                   layout.usable() ? &layout : nullptr);
+}
+
+AvoidPlan LatticeSearch::plan_impl(const RoadFrame& road, const Polyline& pts, double k0, double speed,
+                              const std::vector<Vec2>& prev, double limit, const Polyline* lines, double previous_cmd,
+                              const Polyline* prev_xy, const TrackLayout* xy_layout) const {
   AvoidPlan out;
   const bool goal = std::isfinite(road.goal);
-  // No change to hard/soft A/B lane goals, islands or cone corridors.
-  // Ordinary multi-lane obstacle avoidance uses observed XY geometry.
-  const auto layout = road.camera && !goal && (!lines || lines->empty())
-      ? track_layout(road.lines,road.lane_width) : TrackLayout{};
-  const bool free_xy = layout.usable();
+  const TrackLayout empty_layout;
+  const auto& layout=xy_layout ? *xy_layout : empty_layout;
+  const bool free_xy=xy_layout && layout.usable();
   const double forward_heading = std::atan2(layout.forward.y,layout.forward.x);
   out.goal_state = goal ? 3 : 0;
   Region region(road);
@@ -352,25 +399,37 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
           }
         }
         const double goal_err = goal ? std::abs(a.d - road.goal) : 0.;
-        const double stay = goal ? goal_err : std::abs(a.d - initial);
-        const double near = std::max(0., cfg.margin + cfg.soft - gap);
-        const double guidance = free_xy ? layout.lane_error(a.points.back()) : lane;
-        const Vec2 delta{a.pose.x-b.pose.x,a.pose.y-b.pose.y};
-        const double progress = std::max(0.,step-dot(delta,layout.forward));
-        // In free XY mode lane centres are weak guide costs, never required
-        // states. Progress, clearance, steering and physical path continuity
-        // are independent of the extrapolated reference or global LaneSlots.
-        const double guide_cost = free_xy
-          ? .25*cfg.w_lane*sq(guidance) + 4.*sq(progress)
-          : cfg.w_lane*sq(lane) + cfg.w_stay*sq(stay);
-        const double continuity = previous_valid[i] ? cfg.w_prev*sq(norm(a.points.back()-previous_xy[i]))
-          : (!free_xy && std::isfinite(prior) ? cfg.w_prev*sq(a.d-prior) : 0.);
-        a.cost += step * (guide_cost + cfg.w_soft*sq(near) + .08*sq(cmd) +
-                          .055*sq(cmd-b.k) + .3*sq(a.h) + .45*(limit-a.target) + continuity);
-        a.rank = a.cost + .40*sq(a.h+.25*a.k) + .3*sq(guidance);
-        if (i == depth)
-          a.rank += cfg.w_end*sq(guidance) + 6*sq(a.h) + .15*sq(a.k) +
-                    30*sq(std::max(0.,goal_err-goal_tol));
+        if (!free_xy) {
+          const double stay = goal ? goal_err : std::abs(a.d - initial);
+          const double near = std::max(0., cfg.margin + cfg.soft - gap);
+          a.cost += step * (cfg.w_lane * sq(lane) + cfg.w_stay * sq(stay) + cfg.w_soft * sq(near) + .08 * sq(cmd) +
+                            .055 * sq(cmd - b.k) + .3 * sq(a.h) + .45 * (limit - a.target) +
+                            (previous_valid[i] ? cfg.w_prev * sq(norm(a.points.back() - previous_xy[i])) :
+                              (std::isfinite(prior) ? cfg.w_prev * sq(a.d - prior) : 0.)));
+          a.rank = a.cost + .40 * sq(a.h + .25 * a.k) + .3 * sq(lane);
+          if (i == depth)
+            a.rank += cfg.w_end * sq(lane) + 6 * sq(a.h) + .15 * sq(a.k) + 30 * sq(std::max(0., goal_err - goal_tol));
+        } else {
+          const double stay = goal ? goal_err : std::abs(a.d - initial);
+          const double near = std::max(0., cfg.margin + cfg.soft - gap);
+          const double guidance = free_xy ? layout.lane_error(a.points.back()) : lane;
+          const Vec2 delta{a.pose.x-b.pose.x,a.pose.y-b.pose.y};
+          const double progress = std::max(0.,step-dot(delta,layout.forward));
+          // In free XY mode lane centres are weak guide costs, never required
+          // states. Progress, clearance, steering and physical path continuity
+          // are independent of the extrapolated reference or global LaneSlots.
+          const double guide_cost = free_xy
+            ? .25*cfg.w_lane*sq(guidance) + 4.*sq(progress)
+            : cfg.w_lane*sq(lane) + cfg.w_stay*sq(stay);
+          const double continuity = previous_valid[i] ? cfg.w_prev*sq(norm(a.points.back()-previous_xy[i]))
+            : (!free_xy && std::isfinite(prior) ? cfg.w_prev*sq(a.d-prior) : 0.);
+          a.cost += step * (guide_cost + cfg.w_soft*sq(near) + .08*sq(cmd) +
+                            .055*sq(cmd-b.k) + .3*sq(a.h) + .45*(limit-a.target) + continuity);
+          a.rank = a.cost + .40*sq(a.h+.25*a.k) + .3*sq(guidance);
+          if (i == depth)
+            a.rank += cfg.w_end*sq(guidance) + 6*sq(a.h) + .15*sq(a.k) +
+                      30*sq(std::max(0.,goal_err-goal_tol));
+        }
         pool.push_back(a);
       }
     }

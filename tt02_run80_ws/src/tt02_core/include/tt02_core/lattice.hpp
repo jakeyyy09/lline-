@@ -58,6 +58,12 @@ class LatticeSearch {
   AvoidPlan plan(const RoadFrame& road, const Polyline& pts, double k0, double speed, const std::vector<Vec2>& prev_sd,
                  double limit = .30, const Polyline* lines = nullptr, double previous_cmd = kNaN,
                  const Polyline* prev_xy = nullptr) const;
+  // Diagnostic entry for explicitly requested XY exploration. The regular
+  // planner calls it only after a failed nominal plan and strong lane evidence.
+  AvoidPlan plan_free_xy(const RoadFrame& road, const Polyline& pts, double k0, double speed,
+                 const std::vector<Vec2>& prev_sd, double limit = .30,
+                 const Polyline* lines = nullptr, double previous_cmd = kNaN,
+                 const Polyline* prev_xy = nullptr) const;
   // 현재 차로 전방 점유 여부 (회피 필요 판단)
   static bool lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead, double half_w,
                            double* s_first = nullptr);
@@ -76,5 +82,9 @@ class LatticeSearch {
   double line_in() const { return cfg.edge_margin + .01; }
   // 단일 자세 영역 판정 (계획·검증과 같은 판정기). 시험·비교용
   Coverage coverage(const RoadFrame&, const Pose2&, double inset) const;
+ private:
+  AvoidPlan plan_impl(const RoadFrame& road, const Polyline& pts, double k0, double speed,
+                 const std::vector<Vec2>& prev_sd, double limit, const Polyline* lines,
+                 double previous_cmd, const Polyline* prev_xy, const TrackLayout* layout) const;
 };
 }  // namespace tt02

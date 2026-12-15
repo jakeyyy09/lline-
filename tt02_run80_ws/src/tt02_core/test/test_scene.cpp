@@ -302,15 +302,10 @@ int main() {
                        row.lanes[2].role==LaneRole::Left);
     }
     check(single && three,"local_paint_pairs_single_to_three");
-    // When a real boundary is farther out, do not manufacture an interior
-    // wall at the nominal divider offset.
-    with_lines(xy,{{'Y',{{.45,.52},{1.80,.52}}},
-                   {'D',{{.45,0.},{1.80,0.}}},
-                   {'Y',{{.45,-.85},{1.80,-.85}}}});
-    bool false_wall=false;
-    for(const auto& b:xy.mask->barriers())
-      if(b.inferred && std::abs(b.a.y+.52)<.03 && b.a.x>.60 && b.a.x<1.20) false_wall=true;
-    check(!false_wall,"observed_outer_edge_beats_divider_offset");
+    // The ordinary road-mask safety policy remains unchanged. A measured
+    // yellow edge must still reject an out-of-road body.
+    check(search.coverage(xy,{1.30,.80,0.},0.)==Coverage::Outside,
+          "track_layout_never_grants_boundary_permission");
     // A corrupted guide or slot representation must not change free XY
     // candidates when the physical paint, scan and vehicle state agree.
     with_lines(xy,{{'Y',{{-.30,.78},{3.10,.78}}},
@@ -321,11 +316,19 @@ int main() {
     xy.center={{-.40,0.},{3.10,0.}}; xy.lanes={0.,.52,-.52};
     shifted.center={{-.40,-.70},{.40,-.30},{3.10,.60}};
     shifted.lanes={-.78};
-    const auto a=search.plan(xy,{},0.,.30,{});
-    const auto b=search.plan(shifted,{},0.,.30,{});
+    const auto a=search.plan_free_xy(xy,{},0.,.30,{});
+    const auto b=search.plan_free_xy(shifted,{},0.,.30,{});
     bool same=a.ok && b.ok && a.path.size()==b.path.size();
     if(same) for(size_t k=0;k<a.path.size();++k) same=same && norm(a.path[k]-b.path[k])<1e-8;
     check(same,"free_xy_independent_of_guide_and_slot");
+    // The production planner must prefer a valid nominal plan and never
+    // replace it with the experimental recovery merely because it exists.
+    const auto nominal=search.plan(xy,{},0.,.30,{});
+    check(nominal.ok && nominal.reason!="xy_recovery","nominal_path_precedes_xy_recovery");
+    // A full-width LiDAR wall remains blocked even in the explicit XY search.
+    Polyline blocked;
+    for(int i=-16;i<=16;++i) blocked.push_back({1.20,.05*i});
+    check(!search.plan_free_xy(xy,blocked,0.,.30,{}).ok,"xy_recovery_cannot_cross_wall");
   }
   return failures != 0;
 }

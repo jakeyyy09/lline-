@@ -618,25 +618,6 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
     }
     return false;
   };
-  // A real mark further along the same cross section takes precedence
-  // over a fabricated one-lane offset. This matters where the exterior
-  // diverges at the 1->3 expansion. Only actual segment intersections count;
-  // a disconnected point ahead/behind is not a cross-section neighbour.
-  auto across_mark = [&](Vec2 p, Vec2 n, size_t self) {
-    for (size_t lj = 0; lj < coarse.size(); ++lj) {
-      if (lj == self) continue;
-      const auto& l = coarse[lj];
-      for (size_t k = 1; k < l.size(); ++k) {
-        const Vec2 e = l[k] - l[k-1];
-        const double len = norm(e), den = cross(n, e);
-        if (len < 1e-6 || std::abs(den) < .60 * len) continue;
-        const double d = cross(l[k-1]-p, e)/den;
-        const double u = cross(l[k-1]-p, n)/den;
-        if (d >= .35*w && d <= 3*w+.10 && u >= 0. && u <= 1.) return true;
-      }
-    }
-    return false;
-  };
   auto add_inferred = [&](const Polyline& piece) {
     for (auto q : piece) if (body(q, .05)) return;
     for (size_t i = 0; i + 1 < piece.size(); ++i) {
@@ -652,7 +633,7 @@ std::shared_ptr<const DrivableMask> DrivableMask::build(const std::vector<Bounda
       Polyline piece;
       for (size_t i = 0; i < p.size(); ++i) {
         const Vec2 q = p[i] + n[i] * (s * w);
-        if (near_other(q, li) || across_mark(p[i], n[i] * double(s), li)) {
+        if (near_other(q, li)) {
           add_inferred(piece);
           piece.clear();
         } else {

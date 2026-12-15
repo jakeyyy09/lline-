@@ -24,7 +24,7 @@ bool BevCalib::load(const std::string& path, std::string* err) {
   return true;
 }
 
-bool BevProjector::init(const BevCalib& c, double x_max_override, std::string* err) {
+bool BevProjector::init(const BevCalib& c, double x_max_override, std::string* err, bool full_fov, int margin_px) {
   c_ = c; double x_cal = c.x_max, x_max = c.x_max; int bh = c.height;
   if (x_max_override > 0) {   // set_bev_range
     if (x_max_override <= c.x_min || x_max_override > x_cal + 1e-9) { if (err) *err = "BEV range outside calibration"; return false; }
@@ -47,6 +47,22 @@ bool BevProjector::init(const BevCalib& c, double x_max_override, std::string* e
   for (int v = 0, i = 0; v < h_; ++v) for (int u = 0; u < w_; ++u, ++i) { mx_.at<float>(v, u) = float(raw[i].x); my_.at<float>(v, u) = float(raw[i].y); }
   cv::Mat shift = (cv::Mat_<double>(2, 3) << 1, 0, 0, 0, 1, v_shift_);
   cv::warpAffine(c.valid, valid_, shift, cv::Size(w_, h_), cv::INTER_NEAREST, cv::BORDER_CONSTANT, 0);
+  if (full_fov) {
+    // Ground cells whose source pixel lies inside the raw image (not at its
+    // edge): the camera does observe them. The distortion model is monotonic
+    // over this range (1 + 3 k1 r^2 + 5 k2 r^4 > 0 checked below).
+    const double k1 = c.D.at<double>(0), k2 = c.D.at<double>(1);
+    const int W = 1280, Hh = 720;  // load() enforces the calibrated image size
+    for (int v = 0, i = 0; v < h_; ++v) for (int u = 0; u < w_; ++u, ++i) {
+      if (valid_.at<uint8_t>(v, u)) continue;
+      const double r2 = obj[size_t(i)].x * obj[size_t(i)].x + obj[size_t(i)].y * obj[size_t(i)].y;
+      if (1 + 3 * k1 * r2 + 5 * k2 * r2 * r2 <= 0) continue;
+      const double X = u, Y = v - v_shift_, s = Hi[6] * X + Hi[7] * Y + Hi[8];
+      if (s <= 0) continue;
+      const auto& q = raw[size_t(i)];
+      if (q.x >= margin_px && q.x <= W - 1 - margin_px && q.y >= margin_px && q.y <= Hh - 1 - margin_px) valid_.at<uint8_t>(v, u) = 255;
+    }
+  }
   mx_.setTo(-1, valid_ == 0); my_.setTo(-1, valid_ == 0);
   return true;
 }

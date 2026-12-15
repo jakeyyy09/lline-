@@ -37,6 +37,8 @@ class PerceptionNode : public rclcpp::Node {
     fps_ = declare_parameter<double>("fps", 30.0);
     std::string calib = expand(declare_parameter<std::string>("bev_calib_yml", "~/.ros/tt02_bev_20261208.yml"));
     double bev_x_max = declare_parameter<double>("bev_x_max", 1.80);
+    // (R4.2b) 원본 영상이 덮는 측방 지면까지 BEV 유효 영역 확장 (false = 보정 valid mask 만)
+    const bool bev_full_fov = declare_parameter<bool>("bev_full_fov", true);
     max_age_ = declare_parameter<double>("max_capture_age_s", 0.30);
     sign_period_ = 1.0 / std::max(0.1, declare_parameter<double>("sign_rate_hz", 10.0));
     sign_conf_ = declare_parameter<double>("sign_conf", 0.25);
@@ -63,7 +65,7 @@ class PerceptionNode : public rclcpp::Node {
     lp.zig_win_m = declare_parameter<double>("zig_win_m", 0.30);
     lp.dash_gap_m = declare_parameter<double>("dash_gap_m", 0.30);
     BevCalib c; std::string err;
-    if (!c.load(calib, &err) || !proj_.init(c, bev_x_max, &err)) throw std::runtime_error("BEV calibration: " + err);
+    if (!c.load(calib, &err) || !proj_.init(c, bev_x_max, &err, bev_full_fov)) throw std::runtime_error("BEV calibration: " + err);
     extractor_ = std::make_unique<LaneExtractor>(lp, proj_.geometry());
     pub_lane_ = create_publisher<tt02_msgs::msg::LaneObservation>("/run80/lane", rclcpp::QoS(5));
     pub_sign_ = create_publisher<tt02_msgs::msg::SignDetections>("/run80/signs", rclcpp::QoS(5));

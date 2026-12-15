@@ -25,6 +25,7 @@ tt02_perception:
     fps: 30.0
     bev_calib_yml: ~/.ros/tt02_bev_20261208.yml   # [Run80] npz -> yml 변환본 (설치 스크립트가 생성, 값 동일 검증)
     bev_x_max: 1.80
+    bev_full_fov: true           # [R4.2b] 원본 영상이 덮는 측방 지면까지 BEV 유효 영역 확장 (보정 mask 측방 ±30° → 실제 시야). false = 이전 동작
     max_capture_age_s: 0.30
     sign_rate_hz: 10.0           # 차선 우선, 표지판 주기 제한
     sign_conf: 0.25

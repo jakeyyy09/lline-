@@ -17,7 +17,9 @@ struct BevCalib {
 class BevProjector {
  public:
   // x_max_override > 0 이면 set_bev_range(x_max) 와 동일 (보정 범위 밖은 거부)
-  bool init(const BevCalib& c, double x_max_override, std::string* err = nullptr);
+  // full_fov: 보정 valid mask(측방 약 ±30°)에 원본 영상이 실제로 덮는 지면 영역(가장자리 margin_px 제외)을 더함.
+  //   (R4.2b) 오른쪽·왼쪽 바깥 점선이 원본 영상에 있으나 BEV 에서 지워지던 원인 수정.
+  bool init(const BevCalib& c, double x_max_override, std::string* err = nullptr, bool full_fov = false, int margin_px = 4);
   void warp(const cv::Mat& bgr, cv::Mat& out) const;      // INTER_LINEAR, BORDER_CONSTANT 0
   bool image_px_to_vehicle(double u, double v, double& x, double& y) const;
   BevGeometry geometry() const { return geo_; }

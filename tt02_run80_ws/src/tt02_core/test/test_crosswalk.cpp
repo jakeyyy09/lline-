@@ -12,7 +12,8 @@ using namespace tt02;
 struct Res { double gap; int brakes, zero_before, accel_events; double t_stop; };
 static double g_brake = .9, g_coast = .5;
 static Res run(bool legacy, double line_world, double v0, unsigned seed, double lat_lo, double lat_hi, bool verbose = false) {
-  DriveConfig dc; dc.mission.start_state = "LANE"; dc.mission.v_cruise = .5; const MissionConfig& cfg = dc.mission;
+  DriveConfig dc; dc.mission.start_state = "LANE"; dc.mission.v_cruise = .5; dc.mission.crosswalk_margin = .05;  // historical 5 cm regression fixture
+  const MissionConfig& cfg = dc.mission;
   MissionBoard board(cfg); StopLineMission stop(dc); SpeedPlanner sp; sp.decel = cfg.stop_profile_decel; sp.creep = cfg.v_creep; sp.coast = cfg.stop_coast_m;
   SpeedPI pi; LongPlant car; car.v = v0; car.brake = g_brake; car.coast = g_coast;
   std::mt19937 rng(seed); std::normal_distribution<double> noise(0, .01); std::uniform_real_distribution<double> lat(lat_lo, lat_hi);

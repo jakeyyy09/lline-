@@ -114,7 +114,8 @@ int main(int argc, char** argv) {
     Road r; r.build({{20, 0}}); Options o = vo; o.crosswalk_s = 9.0; o.s_end = 16; o.t_max = 45;
     o.coast_brake = o.coast_neutral = .12 * .12 / (2 * .03);   // coast_m 일치 가정
     double gap = kNaN; int stops = 0; bool was_moving = false; Footprint fp;
-    auto m = run(r, base(), o, [&](double, const PlanTelemetry& p, const ControlTelemetry& c, const Pose2& pose) {
+    DriveConfig dc = base(); dc.mission.crosswalk_margin = .05; // preserve historical 5 cm acceptance bounds
+    auto m = run(r, dc, o, [&](double, const PlanTelemetry& p, const ControlTelemetry& c, const Pose2& pose) {
       if (c.speed > .03) was_moving = true;
       if (was_moving && c.speed < .003 && (p.stop_mode == "STOPPING" || p.stop_mode == "CHECK") && !std::isfinite(gap)) { gap = r.proj({pose.x, pose.y}).station + fp.front; gap = 9.0 - gap; }
       if (was_moving && c.speed < .003) { ++stops; was_moving = false; }

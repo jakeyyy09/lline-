@@ -333,6 +333,25 @@ TrajectoryResult TrajectoryPlanner::plan(const PlanContext& c, MissionPlan& miss
   const auto& k = config_;
   if (g.search && c.road && c.road->expired) {
     tel.avoid_reason = "road_expired";
+    // (R4.0i) 차로 수 변화 등으로 새 도로 형상이 확정 대기인 동안 새 경로는 만들지 않는다. 현재 경로는 최신(미확정)
+    //   도로의 영역·도색과 최신 스캔으로 매 주기 다시 검증해 통과할 때만 유지 (실패 시 기존대로 제동)
+    const RoadFrame& uf = c.road->unconfirmed;
+    if (cur.lattice && cur.source == g.source && uf.center.size() > 1 && c.road->scan_fresh && c.pts &&
+        path_ahead(cur, c.pose) > .40) {
+      const Polyline lp = to_local(c.pose, cur.world);
+      // 충돌 여유(margin)·도색·영역·추종 검증은 신규 경로와 동일. keep_clear 는 재계획 선호 기준이라 재계획이 금지된
+      //   이 구간에는 적용하지 않음
+      if (cache_.planner.verify(uf, lp, *c.pts, c.k, c.speed, length(lp) - project(lp, {}).station, nullptr, nullptr,
+                                &g.lines, true, cur.speed_limit)) {
+        tel.avoid_reason = "road_unconfirmed_kept";
+        TrajectoryResult r;
+        r.next = cur;
+        r.ok = true;
+        r.how = "keep";
+        cap(mission, std::min(cur.speed_limit, k.mission.v_block), "road_unconfirmed");
+        return r;
+      }
+    }
     mission.hold_brake = true;
     return {};
   }
@@ -437,12 +456,14 @@ void TrajectoryPlanner::limit_execution(const PlanContext& c, const ActivePath& 
                                 std::min(s.horizon,need+.04),cache_.planner.sm,poses,1./kSteerRate,p.v_cap)) {
     room = LocalScene::visible(*c.scan,c.pose,poses,config_.fp,s.margin,
                                c.road->previous_scan ? &*c.road->previous_scan : nullptr, c.speed <= .05);
+    // (R4.0i) 확정 대기 중 유지 경로는 그 경로를 검증한 최신 도로로 실행 범위를 제한
+    const RoadFrame& frame = c.road->expired ? c.road->unconfirmed : c.road->frame;
     if (path.lattice) {
       room = std::min(room, path_ahead(path, c.pose) - .20);  // tracker padding
-      const auto& road = path.source == PathSource::Cones ? cache_.rf : c.road->frame;
+      const auto& road = path.source == PathSource::Cones ? cache_.rf : frame;
       if (road.area.camera) room = std::min(room, cache_.planner.supported(road, poses));
     }
-    room = std::min(room,cache_.planner.edge_free(c.road->frame,poses));
+    room = std::min(room,cache_.planner.edge_free(frame,poses));
     room = std::min(room,SafetySupervisor::free_distance(poses,c.road->occupied,config_.fp,s.margin,nullptr));
   }
   // After a visibility stop, do not pulse launch on a recovery shorter

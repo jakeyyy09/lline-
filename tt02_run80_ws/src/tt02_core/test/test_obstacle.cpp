@@ -92,6 +92,14 @@ int main(int argc, char** argv) {
     {"flare_short_entry", {}, true, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {8, 0}}, {}, {7.60, .27, .64}},
     {"flare_after_corner", {}, true, 0, 0, 1, nullptr, {{5.6, 0}, {1.963, -.8}, {8, 0}}, {}, {9.60, .27, .64}},
     {"flare_straight", {}, true, 0, 0, 1, nullptr, {{16, 0}}, {}, {7.60, .27, .64}},
+    // ---- R4.0i 추가: 1->3차로 확장 후 왼쪽 차로 상자가 왼쪽 노란선을 가림 (실차 083931 형상 근사 [가정 치수]) ----
+    //      확장부 상자 3개(flare_straight)를 왼쪽 차로로 통과한 뒤, 왼쪽 차로 상자(s 10.2, d .50)와 오른쪽 차로 상자(s 10.9, d -.45)
+    //      사이 중앙 차로로 통과(도착 = 무충돌 통과). 상자 뒤 도색은 카메라에 안 보임(occlude). 통과 확인 = 확장부 첫 상자 왼쪽
+    {"flare_occluded_left", {}, true, 0, 0, 99, [](Options& o) {
+        o.occlude = true; o.boxes.push_back({10.2 - 3, .50, .25, .30}); o.boxes.push_back({10.9 - 3, -.45, .25, .30}); o.s_end = 12.5; },
+     {{16, 0}}, {}, {7.60, .27, .64}},
+    // ---- R4.0i 추가: 실제 도로 축소 (3차로 -> 1차로, s 6.4~7.05). 중앙 상자(s 5.0) 회피 후 축소 전 1차로로 복귀, 가림 포함 ----
+    {"shrink_after_avoid", {{5.0 - 3, 0., .25, .30}}, true, 9.0, 0, 99, [](Options& o) { o.occlude = true; }, {}, {}, {7.3, -.17, .17}},
     {"run234411_corner_1.2", {}, true, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {6, 0}}, {}, {3.6 + 1.963 + 1.2 + .125, .27, .45}},
     {"run234411_corner_1.6", {}, true, 0, 0, 1, nullptr, {{3.6, 0}, {1.963, -.8}, {6, 0}}, {}, {3.6 + 1.963 + 1.6 + .125, .27, .45}},
     {"run234411_short", layout234411(2.2), true, 7.5, -.15, 1, [](Options& o) { o.yaw0 = .25; }, {}, {}, {3 + 2.2 + .125, .27, .45}},
@@ -113,6 +121,7 @@ int main(int argc, char** argv) {
       }
       o.s_end = 11. + shift;
     }
+    if (!std::strncmp(s.name, "shrink_", 7)) r.narrow = 6.4;
     if (s.setup) s.setup(o);
     int entries = 0; double pass_lat = kNaN; std::string prev_mode;
     DriveConfig cfg; cfg.mission.v_cruise = .5;

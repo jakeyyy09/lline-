@@ -49,9 +49,13 @@ struct Road {
   // (R3.1e) 깔때기 합류 (실차 run80_20261212_023723 형상 [가정 치수]): fun_L > 0 이면 섬 합류부(isl_div+isl_par 이후)부터
   //   외곽 노란선 ±edge 가 fun_L 동안 ±.26 으로 좁아지고 이후 1차로(경계 ±.26 노랑, 흰 점선 없음)
   double flare = -1, flare_length = .65;  // photo-inspired, assumed metres
+  double narrow = -1;  // (R4.0i) 3차로 -> 1차로 축소 시작 station (flare_length 동안 외곽선 .78 -> .26, 흰 점선은 시작점에서 끝남)
+  bool shaped() const { return flare >= 0 || narrow >= 0; }
+  bool divider(double st) const { return flare >= 0 ? st >= flare + flare_length : st < narrow; }
   double fun_L = 0;
   double edge_at(double st) const {
     if (flare>=0) return .26+(edge-.26)*clip((st-flare)/flare_length,0.,1.);
+    if (narrow>=0) return .26+(edge-.26)*(1-clip((st-narrow)/flare_length,0.,1.));
     if (!island() || fun_L <= 0) return edge;
     auto ss = [](double u) { u = clip(u, 0., 1.); return u * u * (3 - 2 * u); };
     return edge - (edge - .26) * ss((st - isl_s0 - isl_div - isl_par) / fun_L);
@@ -60,6 +64,7 @@ struct Road {
   std::vector<double> lanes_at(double st) const {
     if (island() && isl(st) > 0) return {(isl(st) + edge_at(st)) / 2, -(isl(st) + edge_at(st)) / 2};
     if (flare>=0 && st<flare+flare_length) return {0.};
+    if (narrow>=0 && st>=narrow+flare_length) return {0.};
     if (funnel_after(st)) return {0.};
     return wide(st) ? std::vector<double>{0., .52} : lanes; }
   double br_off(double st) const {
@@ -101,6 +106,7 @@ struct Options {
   double lane_noise = 0, lane_noise_h = 0, lane_jitter = 0;   // 차선 프레임 횡 이동 σ [m], 회전 σ [rad] (x=0.9 m 기준), 점 잡음 σ [m]
   double scan_stamp_err = 0;                             // 스캔 시각 기록 오차 [s] (+: 실제보다 늦게 기록)
   bool lane_colors = false;                              // 차로 경계 색(노랑/흰 점선) 보고 (false: 미상 -1, 기존 시험 조건)
+  bool occlude = false;                                  // (R4.0i) 상자 뒤 도색 미관측 (카메라 위치 = 차량 x .10 [가정], 상자 높이 무한 가정)
   double hide_dash_s1 = -1;                              // 이 station 전까지 흰 점선 관측 없음 (장애물 구간 입구: 점선 미관측)
   double coast_brake = .9, coast_neutral = .5;
   double t_max = 40, s_end = 1e9; bool verbose = false; double y0 = 0, yaw0 = 0; bool cone_cam = true;   // yaw0: (R3.1j) 초기 방위 편차 [rad]. cone_cam false: 카메라 cone 검출 누락
@@ -157,10 +163,18 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         LaneFrame f; f.stamp = t; f.pose = est; f.odo = car.odo * o.odo_scale; f.pose_ok = true; f.seq = ++seq;
         Projection pv = road.proj({pose.x, pose.y}); double bd = kInf, ego = 0;
         for (double l : road.lanes_at(pv.station)) if (std::abs(pv.lateral - l) < bd) { bd = std::abs(pv.lateral - l); ego = l; }
+        auto hidden = [&](Vec2 q) {   // (R4.0i) 카메라에서 도색 점까지 시선이 상자에 막힘
+          if (!o.occlude) return false;
+          const Vec2 cam = pose.to_world({.10, 0}), w = pose.to_world(q), d = w - cam; const double L = norm(d); double tt;
+          for (auto& b : boxes) if (!b.cone && ray_box(cam, d * (1 / L), b, tt) && tt < L) return true;
+          return false; };
+        auto center_f = [&](std::function<double(double)> d) { Polyline out;   // 중심선은 가림 없음 (인식기 단일선 오프셋 출력 모사)
+          for (double st = pv.station - .2; st < pv.station + 2.6; st += .02) { Vec2 q = pose.to_local(road.at(st, d(st)));
+            if (q.x >= .45 && q.x <= 1.8 && std::abs(q.y) <= 1.03) out.push_back(q); } return out; };
         // d(st): 횡위치 함수, ok(st): 그 station 에 선이 실제로 있는지
         auto line_f = [&](std::function<double(double)> d, std::function<bool(double)> ok) { Polyline out;
           for (double st = pv.station - .2; st < pv.station + 2.6; st += .02) { if (!ok(st)) continue; Vec2 q = pose.to_local(road.at(st, d(st)));
-            if (q.x >= .45 && q.x <= 1.8 && std::abs(q.y) <= 1.03) out.push_back(q); } return out; };
+            if (q.x >= .45 && q.x <= 1.8 && std::abs(q.y) <= 1.03 && !hidden(q)) out.push_back(q); } return out; };
         auto all = [](double) { return true; };
         auto line = [&](double d) { return line_f([d](double) { return d; }, all); };
         bool hide = pv.station >= o.inner_hide_s0 && pv.station <= o.inner_hide_s1;
@@ -201,19 +215,22 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
           for (double d : {.78, .26, -.26}) { Polyline l = line(d); bool dash = d == .26;
             if (l.size() >= 8 && !hide) f.observed.push_back({dash ? 'D' : 'Y', l}); }
           if (o.lane_colors) { f.left_yellow = ego + .26 > .5 ? 1 : 0; f.right_yellow = ego - .26 < 0 ? 1 : 0; }
-        } else if (road.flare >= 0) {
-          // Two exterior lines diverge, the road heading stays unchanged.
-          f.center = line(ego);
+        } else if (road.shaped()) {
+          // Two exterior lines diverge (flare) or converge (narrow), the road heading stays unchanged.
+          std::function<double(double)> bnd[2];   // (R4.0i) 중심선 = 인식한 좌우 경계선의 중점 (축소부에서 차로가 합쳐짐)
           for (int side : {1, -1}) {
             auto edge = line_f([&](double st) { return side * road.edge_at(st); }, all);
-            auto divider = line_f([&](double) { return side * .26; },
-                                  [&](double st) { return st >= road.flare + road.flare_length; });
+            auto divider = line_f([&](double) { return side * .26; }, [&](double st) { return road.divider(st); });
             if (edge.size() >= 8) f.observed.push_back({'Y', edge});
             if (divider.size() >= 8) f.observed.push_back({'D', divider});
-            const bool dash = pv.station >= road.flare + road.flare_length && std::abs(ego + side * .26) < .50;
+            const bool dash = road.divider(pv.station) && std::abs(ego + side * .26) < .50;
             (side > 0 ? f.left : f.right) = dash ? line(ego + side * .26) : edge;
             (side > 0 ? f.left_yellow : f.right_yellow) = !dash;
+            const double e = ego + side * .26;
+            bnd[side > 0] = dash ? std::function<double(double)>([e](double) { return e; })
+                                 : std::function<double(double)>([&road, side](double st) { return side * road.edge_at(st); });
           }
+          f.center = center_f([&](double st) { return (bnd[0](st) + bnd[1](st)) / 2; });
         } else if (!road.branch()) {
           f.center = line(ego);
           f.left = line(ego + .26); f.right = line(ego - .26);
@@ -239,7 +256,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
         }
         f.has_left = f.left.size() >= 8; f.has_right = f.right.size() >= 8;
         if (hide) { f.has_left = false; f.has_right = false; }
-        if (o.lane_colors && road.flare<0 && !road.branch() && !road.island()) { f.left_yellow = std::abs(ego + .26) > .5 ? 1 : 0; f.right_yellow = std::abs(ego - .26) > .5 ? 1 : 0; }   // 차로 경계 색 (인식기 yellow 판정 모사). (R3.1i) 섬 도로는 위에서 선택한 선의 실제 색 사용 (3차로 공식은 합류 후 1차로 노란 경계를 흰선으로 잘못 보고)
+        if (o.lane_colors && !road.shaped() && !road.branch() && !road.island()) { f.left_yellow = std::abs(ego + .26) > .5 ? 1 : 0; f.right_yellow = std::abs(ego - .26) > .5 ? 1 : 0; }   // 차로 경계 색 (인식기 yellow 판정 모사). (R3.1i) 섬 도로는 위에서 선택한 선의 실제 색 사용 (3차로 공식은 합류 후 1차로 노란 경계를 흰선으로 잘못 보고)
         if (o.lane_noise > 0 || o.lane_noise_h > 0 || o.lane_jitter > 0) {   // 프레임 단위 강체 잡음 (BEV 투영·피치) + 점 잡음
           double dy = o.lane_noise * N01(nrng), dh = o.lane_noise_h * N01(nrng), c = std::cos(dh), sn = std::sin(dh);
           auto tf = [&](Polyline& l) { for (auto& q : l) { double x = q.x - .9, y = q.y; q = {.9 + c * x - sn * y + o.lane_jitter * N01(nrng), sn * x + c * y + dy + o.lane_jitter * N01(nrng)}; } };
@@ -323,7 +340,7 @@ inline Metrics run(const Road& road, DriveConfig cfg, const Options& o, std::fun
     else if (road.branch()) { double off = road.br_off(pr.station); bd = std::min({std::abs(pr.lateral), std::abs(pr.lateral - off), std::abs(pr.lateral + off)});
       if (std::abs(pr.lateral) + .09 > off + .26 + .02 || (off >= .26 && std::abs(pr.lateral) - .09 < off - .26 - .02)) M.offroad = true;
     }  // 바깥 경계 / V 안쪽
-    else if (road.flare >= 0) {
+    else if (road.shaped()) {
       for (double x : {-cfg.fp.rear, cfg.fp.front})
         for (double y : {-cfg.fp.half, cfg.fp.half}) {
           auto corner = road.proj(pose.to_world({x, y}));

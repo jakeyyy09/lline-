@@ -47,11 +47,20 @@ enum class Coverage { Inside, Outside, Unknown };
 struct Region {
   const RoadFrame& road;
   Axis left, right, corridor;
+  // (R4.0i) 사각지대(첫 경계점 앞) 차축 위치 경계 = 첫 경계점의 중심선 기준 횡위치를 차량 횡위치로 옮긴 값
+  //   (차량이 차로 중앙이라는 가정 없음). 현재 차체가 놓인 폭은 실제 점유 근거로 항상 포함
+  double axle_left = kNaN, axle_right = kNaN;  // 차량 y, 안쪽(+) 거리
   explicit Region(const RoadFrame& r)
       : road(r),
         left(r.area.left.xy),
         right(r.area.right.xy),
-        corridor(r.area.camera ? Polyline{} : extended(r.center, 6.)) {}
+        corridor(r.area.camera ? Polyline{} : extended(r.center, 6.)) {
+    if (r.center.size() >= 2) {
+      const double self = project_road(r.center, {}).lateral;
+      if (!r.area.left.xy.empty()) axle_left = project_road(r.center, r.area.left.xy.front()).lateral - self;
+      if (!r.area.right.xy.empty()) axle_right = self - project_road(r.center, r.area.right.xy.front()).lateral;
+    }
+  }
 
   Coverage check(const Pose2& p, const Footprint& fp, double inset) const {
     const bool l = !left.segments.empty(), r = !right.segments.empty();
@@ -84,16 +93,23 @@ struct Region {
             return false;
           }
           double gap = -sign * cross(a.tangent, v);
-          if (&a == &edge.segments.front() && along < 0) {
-            // Camera near blind strip: interpolate between the occupied axle
-            // and the first supported section, never extrapolate a corner tangent.
-            double w = clip(q.x / std::max(.01, a.a.x), 0., 1.);
-            gap = (1 - w) * road.lane_width * .5 + w * sign * a.a.y - sign * q.y;
+          // (R4.0i) 한쪽 경계만 있으면 허용 폭 = 같은 도로 모델의 주행 가능 범위 (흰 점선 차로 포함, estimate 와 동일 정의)
+          double width = std::max(road.lane_width, road.d_left - road.d_right);
+          const Segment& f = edge.segments.front();
+          if ((&a == &f && along < 0) || (q.x < f.a.x && f.a.x > .05)) {
+            // Camera near blind strip (vehicle x behind the first observed point):
+            // interpolate between the axle boundary and the first supported point,
+            // never measure to a diagonal section ahead or extrapolate a corner tangent.
+            const double axle = sign > 0 ? axle_left : axle_right;
+            const double w = clip(q.x / std::max(.01, f.a.x), 0., 1.);
+            const double s0 = std::max(fp.half, std::isfinite(axle) ? axle : fp.half);
+            gap = (1 - w) * s0 + w * sign * f.a.y - sign * q.y;
+            width = std::max(width, (1 - w) * (s0 + fp.half) + w * width);  // 현재 차체 점유 폭에서 관측 폭으로 보간
           } else {
             double d = along - clip(along, 0., a.length);
             gap = std::copysign(std::sqrt(gap * gap + d * d), gap);
           }
-          return gap < -(evidence == Evidence::Inferred ? 0. : inset) || (single && gap > road.lane_width);
+          return gap < -(evidence == Evidence::Inferred ? 0. : inset) || (single && gap > width + 1e-9);
         };
         if ((l && outside(left, 1, !r, road.area.left.source)) || (r && outside(right, -1, !l, road.area.right.source)))
           return Coverage::Outside;
@@ -107,7 +123,7 @@ Projection RoadFrame::coordinate(Vec2 q) const {
   if (area.left.xy.empty() == area.right.xy.empty()) return project_road(center, q);
   const bool left = !area.left.xy.empty();
   auto a = project_road(left ? area.left.xy : area.right.xy, q);
-  a.lateral += (left ? 1 : -1) * lane_width * .5;
+  a.lateral += left ? d_left : d_right;  // (R4.0i) 경계 횡위치 = 주행 가능 범위 (Region 과 같은 정의)
   // A single outer edge can flare across lanes. It gives clearance,
   // not the direction for steering or terminal alignment.
   if (center.size() >= 2) a.heading = project_road(center, q).heading;
@@ -232,7 +248,7 @@ bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Po
     if (status == Coverage::Unknown) prefix = false;
     if (i && prefix) confirmed += std::hypot(p.x - poses[i - 1].x, p.y - poses[i - 1].y);
     if (status == Coverage::Outside) {
-      if (why) *why = road.area.camera ? "area" : "road_edge";
+      if (why) *why = "road_edge";  // (R4.0i) 카메라 영역·미션 통로 같은 경계 정책 (유지 경로는 연속 차선 프레임 확인)
       return false;
     }
   }

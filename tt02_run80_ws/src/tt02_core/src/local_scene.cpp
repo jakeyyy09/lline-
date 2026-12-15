@@ -1,4 +1,5 @@
 #include "tt02_core/mission_api.hpp"
+#include <tuple>
 
 namespace tt02 {
 namespace {
@@ -8,6 +9,30 @@ Vec2 incoming(const Polyline& ctr) {
   for (size_t j=1; j<ctr.size(); ++j)
     if (norm(ctr[j]-ctr.front()) >= .50) return ctr[j]-ctr.front();
   return ctr.size()>1 ? ctr.back()-ctr.front() : Vec2{};
+}
+
+// 차로 후보: 자차 차로(0) + 주행 가능 범위 [dr, dl] 안의 이웃 차로 중심 (흰 점선 = 차로 구분선)
+std::vector<double> lanes_between(double dl, double dr, double w) {
+  std::vector<double> out;
+  for (double l = 0; l <= dl - w / 2 + .05; l += w) out.push_back(l);
+  for (double l = -w; l >= dr + w / 2 - .05; l -= w) out.push_back(l);
+  return out;
+}
+// 자차 차로와 그 차로 전방 점유 (기록용 진단값)
+void locate(LocalScene& r, const Polyline& pts, const DriveConfig& c) {
+  Projection pv = project_road(r.frame.center, {0, 0});
+  r.heading = pv.heading;
+  double bd = kInf;
+  for (double l : r.frame.lanes)
+    if (std::abs(l - pv.lateral) < bd) {
+      bd = std::abs(l - pv.lateral);
+      r.lane_d = l;
+    }
+  // Keep the measured station over the full preview. The diagnostic
+  // blocked flag retains its shorter threshold.
+  LatticeSearch::lane_blocked(r.frame, pts, r.lane_d, std::max(c.blocked_ahead, c.corridor_ahead), c.blocked_half,
+                              &r.block_s);
+  r.blocked = r.block_s < c.blocked_ahead;
 }
 
 // 인식 프레임 -> 현재 차량좌표 도로 모델 (최신 관측 1프레임, 장거리 world 지도 사용 안 함)
@@ -102,8 +127,7 @@ RoadFrame road_from_lane(const LaneFrame& f, const Pose2& now, double lane_width
   }
   r.d_left = dl;
   r.d_right = dr;  // 관측된 가장 바깥 차선까지만 주행 가능 (보수적)
-  for (double l = 0; l <= dl - lane_width / 2 + .05; l += lane_width) r.lanes.push_back(l);
-  for (double l = -lane_width; l >= dr + lane_width / 2 - .05; l -= lane_width) r.lanes.push_back(l);
+  r.lanes = lanes_between(dl, dr, lane_width);
   return r;
 }
 }  // namespace
@@ -153,21 +177,7 @@ LocalScene LocalScene::build(const LaneFrame* last, const Pose2& P, double odo, 
   r.ok = last && now >= last->stamp && now - last->stamp <= c.road_max_age && std::abs(odo - last->odo) <= c.road_max_m;
   if (r.ok) r.frame = road_from_lane(*last, P, c.lane_width);
   r.ok = r.ok && r.frame.center.size() > 1;
-  if (r.ok) {
-    Projection pv = project_road(r.frame.center, {0, 0});
-    r.heading = pv.heading;
-    double bd = kInf;
-    for (double l : r.frame.lanes)
-      if (std::abs(l - pv.lateral) < bd) {
-        bd = std::abs(l - pv.lateral);
-        r.lane_d = l;
-      }
-    // Keep the measured station over the full preview. The diagnostic
-    // blocked flag retains its shorter threshold.
-    LatticeSearch::lane_blocked(r.frame, pts, r.lane_d, std::max(c.blocked_ahead, c.corridor_ahead),
-                                c.blocked_half, &r.block_s);
-    r.blocked = r.block_s < c.blocked_ahead;
-  }
+  if (r.ok) locate(r, pts, c);
   return r;
 }
 
@@ -327,8 +337,10 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
     }
     if (accept) accepted_ = *lane;
   }
+  LocalScene latest;  // (R4.0i) 최신 프레임 도로 (확정 전)
   if (accepted_) {
     const bool mismatch = !scene.ok || lane->stamp != accepted_->stamp;
+    if (scene.ok && mismatch) latest = scene;
     scene = build(&*accepted_);  // same stamp may have an adjusted approach
     scene.expired = !scene.ok || now-accepted_->stamp > .40;
     scene.held = !scene.expired && (mismatch || now-accepted_->stamp > .30);
@@ -347,18 +359,61 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
   auto add = [&](const Polyline& world, double stamp, bool remembered) {
     if (world.size() >= 2) scene.frame.edges.push_back({to_local(pose,world),stamp,remembered});
   };
+  // (R4.0i) 노란 경계 기억 = world 좌표 누적. 새 측정은 겹치는 구간만 교체하고, 측정 범위 밖(장애물 가림·시야 밖)
+  //   기존 점은 관측 후 주행거리 road_max_m 안에서 유지: 가려져 짧아진 관측이 앞서 본 긴 선을 덮어쓰지 않음.
+  //   겹침 구간 횡차 중앙값이 .04 m [가정] 를 넘거나 겹침이 없으면 다른 선으로 보고 전체 교체 (기존 동작)
+  auto merge = [&](EdgeTrack& tr, Polyline nw) {
+    std::vector<double> seen(nw.size(), lane->odo);
+    if (!tr.world.empty() && lane->stamp - tr.stamp <= cfg.road_max_age &&
+        std::abs(lane->odo - tr.odo) <= cfg.road_max_m) {
+      const double L = length(nw);
+      std::vector<std::tuple<double, Vec2, double>> head, tail;
+      std::vector<double> gap;
+      for (size_t i = 0; i < tr.world.size(); ++i) {
+        // 카메라 근거리 사각지대(.45 m [가정], 차선 인식 창 시작) 안의 이전 점은 잇지 않음: 사각지대는 Region 이 첫 경계점의
+        //   중심선 기준 횡위치로 처리 (지나간 분기·합류부 도색이 자차 옆 경계로 남지 않음)
+        if (std::abs(lane->odo - tr.seen[i]) > cfg.road_max_m || pose.to_local(tr.world[i]).x < .45) continue;
+        const auto q = project_road(nw, tr.world[i]);
+        if (q.station < 0) head.emplace_back(q.station, tr.world[i], tr.seen[i]);
+        else if (q.station > L) tail.emplace_back(q.station, tr.world[i], tr.seen[i]);
+        else gap.push_back(std::abs(q.lateral));
+      }
+      bool same = gap.size() >= 3;
+      if (same) {
+        std::nth_element(gap.begin(), gap.begin() + gap.size() / 2, gap.end());
+        same = gap[gap.size() / 2] <= .04;
+      }
+      if (same) {
+        auto by_station = [](const auto& a, const auto& b) { return std::get<0>(a) < std::get<0>(b); };
+        std::sort(head.begin(), head.end(), by_station);
+        std::sort(tail.begin(), tail.end(), by_station);
+        Polyline w;
+        std::vector<double> sn;
+        for (auto& h : head) { w.push_back(std::get<1>(h)); sn.push_back(std::get<2>(h)); }
+        w.insert(w.end(), nw.begin(), nw.end());
+        sn.insert(sn.end(), seen.begin(), seen.end());
+        for (auto& h : tail) { w.push_back(std::get<1>(h)); sn.push_back(std::get<2>(h)); }
+        nw = std::move(w);
+        seen = std::move(sn);
+      }
+    }
+    tr = {std::move(nw), std::move(seen), lane->stamp, lane->odo};
+  };
   for (int side=0; side<2; ++side) {
     auto& track = sides_[side];
     const bool measured = fresh && (side ? lane->has_right && lane->right_yellow==1
                                          : lane->has_left && lane->left_yellow==1);
     if (measured && lane->stamp > track.stamp) {
       const auto& xy = side ? lane->right : lane->left;
-      if (xy.size() >= 2 && all_finite(xy))
-        track = {to_world(lane->pose,xy),lane->stamp,lane->odo};
+      if (xy.size() >= 2 && all_finite(xy)) merge(track, to_world(lane->pose,xy));
     }
     if (now-track.stamp <= cfg.road_max_age && now >= track.stamp &&
-        std::abs(odo-track.odo) <= cfg.road_max_m)
-      add(track.world,track.stamp,!measured || lane->stamp!=track.stamp);
+        std::abs(odo-track.odo) <= cfg.road_max_m) {
+      Polyline w;
+      for (size_t i = 0; i < track.world.size(); ++i)
+        if (std::abs(odo - track.seen[i]) <= cfg.road_max_m) w.push_back(track.world[i]);
+      add(w,track.stamp,!measured || lane->stamp!=track.stamp);
+    }
   }
   if (fresh) for (const auto& line : lane->observed) {
     if (line.kind != 'Y' || line.xy.size()<2 || !all_finite(line.xy)) continue;
@@ -372,71 +427,85 @@ LocalScene SceneHistory::update(const LaneFrame* lane, const ScanFrame* scan, co
   }
   // Select exterior lines by their physical side, independently of the
   // offset guide. Interior yellow fragments remain exact collision constraints.
-  auto& area = scene.frame.area;
-  area.camera = true;
-  double outer[2] = {-kInf, -kInf};
-  for (const auto& edge : scene.frame.edges) {
-    const auto& xy = edge.xy;
-    if (xy.size() < 4 || xy.back().x - xy.front().x < .25) continue;
-    const double y = xy[std::min<size_t>(3, xy.size() - 1)].y;
-    int side = y < 0;
-    // The labelled side survives an oblique camera view across the lane.
-    for (int j = 0; j < 2; ++j)
-      if (edge.stamp == sides_[j].stamp && !sides_[j].world.empty() &&
-          norm(pose.to_world(xy.front()) - sides_[j].world.front()) < .001)
-        side = j;
-    const double offset = side ? -y : y;
-    if (offset <= outer[side]) continue;
-    outer[side] = offset;
-    auto& dst = side ? area.right : area.left;
-    dst = {smooth_path(xy), edge.remembered ? Evidence::Remembered : Evidence::Observed};
-  }
-  // A disappearing exterior does not erase a visible adjacent lane.
-  // Keep the measured divider geometry, offset only a classified ego dash
-  // by one lane as in the existing adjacent-lane policy. Unknown markings
-  // bound the ego lane itself. Never infer the far side from a flare angle.
-  if (accepted_ && scene.ok) {
-    const auto& f = *accepted_;
-    auto estimate = [&](RoadSide& dst, const Polyline& xy, int color, int sign) {
-      if (!dst.xy.empty() || xy.size() < 2 || !all_finite(xy)) return;
-      // A more distant actual divider bounds the visible strip even if
-      // the ego marking is unclassified. Never add width past this line.
-      const Polyline* support = &xy;
-      double best = 0.;
-      if (color < 0)
-        for (const auto& line : f.observed) {
-          if (line.kind != 'D' || line.xy.size() < 4 || !all_finite(line.xy)) continue;
-          const auto offset = sign * project(xy, line.xy[line.xy.size() / 2]).lateral;
-          if (offset > best && length(line.xy) > .25) {
-            support = &line.xy;
-            best = offset;
-          }
-        }
-      auto guide = smooth_path(to_local(pose, to_world(f.pose, *support)));
-      auto bound = guide;
-      if (color == 0)
-        for (size_t i = 0; i < guide.size(); ++i) {
-          auto t = guide[std::min(i + 2, guide.size() - 1)] - guide[i > 2 ? i - 2 : 0];
-          if (norm(t) < 1e-6) return;
-          bound[i] = guide[i] + Vec2{-t.y, t.x} * (sign * cfg.lane_width / norm(t));
-        }
-      dst = {std::move(bound), Evidence::Inferred};
-    };
-    if (f.has_left) estimate(area.left, f.left, f.left_yellow, 1);
-    if (f.has_right) estimate(area.right, f.right, f.right_yellow, -1);
-  }
-  if (area.left.xy.empty() != area.right.xy.empty()) {
-    // Implicit parallel boundary = signed distance to measured polyline.
-    // Never construct a second folded offset polyline.
-    (area.left.xy.empty() ? area.left : area.right).source = Evidence::Inferred;
-    scene.frame.lanes = {0.};
-    scene.lane_d = 0;
-    if (scene.ok) {
-      scene.block_s = kInf;
-      LatticeSearch::lane_blocked(scene.frame, current, 0, std::max(cfg.blocked_ahead, cfg.corridor_ahead),
-                                  cfg.blocked_half, &scene.block_s);
-      scene.blocked = scene.block_s < cfg.blocked_ahead;
+  // (R4.0i) 확정 도로와 확정 대기 중 최신 도로에 같은 경계 정의 적용
+  auto make_area = [&](RoadFrame& frame, const LaneFrame* f) {
+    auto& area = frame.area;
+    area = {};
+    area.camera = true;
+    double outer[2] = {-kInf, -kInf};
+    for (const auto& edge : frame.edges) {
+      const auto& xy = edge.xy;
+      if (xy.size() < 4 || xy.back().x - xy.front().x < .25) continue;
+      const double y = xy[std::min<size_t>(3, xy.size() - 1)].y;
+      int side = y < 0;
+      // The labelled side survives an oblique camera view across the lane.
+      for (int j = 0; j < 2; ++j)
+        if (edge.stamp == sides_[j].stamp && !sides_[j].world.empty() &&
+            norm(pose.to_world(xy.front()) - sides_[j].world.front()) < .001)
+          side = j;
+      const double offset = side ? -y : y;
+      if (offset <= outer[side]) continue;
+      outer[side] = offset;
+      auto& dst = side ? area.right : area.left;
+      dst = {smooth_path(xy), edge.remembered ? Evidence::Remembered : Evidence::Observed};
     }
+    // A disappearing exterior does not erase a visible adjacent lane.
+    // Keep the measured divider geometry, offset only a classified ego dash
+    // by one lane as in the existing adjacent-lane policy. Unknown markings
+    // bound the ego lane itself. Never infer the far side from a flare angle.
+    if (f) {
+      auto estimate = [&](RoadSide& dst, const Polyline& xy, int color, int sign) {
+        if (!dst.xy.empty() || xy.size() < 2 || !all_finite(xy)) return;
+        // A more distant actual divider bounds the visible strip even if
+        // the ego marking is unclassified. Never add width past this line.
+        const Polyline* support = &xy;
+        double best = 0.;
+        if (color < 0)
+          for (const auto& line : f->observed) {
+            if (line.kind != 'D' || line.xy.size() < 4 || !all_finite(line.xy)) continue;
+            const auto offset = sign * project(xy, line.xy[line.xy.size() / 2]).lateral;
+            if (offset > best && length(line.xy) > .25) {
+              support = &line.xy;
+              best = offset;
+            }
+          }
+        auto guide = smooth_path(to_local(pose, to_world(f->pose, *support)));
+        auto bound = guide;
+        if (color == 0)
+          for (size_t i = 0; i < guide.size(); ++i) {
+            auto t = guide[std::min(i + 2, guide.size() - 1)] - guide[i > 2 ? i - 2 : 0];
+            if (norm(t) < 1e-6) return;
+            bound[i] = guide[i] + Vec2{-t.y, t.x} * (sign * cfg.lane_width / norm(t));
+          }
+        dst = {std::move(bound), Evidence::Inferred};
+      };
+      if (f->has_left) estimate(area.left, f->left, f->left_yellow, 1);
+      if (f->has_right) estimate(area.right, f->right, f->right_yellow, -1);
+    }
+    // (R4.0i) 경계 정의 통일: 영역 경계의 중심선 기준 횡위치가 곧 주행 가능 범위(d_left/d_right). 한쪽 경계만 있을 때
+    //   Region 의 허용 폭과 좌표 변환, 차로 후보가 모두 이 값을 쓴다 (없는 쪽은 차선 모델의 흰 점선 차로 범위 유지).
+    if (frame.center.size() < 2) return;
+    for (int side = 0; side < 2; ++side) {
+      const auto& xy = (side ? area.right : area.left).xy;
+      if (xy.empty()) continue;
+      std::vector<double> v, all;
+      for (auto q : xy) {
+        const double d = project_road(frame.center, q).lateral;
+        all.push_back(d);
+        if (q.x > .45 && q.x < 1.3) v.push_back(d);
+      }
+      auto& u = v.size() >= 3 ? v : all;
+      std::nth_element(u.begin(), u.begin() + u.size() / 2, u.end());
+      (side ? frame.d_right : frame.d_left) = u[u.size() / 2];
+    }
+    frame.lanes = lanes_between(frame.d_left, frame.d_right, frame.lane_width);
+  };
+  make_area(scene.frame, accepted_ && scene.ok ? &*accepted_ : nullptr);
+  if (scene.ok) locate(scene, current, cfg);
+  if (scene.expired && latest.ok) {
+    scene.unconfirmed = latest.frame;
+    scene.unconfirmed.edges = scene.frame.edges;
+    make_area(scene.unconfirmed, lane);
   }
   scene.scan_fresh = valid;
   if (valid && previous_scan_ && previous_scan_->stamp < scan->stamp &&

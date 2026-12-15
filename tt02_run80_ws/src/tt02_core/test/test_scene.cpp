@@ -181,8 +181,46 @@ int main() {
       snapshot = single.update(&one, nullptr, {}, 0, one.stamp, cfg);
     }
     auto solution = search.plan(snapshot.frame, {}, 0, .25, {});
-    check(snapshot.ok && solution.ok && snapshot.frame.area.right.source == Evidence::Inferred,
+    // (R4.0i) 빈 쪽 경계에 근거 표시를 붙이지 않음: 한쪽 경계만 있는 상태 = 반대쪽 xy 없음
+    check(snapshot.ok && solution.ok && snapshot.frame.area.right.xy.empty(),
           "submillimeter_single_edge_turn_without_center");
+  }
+  {
+    // (R4.0i) 실차 083931 형상 근사 [가정 치수]: 왼쪽 노란선이 앞쪽 상자에 점점 가려지고(1.35 m -> .12 m -> 미관측),
+    //   오른쪽은 흰 점선(너머 차로). 정차 상태로 도로 기억이 만료된 뒤에도 자차 차로와 오른쪽 차로가 영역 안이어야 함.
+    auto line = [](double y, double x0, double x1) { Polyline l; for (double x=x0; x<=x1+1e-9; x+=.02) l.push_back({x,y}); return l; };
+    Polyline box;   // 왼쪽 앞 상자 (x .67~.80, y .10~.40) + 오른쪽 앞 상자 (x 1.05~1.20, y -.55~-.85)
+    for (double y=.10; y<=.40; y+=.01) box.push_back({.67,y});
+    for (double y=-.55; y>=-.85; y-=.01) box.push_back({1.05,y});
+    SceneHistory h;
+    LocalScene sc;
+    bool kept_far = true;
+    for (int j=1; j<=50; ++j) {
+      LaneFrame f;
+      f.pose_ok = true; f.stamp = j*.05; f.seq = j;
+      f.center = line(0,.45,1.8);
+      f.has_right = true; f.right_yellow = 0; f.right = line(-.26,.45,1.8);
+      f.observed.push_back({'D',f.right});
+      if (j<=3) { f.has_left = true; f.left_yellow = 1; f.left = line(.26,.45,1.8); }
+      else if (j<=6) { f.has_left = true; f.left_yellow = 1; f.left = line(.26,.45+.18*(j-3),1.8-.22*(j-3)); }
+      if (f.has_left) f.observed.push_back({'Y',f.left});
+      sc = h.update(&f, nullptr, {}, 0, f.stamp, cfg);
+      if (j==6) kept_far = !sc.frame.area.left.xy.empty() && sc.frame.area.left.xy.back().x > 1.7 &&
+                           sc.frame.area.left.xy.front().x < .5;
+    }
+    check(kept_far, "occluded_yellow_not_overwritten_by_short_view");
+    auto p = search.plan(sc.frame, box, 0, 0, {}, .30);
+    check(sc.ok && sc.frame.area.left.xy.empty() && sc.frame.lanes.size()==2 && p.ok,
+          "occluded_yellow_dash_side_keeps_lanes_and_path");
+    // 실제로 좁아진 도로 (흰 점선 없음, 한쪽 노란선만): 자차 차로 폭 밖 우회 금지
+    LaneFrame one;
+    one.pose_ok = true; one.has_left = true; one.left_yellow = 1; one.left = line(.26,.45,1.8); one.center = line(0,.45,1.8);
+    SceneHistory h1;
+    for (int j=1; j<=3; ++j) { one.stamp=j*.05; one.seq=j; sc = h1.update(&one, nullptr, {}, 0, one.stamp, cfg); }
+    Polyline wall;   // 자차 차로 중앙 상자: 오른쪽으로 차로 폭을 넘어야만 통과
+    for (double y=-.12; y<=.12; y+=.01) wall.push_back({.9,y});
+    check(sc.ok && sc.frame.lanes.size()==1 && !search.plan(sc.frame, wall, 0, 0, {}, .30).ok,
+          "narrow_road_single_edge_no_detour");
   }
   return failures != 0;
 }

@@ -98,6 +98,9 @@ struct LocalScene {
   Polyline observed, occupied;  // latest scan vs short-lived, pose-compensated union
   bool stable=true, scan_fresh=false;
   bool held = false, expired = false;
+  // (R4.0i) 확정 도로 만료(형상 변경 확인 대기) 중 최신 차선 프레임의 미확정 도로. 새 경로 계획에는 쓰지 않고,
+  //   기존 경로를 매 주기 다시 검증하는 데만 사용 (비면 없음)
+  RoadFrame unconfirmed;
   std::optional<ScanFrame> previous_scan;
   // Distance on this rollout before the swept front enters unobserved space.
   static double visible(const ScanFrame&, const Pose2&, const std::vector<Pose2>&, const Footprint&, double margin,
@@ -117,8 +120,9 @@ class SceneHistory {
  private:
   struct Return { Vec2 world; double stamp; };
   std::vector<Return> memory_;
-  struct EdgeTrack {
+  struct EdgeTrack {  // (R4.0i) world 좌표 누적 경계: 점마다 관측 주행거리(seen)
     Polyline world;
+    std::vector<double> seen;
     double stamp = -kInf, odo = 0;
   };
   EdgeTrack sides_[2];

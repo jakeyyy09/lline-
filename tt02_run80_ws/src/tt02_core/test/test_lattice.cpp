@@ -31,6 +31,25 @@ int main() {
   auto straight = search.plan(road, {}, 0, .30, {});
   check(straight.ok && !search.verify(road, straight.path, {{1.90, 0}}, 0, .30, 2.6, nullptr, nullptr, nullptr, true),
         "actual_xy_outside_center_still_blocks");
+  // An XY prior must not inherit a discontinuous (s,d) representation.
+  const auto xy_a = search.plan(road, {}, 0, .30, {{.2, -.52}}, .30, nullptr, kNaN, &straight.path);
+  const auto xy_b = search.plan(road, {}, 0, .30, {{.2, .52}}, .30, nullptr, kNaN, &straight.path);
+  bool same_xy = xy_a.ok && xy_b.ok && xy_a.path.size() == xy_b.path.size();
+  if (same_xy) for (size_t i = 0; i < xy_a.path.size(); ++i)
+    same_xy = same_xy && norm(xy_a.path[i] - xy_b.path[i]) < 1e-8;
+  check(same_xy, "xy_continuity_independent_of_previous_sd");
+  // A distant road edge must still fail verification; the reported prefix
+  // is diagnostic only until a truncated candidate passes a separate verify.
+  RoadFrame bent = road;
+  bent.center = {{-.5,0},{.8,0},{1.4,.5},{2.6,.5},{3.5,.5}};
+  bent.d_left = .15; bent.d_right = -.15;
+  Polyline probe;
+  for (int i = -2; i <= 60; ++i) probe.push_back({i * .05, 0.});
+  std::string edge_why;
+  double edge_prefix = 0.;
+  check(!search.verify(bent, probe, {}, 0., .30, 2.6, nullptr, &edge_why, nullptr, true, .30, &edge_prefix) &&
+          edge_why == "road_edge" && edge_prefix > .15 && edge_prefix < 2.6,
+        "distant_road_edge_rejected_with_prefix");
   Polyline wall;
   for (int i = -16; i <= 16; ++i) wall.push_back({1.6, .05 * i});
   check(!search.plan(road, wall, 0, .3, {}).ok, "wall_has_no_route");

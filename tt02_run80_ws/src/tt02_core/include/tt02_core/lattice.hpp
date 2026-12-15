@@ -56,7 +56,8 @@ class LatticeSearch {
   SteerModel sm;
   // pts: 장애물 점(계획 시점 차량좌표). prev_d: 이전 계획을 현재 도로좌표로 옮긴 (s,d) (없으면 빈 벡터)
   AvoidPlan plan(const RoadFrame& road, const Polyline& pts, double k0, double speed, const std::vector<Vec2>& prev_sd,
-                 double limit = .30, const Polyline* lines = nullptr, double previous_cmd = kNaN) const;
+                 double limit = .30, const Polyline* lines = nullptr, double previous_cmd = kNaN,
+                 const Polyline* prev_xy = nullptr) const;
   // 현재 차로 전방 점유 여부 (회피 필요 판단)
   static bool lane_blocked(const RoadFrame& road, const Polyline& pts, double lane_d, double s_ahead, double half_w,
                            double* s_first = nullptr);
@@ -65,7 +66,7 @@ class LatticeSearch {
   //   까지). pts(물체)는 기존 여유(cfg.margin) 그대로
   bool verify(const RoadFrame& road, const Polyline& path, const Polyline& pts, double k0, double speed, double dist,
               double* min_clear, std::string* why, const Polyline* lines = nullptr, bool lattice = false,
-              double target = kNaN) const;
+              double target = kNaN, double* confirmed_prefix = nullptr) const;
   // (R3.1h) 공통 제약 차체 영역 자유 거리: 물체 점 = margin, 경계선 점(lines) = 차체 외곽을 line_in 만큼 줄인 영역 접촉
   // 금지 (도로 경계 검사와 같은 허용)
   static double cons_free(const std::vector<Pose2>& poses, const Polyline& obs, const Polyline* lines,

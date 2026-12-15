@@ -67,14 +67,15 @@ std::optional<Polyline> TrajectoryCache::step(const RoadFrame& road, const PlanC
     last = replan;
   }
   std::vector<Vec2> prev_sd;  // 확정 경로를 현재 도로좌표 (s,d) 로 -> 경로 연속성 비용
-  if (prev) {
+  const Polyline* previous_xy = prev && src == PathSource::Avoid ? &lp : nullptr;
+  if (prev && !previous_xy) {
     Projection pv = rf.coordinate({0, 0});
     for (auto& q : lp) {
       Projection pr = rf.coordinate(q);
       prev_sd.push_back({pr.station - pv.station, pr.lateral});
     }
   }
-  AvoidPlan ap = prepared ? *prepared : planner.plan(rf, *c.pts, c.k, c.speed, prev_sd, limit, &extra, c.previous_cmd);
+  AvoidPlan ap = prepared ? *prepared : planner.plan(rf, *c.pts, c.k, c.speed, prev_sd, limit, &extra, c.previous_cmd, previous_xy);
   if (reason) *reason = ap.reason;
   goal_state = ap.goal_state;
   if (goal_state == 3) goal_odo_ = c.odo;

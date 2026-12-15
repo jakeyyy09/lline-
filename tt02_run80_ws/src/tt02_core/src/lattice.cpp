@@ -124,7 +124,8 @@ double LatticeSearch::edge_free(const RoadFrame& road, const std::vector<Pose2>&
 }
 bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Polyline& pts, double k0, double speed,
                            double dist, double* min_clear, std::string* why, const Polyline* lines, bool lattice,
-                           double target) const {
+                           double target, double* confirmed_prefix) const {
+  if (confirmed_prefix) *confirmed_prefix = 0.;
   Reference ref;
   ref.lattice = lattice;
   if (!ref.build(path)) {
@@ -165,12 +166,14 @@ bool LatticeSearch::verify(const RoadFrame& road, const Polyline& path, const Po
     if (status == Coverage::Unknown) prefix = false;
     if (i && prefix) confirmed += std::hypot(p.x - poses[i - 1].x, p.y - poses[i - 1].y);
     if (status == Coverage::Outside) {
+      if (confirmed_prefix) *confirmed_prefix = confirmed;
       if (why) *why = "road_edge";  // (R4.0i) 카메라 영역·미션 통로 같은 경계 정책 (유지 경로는 연속 차선 프레임 확인)
       return false;
     }
   }
   // Do not publish a tracker-only preview. The speed-dependent stopping
   // test uses the same region again on the actual command every plan tick.
+  if (confirmed_prefix) *confirmed_prefix = confirmed;
   if (road.camera && confirmed < .15) {
     if (why) *why = "unknown";
     return false;
@@ -238,7 +241,8 @@ void thin(std::vector<State>& pool, std::vector<State>& beam, int width) {
 }  // namespace
 
 AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double k0, double speed,
-                              const std::vector<Vec2>& prev, double limit, const Polyline* lines, double previous_cmd) const {
+                              const std::vector<Vec2>& prev, double limit, const Polyline* lines, double previous_cmd,
+                              const Polyline* prev_xy) const {
   AvoidPlan out;
   const bool goal = std::isfinite(road.goal);
   out.goal_state = goal ? 3 : 0;
@@ -264,6 +268,25 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
     layers[0].push_back(root);
     if (limit <= .18) break;
   }
+  // R4.1 obstacle fix: continuity is physical XY, not the current lane reference.
+  // Sample the previously approved path at the same forward arc lengths.
+  std::vector<Vec2> previous_xy(depth + 1);
+  std::vector<bool> previous_valid(depth + 1, false);
+  if (prev_xy && prev_xy->size() > 1) {
+    const double s0 = project(*prev_xy, {}).station;
+    double s = 0.;
+    int n = 1;
+    for (size_t j = 1; j < prev_xy->size() && n <= depth; ++j) {
+      const Vec2 a = (*prev_xy)[j - 1], d = (*prev_xy)[j] - a;
+      const double len = norm(d);
+      if (len <= 1e-9) continue;
+      while (n <= depth && s0 + n * step <= s + len) {
+        previous_xy[n] = a + d * clip((s0 + n * step - s) / len, 0., 1.);
+        previous_valid[n++] = true;
+      }
+      s += len;
+    }
+  }
   std::vector<State> pool;
   Polyline nearby;
   const double reach = step + std::hypot(std::max(fp.front, fp.rear), fp.half) + cfg.margin + cfg.soft;
@@ -272,7 +295,7 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
     bool boundary_limited=false, blocked=false;
     const double station = i * step;
     double prior = kNaN;
-    for (auto q : prev)
+    if (!prev_xy) for (auto q : prev)
       if (q.x >= station) {
         prior = q.y;
         break;
@@ -316,7 +339,8 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
         const double near = std::max(0., cfg.margin + cfg.soft - gap);
         a.cost += step * (cfg.w_lane * sq(lane) + cfg.w_stay * sq(stay) + cfg.w_soft * sq(near) + .08 * sq(cmd) +
                           .055 * sq(cmd - b.k) + .3 * sq(a.h) + .45 * (limit - a.target) +
-                          (std::isfinite(prior) ? cfg.w_prev * sq(a.d - prior) : 0.));
+                          (previous_valid[i] ? cfg.w_prev * sq(norm(a.points.back() - previous_xy[i])) :
+                            (std::isfinite(prior) ? cfg.w_prev * sq(a.d - prior) : 0.)));
         a.rank = a.cost + .40 * sq(a.h + .25 * a.k) + .3 * sq(lane);
         if (i == depth)
           a.rank += cfg.w_end * sq(lane) + 6 * sq(a.h) + .15 * sq(a.k) + 30 * sq(std::max(0., goal_err - goal_tol));
@@ -343,6 +367,12 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
                    [](const State& a, const State& b) { return a.rank < b.rank; });
   const bool possible = std::any_of(ends.begin(), ends.end(), reached);
   out.reason = "goal_unreachable";
+  struct EdgeCandidate {
+    Polyline path;
+    std::vector<double> offsets;
+    double cost, target, prefix;
+  };
+  std::vector<EdgeCandidate> edge_candidates;
   for (size_t n = 0; n < ends.size() && out.checked < cfg.finalists; ++n) {
     const auto& a = ends[n];
     if (out.ok && a.rank >= out.cost) break;  // sorted lower bound, nonnegative switch cost
@@ -371,8 +401,13 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
     std::string why;
     double mc;
     ++out.checked;
-    if (!verify(road, path, pts, k0, speed, step*depth, &mc, &why, lines, true, a.target)) {
+    double prefix = 0.;
+    if (!verify(road, path, pts, k0, speed, step*depth, &mc, &why, lines, true, a.target, &prefix)) {
       if (!out.ok) out.reason = "verify_" + why;
+      // verify checks the complete collision rollout before the road edge.
+      // Never shorten a collision failure or a hard mission goal.
+      if (road.camera && !road.goal_hard && why == "road_edge" && prefix >= 1.0)
+        edge_candidates.push_back({std::move(path), std::move(offsets), cost, a.target, prefix});
       continue;
     }
     out.ok = true;
@@ -386,6 +421,46 @@ AvoidPlan LatticeSearch::plan(const RoadFrame& road, const Polyline& pts, double
     out.d = std::move(offsets);
     out.s.clear();
     for (int i = 1; i <= depth; ++i) out.s.push_back(step * i);
+  }
+  // Only after all ordinary finalists fail: publish a shorter, independently
+  // verified prefix of a candidate that already passed full collision checking.
+  // Do not authorize the rejected tail. limit_execution still enforces the
+  // newest observed prefix, stopping distance and LiDAR margin each tick.
+  if (!out.ok && !edge_candidates.empty()) {
+    std::stable_sort(edge_candidates.begin(), edge_candidates.end(),
+                     [](const EdgeCandidate& a, const EdgeCandidate& b) { return a.cost < b.cost; });
+    for (const auto& e : edge_candidates) {
+      // Leave one lattice step before the first unsupported/violating pose.
+      const int n = std::min(depth - 1, int(std::floor(e.prefix / step)) - 1);
+      if (n < 2 || n * step < 1.0) continue;
+      Polyline short_path(e.path.begin(), e.path.begin() + n * samples + 1);
+      const Vec2 d = short_path.back() - short_path[short_path.size() - 2];
+      const double len = norm(d);
+      if (len <= 1e-9) continue;
+      for (int j = 0; j < 5; ++j) short_path.push_back(short_path.back() + d * (.04 / len));
+      double mc = kInf;
+      std::string why;
+      ++out.checked;
+      if (!verify(road, short_path, pts, k0, speed, n * step, &mc, &why, lines, true, e.target))
+        continue;
+      out.ok = true;
+      out.path = std::move(short_path);
+      out.cost = e.cost;
+      out.min_clear = mc;
+      out.speed = e.target;
+      out.goal_state = goal ? 3 : 0; // soft goal not yet confirmed
+      out.reason = "partial_road_edge";
+      out.d.assign(e.offsets.begin(), e.offsets.begin() + n);
+      out.s.clear();
+      for (int i = 1; i <= n; ++i) out.s.push_back(step * i);
+      const double end_d = out.d.back();
+      double best = kInf;
+      for (size_t i = 0; i < road.lanes.size(); ++i) {
+        const double err = std::abs(end_d - road.lanes[i]);
+        if (err < best) { best = err; out.lane = int(i); }
+      }
+      break;
+    }
   }
   return out;
 }
